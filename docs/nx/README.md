@@ -32,7 +32,8 @@ cargo run -p nx_llm_compute --bin nx_compute_spike
 cargo run -p nx_demo --bin nx_llm_loop_demo
 
 # Studio web prototype + mock API (Node.js, no npm deps)
-node apps/studio/server.mjs
+cd apps/studio && PORT=4174 node server.mjs   # 4173 may be used by other local services
+node smoke-test.mjs                            # 56 assertions against the mock API
 ```
 
 ## Crates (P0)
@@ -47,6 +48,8 @@ node apps/studio/server.mjs
 - `nx_llm_compute` — P0 spike: WGSL GEMV on Bevy's `RenderDevice`, chunked per frame, async readback.
 - `nx_demo` — end-to-end tool loop (mock or DeepSeek → `apply` → render → diff → undo).
 - `apps/studio` — thin four-pane Studio web prototype with a mock API.
+
+See `docs/nx/KNOWN_ISSUES.md` for the P0 triage list and `docs/nx/P0_REPORT.md` for the phase report.
 
 ## Fork discipline
 

@@ -79,3 +79,15 @@ jobs:
         run: cargo test -q -p nx_demo
       - name: Build Bevy render + compute spikes
         run: cargo build -p nx_bevy_render -p nx_llm_compute
+
+  studio-smoke:
+    name: Studio web smoke test (mock server)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Run Studio smoke test
+        working-directory: apps/studio
+        run: node smoke-test.mjs

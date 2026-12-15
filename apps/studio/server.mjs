@@ -1,0 +1,1527 @@
+#!/usr/bin/env node
+/**
+ * NX Studio v0 — mock server.
+ *
+ * Zero npm dependencies (Node >= 18 built-ins only). This is a *mock* of the
+ * future `nx` engine API so the four-zone Studio shell can be built and
+ * reviewed before the engine server exists. Endpoint names, request bodies and
+ * state fields are the contract the real engine server is expected to keep —
+ * see README.md ("真实引擎对接契约 / 缺口").
+ *
+ * Routes
+ *   GET  /                 static Studio page (index.html / style.css / app.js)
+ *   GET  /files/{before,after,diff}.png   real renders if present, else placeholder SVG
+ *   GET  /api/state        {revision, scene_summary, files, log, model, ...}
+ *   POST /api/prompt       {text} -> {plan, tool_call, requires_review, preview}  (no state change)
+ *   POST /api/apply        {batch} | {ops} -> updated state (revision + 1)
+ *   POST /api/undo         -> restore previous in-memory snapshot, return state
+ *
+ * State is in-memory only; restarting the server resets it to the example
+ * scene. No files outside engine/apps/studio are written.
+ */
+
+import http from 'node:http';
+import fs from 'node:fs';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { performance } from 'node:perf_hooks';
+
+// ---------------------------------------------------------------------------
+// Configuration
+// ---------------------------------------------------------------------------
+
+const STUDIO_DIR = path.dirname(fileURLToPath(import.meta.url));
+const ENGINE_DIR = path.resolve(STUDIO_DIR, '..', '..');
+const HOST = (process.env.HOST ?? '').trim() || '127.0.0.1';
+const PORT = parsePort(process.env.PORT);
+
+const SCENE_VERSION = 1;
+const BODY_LIMIT = 64 * 1024;
+const MAX_PROMPT_CHARS = 2000;
+const MAX_OPS = 256;
+const UNDO_LIMIT = 32;
+const LOG_LIMIT = 200;
+const SERVER_VERSION = '0.1.0';
+
+const SCENE_LABEL = 'examples/nx/minimal_scene.json';
+const SCENE_FILE = path.join(ENGINE_DIR, 'examples', 'nx', 'minimal_scene.json');
+const BATCH_LABEL = 'examples/nx/warm_light_batch.json';
+const BATCH_FILE = path.join(ENGINE_DIR, 'examples', 'nx', 'warm_light_batch.json');
+
+/**
+ * Render artifacts, in priority order. `demo` is produced by the real demo
+ * loop (`nx_demo` -> engine/out/demo/{before,after,diff}.png). The `out` sets
+ * are fallbacks from earlier manual renders; a set is used only when all three
+ * files exist so before/after/diff always belong to the same render pair.
+ */
+const MEDIA_SETS = [
+  {
+    source: 'demo',
+    label: 'engine/out/demo',
+    files: { before: 'out/demo/before.png', after: 'out/demo/after.png', diff: 'out/demo/diff.png' },
+  },
+  {
+    source: 'out-fallback',
+    label: 'engine/out',
+    files: { before: 'out/before.png', after: 'out/after.png', diff: 'out/warm_diff.png' },
+  },
+  {
+    source: 'out-fallback',
+    label: 'engine/out',
+    files: { before: 'out/before.png', after: 'out/after.png', diff: 'out/diff.png' },
+  },
+];
+
+const MODEL_INFO = {
+  provider: 'mock',
+  model: 'nx-mock-planner',
+  mode: 'mock',
+  label: 'Mock Planner',
+  note: '离线 mock 规划器：不调用真实 LLM，固定返回 warm_light 演示批。',
+};
+
+const STATIC_ROUTES = new Map([
+  ['/', { file: 'index.html', type: 'text/html; charset=utf-8' }],
+  ['/index.html', { file: 'index.html', type: 'text/html; charset=utf-8' }],
+  ['/style.css', { file: 'style.css', type: 'text/css; charset=utf-8' }],
+  ['/app.js', { file: 'app.js', type: 'text/javascript; charset=utf-8' }],
+]);
+
+const API_ENDPOINTS = [
+  'GET /api/state',
+  'POST /api/prompt',
+  'POST /api/apply',
+  'POST /api/undo',
+];
+
+// ---------------------------------------------------------------------------
+// Embedded fallbacks (used when engine/examples/nx is unavailable)
+// ---------------------------------------------------------------------------
+
+const FALLBACK_SCENE = {
+  version: 1,
+  revision: 0,
+  settings: {
+    width: 640,
+    height: 360,
+    clear_color: [0.04, 0.05, 0.08],
+    active_camera: 'camera',
+  },
+  materials: {
+    ground: { base_color: [0.22, 0.24, 0.22, 1.0], metallic: 0.0, roughness: 0.95 },
+    red_metal: { base_color: [0.75, 0.12, 0.08, 1.0], metallic: 0.55, roughness: 0.35 },
+    steel: { base_color: [0.65, 0.7, 0.75, 1.0], metallic: 0.9, roughness: 0.25 },
+  },
+  entities: {
+    sun: {
+      description: 'warm key light',
+      light: { type: 'directional', color: [1.0, 0.93, 0.84], intensity: 10000.0 },
+      transform: { rotation_euler_deg: [-50.0, 35.0, 0.0] },
+    },
+    camera: {
+      description: 'main camera looking down the -Z axis',
+      camera: { fov_deg: 50.0, near: 0.1, far: 200.0, active: true },
+      transform: { translation: [0.0, 1.6, 5.2] },
+    },
+    ground: {
+      mesh: { primitive: 'plane', material: 'ground', cast_shadow: false },
+      transform: { translation: [0.0, 0.0, 0.0], scale: [12.0, 1.0, 12.0] },
+    },
+    hero_cube: {
+      name: 'Hero Cube',
+      description: 'red metal cube; the main subject',
+      tags: ['hero', 'editable'],
+      mesh: { primitive: 'cube', material: 'red_metal', cast_shadow: true },
+      transform: {
+        translation: [0.0, 0.75, 0.0],
+        rotation_euler_deg: [0.0, 25.0, 0.0],
+        scale: [1.2, 1.2, 1.2],
+      },
+    },
+    steel_sphere: {
+      name: 'Steel Sphere',
+      description: 'reflective sphere beside the cube',
+      mesh: { primitive: 'sphere', material: 'steel', cast_shadow: true },
+      transform: { translation: [1.9, 0.5, 0.2] },
+    },
+  },
+};
+
+const FALLBACK_BATCH = {
+  expected_revision: 0,
+  dry_run: false,
+  ops: [
+    { op: 'set_light', id: 'sun', color: [1.0, 0.62, 0.3], intensity: 12000.0 },
+    { op: 'set_material', material: 'ground', base_color: [0.3, 0.22, 0.12, 1.0] },
+    { op: 'rename', id: 'hero_cube', name: 'Ember Cube' },
+  ],
+};
+
+// ---------------------------------------------------------------------------
+// Small utilities
+// ---------------------------------------------------------------------------
+
+function parsePort(raw) {
+  if (raw === undefined || String(raw).trim() === '') return 4173;
+  const port = Number(raw);
+  if (!Number.isSafeInteger(port) || port < 1 || port > 65535) {
+    console.error(`[studio] 无效的 PORT=${JSON.stringify(raw)}；应为 1–65535 的整数（默认 4173）。`);
+    process.exit(1);
+  }
+  return port;
+}
+
+function isPlainObject(value) {
+  return typeof value === 'object' && value !== null && !Array.isArray(value);
+}
+
+function isFiniteNumber(value) {
+  return typeof value === 'number' && Number.isFinite(value);
+}
+
+function isVec(value, length) {
+  return Array.isArray(value) && value.length === length && value.every(isFiniteNumber);
+}
+
+function clone(value) {
+  return structuredClone(value);
+}
+
+function roundMs(ms) {
+  return Math.round(ms * 100) / 100;
+}
+
+function nowIso() {
+  return new Date().toISOString();
+}
+
+function truncate(text, max) {
+  const value = String(text);
+  return value.length <= max ? value : `${value.slice(0, max - 1)}…`;
+}
+
+function canonical(value) {
+  if (Array.isArray(value)) return value.map(canonical);
+  if (isPlainObject(value)) {
+    const out = {};
+    for (const key of Object.keys(value).sort()) out[key] = canonical(value[key]);
+    return out;
+  }
+  return value;
+}
+
+function deepEqual(a, b) {
+  return JSON.stringify(canonical(a)) === JSON.stringify(canonical(b));
+}
+
+function compactJson(value, max = 140) {
+  return truncate(JSON.stringify(value), max);
+}
+
+function formatVec(vec) {
+  return `[${vec.map((n) => String(n)).join(', ')}]`;
+}
+
+// ---------------------------------------------------------------------------
+// Errors
+// ---------------------------------------------------------------------------
+
+class StudioError extends Error {
+  constructor(status, code, message, extra = {}, headers = {}) {
+    super(message);
+    this.name = 'StudioError';
+    this.status = status;
+    this.code = code;
+    this.extra = extra;
+    this.headers = headers;
+  }
+
+  toBody() {
+    const body = { error: this.message, code: this.code };
+    for (const [key, value] of Object.entries(this.extra)) {
+      if (value !== undefined) body[key] = value;
+    }
+    return body;
+  }
+}
+
+function badRequest(message, hint) {
+  return new StudioError(400, 'E_BAD_REQUEST', message, hint ? { hint } : {});
+}
+
+// ---------------------------------------------------------------------------
+// Scene validation (mirrors the subset of nx_scene rules the demo touches)
+// ---------------------------------------------------------------------------
+
+const SCENE_CODE = {
+  PARSE: 'E000',
+  SCHEMA_VERSION: 'E001',
+  ID: 'E002',
+  ENTITY: 'E003',
+  MATERIAL_REF: 'E004',
+  VALUE: 'E005',
+  CAMERA: 'E006',
+  SETTINGS: 'E007',
+  MATERIAL: 'E008',
+  LIGHT: 'E009',
+};
+
+const ID_PATTERN = /^[A-Za-z_][A-Za-z0-9_-]{0,63}$/;
+
+function validateScene(scene) {
+  const errors = [];
+  const push = (code, message, at = null, hint = null) => {
+    const issue = { code, message };
+    if (at) issue.path = at;
+    if (hint) issue.hint = hint;
+    errors.push(issue);
+  };
+
+  if (!isPlainObject(scene)) {
+    push(SCENE_CODE.PARSE, 'scene 必须是 JSON 对象');
+    return errors;
+  }
+  if (scene.version !== SCENE_VERSION) {
+    push(SCENE_CODE.SCHEMA_VERSION, `scene version 必须为 ${SCENE_VERSION}，实际为 ${JSON.stringify(scene.version)}`, 'version');
+  }
+  if (!Number.isSafeInteger(scene.revision) || scene.revision < 0) {
+    push(SCENE_CODE.VALUE, 'revision 必须是非负整数', 'revision');
+  }
+
+  const settings = scene.settings;
+  if (!isPlainObject(settings)) {
+    push(SCENE_CODE.SETTINGS, 'settings 必须是 JSON 对象', 'settings');
+  } else {
+    for (const key of ['width', 'height']) {
+      const value = settings[key];
+      if (!Number.isInteger(value) || value < 1 || value > 8192) {
+        push(SCENE_CODE.SETTINGS, `settings.${key} 必须在 1..=8192 之间，实际为 ${JSON.stringify(value)}`, `settings.${key}`);
+      }
+    }
+    if (!Array.isArray(settings.clear_color) || settings.clear_color.length !== 3 || !settings.clear_color.every((c) => isFiniteNumber(c) && c >= 0)) {
+      push(SCENE_CODE.SETTINGS, 'settings.clear_color 必须是 3 个有限非负数字', 'settings.clear_color');
+    }
+  }
+
+  const entities = scene.entities;
+  const materials = scene.materials;
+  if (!isPlainObject(materials)) {
+    push(SCENE_CODE.MATERIAL, 'materials 必须是 JSON 对象', 'materials');
+  } else {
+    for (const [id, material] of Object.entries(materials)) {
+      if (!isPlainObject(material)) {
+        push(SCENE_CODE.MATERIAL, `material '${id}' 必须是 JSON 对象`, `materials.${id}`);
+        continue;
+      }
+      if (material.base_color !== undefined) {
+        if (!Array.isArray(material.base_color) || material.base_color.length !== 4 || !material.base_color.every((c) => isFiniteNumber(c) && c >= 0 && c <= 1)) {
+          push(SCENE_CODE.MATERIAL, 'base_color 的 4 个分量必须是 [0, 1] 内的有限数字', `materials.${id}.base_color`);
+        }
+      }
+      if (material.metallic !== undefined && (!isFiniteNumber(material.metallic) || material.metallic < 0 || material.metallic > 1)) {
+        push(SCENE_CODE.MATERIAL, 'metallic 必须是 [0, 1] 内的有限数字', `materials.${id}.metallic`);
+      }
+      if (material.roughness !== undefined && (!isFiniteNumber(material.roughness) || material.roughness <= 0 || material.roughness > 1)) {
+        push(SCENE_CODE.MATERIAL, 'roughness 必须是 (0, 1] 内的有限数字', `materials.${id}.roughness`);
+      }
+      if (material.emissive !== undefined && !isVec(material.emissive, 3)) {
+        push(SCENE_CODE.MATERIAL, 'emissive 必须是 3 个有限数字', `materials.${id}.emissive`);
+      }
+    }
+  }
+
+  if (!isPlainObject(entities)) {
+    push(SCENE_CODE.ENTITY, 'entities 必须是 JSON 对象', 'entities');
+    return errors;
+  }
+
+  for (const [id, entity] of Object.entries(entities)) {
+    if (!ID_PATTERN.test(id)) {
+      push(SCENE_CODE.ID, `非法实体 id '${id}'`, `entities.${id}`, 'id 需匹配 [A-Za-z_][A-Za-z0-9_-]{0,63}');
+    }
+    if (!isPlainObject(entity)) {
+      push(SCENE_CODE.ENTITY, `entity '${id}' 必须是 JSON 对象`, `entities.${id}`);
+      continue;
+    }
+    if (entity.name !== undefined && (typeof entity.name !== 'string' || entity.name.length === 0)) {
+      push(SCENE_CODE.ENTITY, 'entity name 不能为空', `entities.${id}.name`);
+    }
+    if (entity.tags !== undefined && (!Array.isArray(entity.tags) || entity.tags.some((t) => typeof t !== 'string' || t.length === 0))) {
+      push(SCENE_CODE.ENTITY, 'entity tags 必须是非空字符串数组', `entities.${id}.tags`);
+    }
+    if (entity.transform !== undefined) {
+      if (!isPlainObject(entity.transform)) {
+        push(SCENE_CODE.ENTITY, 'transform 必须是 JSON 对象', `entities.${id}.transform`);
+      } else {
+        for (const key of ['translation', 'rotation_euler_deg', 'scale']) {
+          const value = entity.transform[key];
+          if (value !== undefined && !isVec(value, 3)) {
+            push(SCENE_CODE.VALUE, `transform.${key} 必须是 3 个有限数字`, `entities.${id}.transform.${key}`);
+          }
+        }
+      }
+    }
+    if (entity.mesh !== undefined) {
+      if (!isPlainObject(entity.mesh)) {
+        push(SCENE_CODE.ENTITY, 'mesh 必须是 JSON 对象', `entities.${id}.mesh`);
+      } else if (entity.mesh.material !== undefined && entity.mesh.material !== null) {
+        if (typeof entity.mesh.material !== 'string' || !isPlainObject(materials) || !Object.hasOwn(materials, entity.mesh.material)) {
+          push(
+            SCENE_CODE.MATERIAL_REF,
+            `entity '${id}' 引用了不存在的材质 '${entity.mesh.material}'`,
+            `entities.${id}.mesh.material`,
+            '添加该材质或修正引用',
+          );
+        }
+      }
+    }
+    if (entity.camera !== undefined) {
+      if (!isPlainObject(entity.camera)) {
+        push(SCENE_CODE.CAMERA, 'camera 必须是 JSON 对象', `entities.${id}.camera`);
+      } else {
+        const cam = entity.camera;
+        if (cam.fov_deg !== undefined && (!isFiniteNumber(cam.fov_deg) || cam.fov_deg <= 0 || cam.fov_deg >= 180)) {
+          push(SCENE_CODE.CAMERA, `camera.fov_deg 必须在 (0, 180) 内，实际为 ${JSON.stringify(cam.fov_deg)}`, `entities.${id}.camera.fov_deg`);
+        }
+        if (cam.near !== undefined && (!isFiniteNumber(cam.near) || cam.near <= 0)) {
+          push(SCENE_CODE.CAMERA, 'camera.near 必须是有限正数', `entities.${id}.camera.near`);
+        }
+        if (cam.far !== undefined && (!isFiniteNumber(cam.far) || (isFiniteNumber(cam.near) && cam.far <= cam.near))) {
+          push(SCENE_CODE.CAMERA, 'camera.far 必须是有限数且大于 near', `entities.${id}.camera.far`);
+        }
+      }
+    }
+    if (entity.light !== undefined) {
+      if (!isPlainObject(entity.light)) {
+        push(SCENE_CODE.LIGHT, 'light 必须是 JSON 对象', `entities.${id}.light`);
+      } else {
+        const light = entity.light;
+        if (light.type !== 'directional' && light.type !== 'point') {
+          push(SCENE_CODE.LIGHT, `light.type 必须是 'directional' 或 'point'`, `entities.${id}.light.type`);
+        }
+        if (light.color !== undefined && !isVec(light.color, 3)) {
+          push(SCENE_CODE.LIGHT, 'light.color 必须是 3 个有限数字', `entities.${id}.light.color`);
+        }
+        if (light.intensity !== undefined && (!isFiniteNumber(light.intensity) || light.intensity < 0)) {
+          push(SCENE_CODE.LIGHT, 'light.intensity 必须是有限且 >= 0 的数字', `entities.${id}.light.intensity`);
+        }
+      }
+    }
+  }
+
+  if (isPlainObject(settings) && settings.active_camera !== undefined && settings.active_camera !== null) {
+    const camId = settings.active_camera;
+    const camEntity = isPlainObject(entities) ? entities[camId] : undefined;
+    if (!camEntity) {
+      push(SCENE_CODE.CAMERA, `settings.active_camera 引用了不存在的实体 '${camId}'`, 'settings.active_camera');
+    } else if (!isPlainObject(camEntity.camera)) {
+      push(SCENE_CODE.CAMERA, `settings.active_camera 引用的实体 '${camId}' 没有 camera 组件`, 'settings.active_camera');
+    }
+  }
+
+  return errors;
+}
+
+// ---------------------------------------------------------------------------
+// Scene diff (same shape as nx_scene::SceneDiff)
+// ---------------------------------------------------------------------------
+
+function diffScenes(before, after) {
+  const diff = {
+    revision_before: Number.isSafeInteger(before.revision) ? before.revision : 0,
+    revision_after: Number.isSafeInteger(after.revision) ? after.revision : 0,
+    settings_changed: !deepEqual(before.settings ?? {}, after.settings ?? {}),
+    added_entities: [],
+    removed_entities: [],
+    changed_entities: [],
+    added_materials: [],
+    removed_materials: [],
+    changed_materials: [],
+  };
+  const beforeEntities = isPlainObject(before.entities) ? before.entities : {};
+  const afterEntities = isPlainObject(after.entities) ? after.entities : {};
+  for (const id of Object.keys(afterEntities).sort()) {
+    if (!Object.hasOwn(beforeEntities, id)) diff.added_entities.push(id);
+    else if (!deepEqual(beforeEntities[id], afterEntities[id])) diff.changed_entities.push(id);
+  }
+  for (const id of Object.keys(beforeEntities).sort()) {
+    if (!Object.hasOwn(afterEntities, id)) diff.removed_entities.push(id);
+  }
+  const beforeMaterials = isPlainObject(before.materials) ? before.materials : {};
+  const afterMaterials = isPlainObject(after.materials) ? after.materials : {};
+  for (const id of Object.keys(afterMaterials).sort()) {
+    if (!Object.hasOwn(beforeMaterials, id)) diff.added_materials.push(id);
+    else if (!deepEqual(beforeMaterials[id], afterMaterials[id])) diff.changed_materials.push(id);
+  }
+  for (const id of Object.keys(beforeMaterials).sort()) {
+    if (!Object.hasOwn(afterMaterials, id)) diff.removed_materials.push(id);
+  }
+  return diff;
+}
+
+// ---------------------------------------------------------------------------
+// op shape validation (parse-time; mirrors nx_commands' serde + deny_unknown_fields)
+// ---------------------------------------------------------------------------
+
+const OP_SHAPES = {
+  spawn: { required: ['id', 'entity'], optional: [] },
+  delete: { required: ['id'], optional: [] },
+  set: { required: ['path', 'value'], optional: [] },
+  set_transform: { required: ['id'], optional: ['translation', 'rotation_euler_deg', 'scale'] },
+  set_light: { required: ['id'], optional: ['color', 'intensity'] },
+  set_material: { required: ['material'], optional: ['base_color', 'metallic', 'roughness', 'emissive'] },
+  rename: { required: ['id', 'name'], optional: [] },
+};
+
+const OP_NAMES = Object.keys(OP_SHAPES);
+
+function opParseError(index, message, extra = {}) {
+  return new StudioError(400, 'C_PARSE', message, { op_index: index, ...extra });
+}
+
+function normalizeOp(raw, index) {
+  if (!isPlainObject(raw)) throw opParseError(index, `ops[${index}] 必须是 JSON 对象`);
+  const kind = raw.op;
+  if (typeof kind !== 'string') throw opParseError(index, `ops[${index}].op 必须是字符串`);
+  const shape = OP_SHAPES[kind];
+  if (!shape) {
+    throw opParseError(index, `未知操作 '${kind}'`, { hint: `可用的 op：${OP_NAMES.join(', ')}` });
+  }
+  const allowed = new Set(['op', ...shape.required, ...shape.optional]);
+  for (const key of Object.keys(raw)) {
+    if (!allowed.has(key)) {
+      throw opParseError(index, `操作 '${kind}' 包含未知字段 '${key}'`, { hint: `允许的字段：${[...allowed].join(', ')}` });
+    }
+  }
+  for (const key of shape.required) {
+    if (!Object.hasOwn(raw, key)) throw opParseError(index, `操作 '${kind}' 缺少必填字段 '${key}'`);
+  }
+
+  const requireString = (key) => {
+    if (typeof raw[key] !== 'string') throw opParseError(index, `ops[${index}].${key} 必须是字符串`);
+  };
+  const optionalVec = (key, length) => {
+    if (raw[key] !== undefined && !isVec(raw[key], length)) {
+      throw opParseError(index, `ops[${index}].${key} 必须是 ${length} 个有限数字的数组`);
+    }
+  };
+  const optionalNumber = (key) => {
+    if (raw[key] !== undefined && !isFiniteNumber(raw[key])) {
+      throw opParseError(index, `ops[${index}].${key} 必须是有限数字`);
+    }
+  };
+
+  switch (kind) {
+    case 'spawn':
+      requireString('id');
+      if (!isPlainObject(raw.entity)) throw opParseError(index, `ops[${index}].entity 必须是 JSON 对象`);
+      break;
+    case 'delete':
+      requireString('id');
+      break;
+    case 'set':
+      requireString('path');
+      if (raw.path.length === 0) throw opParseError(index, `ops[${index}].path 必须是非空字符串`);
+      break;
+    case 'rename':
+      requireString('id');
+      requireString('name');
+      break;
+    case 'set_transform':
+      requireString('id');
+      optionalVec('translation', 3);
+      optionalVec('rotation_euler_deg', 3);
+      optionalVec('scale', 3);
+      break;
+    case 'set_light':
+      requireString('id');
+      optionalVec('color', 3);
+      optionalNumber('intensity');
+      break;
+    case 'set_material':
+      requireString('material');
+      optionalVec('base_color', 4);
+      optionalNumber('metallic');
+      optionalNumber('roughness');
+      optionalVec('emissive', 3);
+      break;
+    default:
+      break;
+  }
+  return clone(raw);
+}
+
+/**
+ * Validate an apply/tool batch body. Returns `{expected_revision, dry_run, ops}`
+ * or throws a StudioError (400 for shape/parse errors).
+ */
+function validateBatchShape(rawBatch) {
+  if (!isPlainObject(rawBatch)) throw new StudioError(400, 'C_PARSE', 'batch 必须是 JSON 对象', { hint: 'expected {"expected_revision": <n?>, "dry_run": <bool?>, "ops": [{"op": "..."}]}' });
+  const allowed = new Set(['expected_revision', 'dry_run', 'ops']);
+  for (const key of Object.keys(rawBatch)) {
+    if (!allowed.has(key)) {
+      throw new StudioError(400, 'C_PARSE', `批次包含未知字段 '${key}'`, { hint: '批次字段：expected_revision / dry_run / ops' });
+    }
+  }
+  if (!Array.isArray(rawBatch.ops)) {
+    throw new StudioError(400, 'C_PARSE', 'ops 必须是数组', { hint: 'expected {"expected_revision": <n?>, "dry_run": <bool?>, "ops": [{"op": "..."}]}' });
+  }
+  if (rawBatch.ops.length > MAX_OPS) {
+    throw new StudioError(400, 'C_PARSE', `ops 数量 ${rawBatch.ops.length} 超过上限 ${MAX_OPS}`);
+  }
+  let expectedRevision;
+  if (rawBatch.expected_revision !== undefined && rawBatch.expected_revision !== null) {
+    if (!Number.isSafeInteger(rawBatch.expected_revision) || rawBatch.expected_revision < 0) {
+      throw new StudioError(400, 'C_PARSE', 'expected_revision 必须是非负整数', { path: 'expected_revision' });
+    }
+    expectedRevision = rawBatch.expected_revision;
+  }
+  let dryRun = false;
+  if (rawBatch.dry_run !== undefined) {
+    if (typeof rawBatch.dry_run !== 'boolean') {
+      throw new StudioError(400, 'C_PARSE', 'dry_run 必须是布尔值', { path: 'dry_run' });
+    }
+    dryRun = rawBatch.dry_run;
+  }
+  const ops = rawBatch.ops.map((op, index) => normalizeOp(op, index));
+  return { expected_revision: expectedRevision, dry_run: dryRun, ops };
+}
+
+// ---------------------------------------------------------------------------
+// op execution (mirrors nx_commands semantics)
+// ---------------------------------------------------------------------------
+
+function missingEntity(id) {
+  return new StudioError(422, 'C_MISSING', `entity '${id}' 不存在`, { path: `entities.${id}` });
+}
+
+function pathNotFound(pathValue) {
+  return new StudioError(422, 'C_PATH_NOT_FOUND', `path '${pathValue}' 在场景中不存在`, {
+    path: pathValue,
+    hint: 'set 只能修改已存在的字段，例如 entities.hero_cube.transform.translation.1；新增实体/材质请用 spawn 或对应命令',
+  });
+}
+
+function parseIndex(segment, pathValue) {
+  if (!/^(0|[1-9][0-9]*)$/.test(segment)) {
+    throw new StudioError(422, 'C_PATH_NOT_FOUND', `path 段 '${segment}' 不是合法的数组下标`, { path: pathValue });
+  }
+  return Number(segment);
+}
+
+function applySet(scene, pathValue, value) {
+  if (pathValue.length === 0) throw pathNotFound(pathValue);
+  const segments = pathValue.split('.');
+  if (segments[0] === 'revision' || segments[0] === 'version') {
+    throw new StudioError(422, 'C_FORBIDDEN_PATH', `path '${pathValue}' 由事务系统管理`, {
+      path: pathValue,
+      hint: '用批次的 expected_revision 做并发保护；revision 在 apply 时自动递增',
+    });
+  }
+  let current = scene;
+  for (let i = 0; i < segments.length - 1; i += 1) {
+    const segment = segments[i];
+    if (Array.isArray(current)) {
+      const index = parseIndex(segment, pathValue);
+      if (index >= current.length) throw pathNotFound(pathValue);
+      current = current[index];
+    } else if (isPlainObject(current)) {
+      if (!Object.hasOwn(current, segment)) throw pathNotFound(pathValue);
+      current = current[segment];
+    } else {
+      throw pathNotFound(pathValue);
+    }
+  }
+  const last = segments[segments.length - 1];
+  if (Array.isArray(current)) {
+    const index = parseIndex(last, pathValue);
+    if (index >= current.length) throw pathNotFound(pathValue);
+    current[index] = clone(value);
+  } else if (isPlainObject(current)) {
+    if (!Object.hasOwn(current, last)) throw pathNotFound(pathValue);
+    current[last] = clone(value);
+  } else {
+    throw pathNotFound(pathValue);
+  }
+}
+
+function executeOp(scene, op) {
+  const entities = scene.entities;
+  const materials = scene.materials;
+
+  switch (op.op) {
+    case 'spawn': {
+      if (!ID_PATTERN.test(op.id)) {
+        throw new StudioError(422, 'C_ID', `非法实体 id '${op.id}'`, { path: 'id', hint: 'id 需匹配 [A-Za-z_][A-Za-z0-9_-]{0,63}' });
+      }
+      if (Object.hasOwn(entities, op.id)) {
+        throw new StudioError(422, 'C_EXISTS', `entity '${op.id}' 已存在`, {
+          path: `entities.${op.id}`,
+          hint: '换一个 id，或用已有修改命令更新该实体',
+        });
+      }
+      entities[op.id] = clone(op.entity);
+      return;
+    }
+    case 'delete': {
+      if (!Object.hasOwn(entities, op.id)) throw missingEntity(op.id);
+      delete entities[op.id];
+      return;
+    }
+    case 'set':
+      applySet(scene, op.path, op.value);
+      return;
+    case 'set_transform': {
+      if (op.translation === undefined && op.rotation_euler_deg === undefined && op.scale === undefined) {
+        throw new StudioError(422, 'C_NO_CHANGES', 'set_transform 至少需要 translation、rotation_euler_deg、scale 之一', {
+          path: `entities.${op.id}.transform`,
+        });
+      }
+      if (!Object.hasOwn(entities, op.id)) throw missingEntity(op.id);
+      const entity = entities[op.id];
+      if (!isPlainObject(entity.transform)) entity.transform = {};
+      for (const key of ['translation', 'rotation_euler_deg', 'scale']) {
+        if (op[key] !== undefined) entity.transform[key] = [...op[key]];
+      }
+      return;
+    }
+    case 'set_light': {
+      if (op.color === undefined && op.intensity === undefined) {
+        throw new StudioError(422, 'C_NO_CHANGES', 'set_light 至少需要 color、intensity 之一', { path: `entities.${op.id}.light` });
+      }
+      if (!Object.hasOwn(entities, op.id)) throw missingEntity(op.id);
+      const entity = entities[op.id];
+      if (!isPlainObject(entity.light)) {
+        throw new StudioError(422, 'C_NO_COMPONENT', `entity '${op.id}' 没有 light 组件`, {
+          path: `entities.${op.id}.light`,
+          hint: 'spawn 一个 light 实体，或用 set 修改已有字段',
+        });
+      }
+      if (op.color !== undefined) entity.light.color = [...op.color];
+      if (op.intensity !== undefined) entity.light.intensity = op.intensity;
+      return;
+    }
+    case 'set_material': {
+      if (op.base_color === undefined && op.metallic === undefined && op.roughness === undefined && op.emissive === undefined) {
+        throw new StudioError(422, 'C_NO_CHANGES', 'set_material 至少需要 base_color、metallic、roughness、emissive 之一', {
+          path: `materials.${op.material}`,
+        });
+      }
+      if (!Object.hasOwn(materials, op.material)) {
+        throw new StudioError(422, 'C_MISSING', `material '${op.material}' 不存在`, { path: `materials.${op.material}` });
+      }
+      const material = materials[op.material];
+      if (op.base_color !== undefined) material.base_color = [...op.base_color];
+      if (op.metallic !== undefined) material.metallic = op.metallic;
+      if (op.roughness !== undefined) material.roughness = op.roughness;
+      if (op.emissive !== undefined) material.emissive = [...op.emissive];
+      return;
+    }
+    case 'rename': {
+      if (!Object.hasOwn(entities, op.id)) throw missingEntity(op.id);
+      entities[op.id].name = op.name;
+      return;
+    }
+    default:
+      throw new StudioError(400, 'C_PARSE', `未知操作 '${String(op.op)}'`);
+  }
+}
+
+// ---------------------------------------------------------------------------
+// Human-readable op descriptions (plans / logs / UI fallback)
+// ---------------------------------------------------------------------------
+
+function shortOpLabel(op) {
+  switch (op.op) {
+    case 'set_light':
+    case 'set_transform':
+    case 'rename':
+    case 'delete':
+      return `${op.op} ${op.id}`;
+    case 'set_material':
+      return `set_material ${op.material}`;
+    case 'set':
+      return `set ${op.path}`;
+    case 'spawn':
+      return `spawn ${op.id}`;
+    default:
+      return String(op.op ?? 'op');
+  }
+}
+
+function describeOp(op) {
+  switch (op.op) {
+    case 'set_light': {
+      const parts = [];
+      if (op.color !== undefined) parts.push(`color ${formatVec(op.color)}`);
+      if (op.intensity !== undefined) parts.push(`intensity ${op.intensity}`);
+      return `${op.id} · ${parts.join(' · ')}`;
+    }
+    case 'set_material': {
+      const parts = [];
+      if (op.base_color !== undefined) parts.push(`base_color ${formatVec(op.base_color)}`);
+      if (op.metallic !== undefined) parts.push(`metallic ${op.metallic}`);
+      if (op.roughness !== undefined) parts.push(`roughness ${op.roughness}`);
+      if (op.emissive !== undefined) parts.push(`emissive ${formatVec(op.emissive)}`);
+      return `${op.material} · ${parts.join(' · ')}`;
+    }
+    case 'rename':
+      return `${op.id} · name → "${op.name}"`;
+    case 'set_transform': {
+      const parts = [];
+      if (op.translation !== undefined) parts.push(`translation ${formatVec(op.translation)}`);
+      if (op.rotation_euler_deg !== undefined) parts.push(`rotation ${formatVec(op.rotation_euler_deg)}`);
+      if (op.scale !== undefined) parts.push(`scale ${formatVec(op.scale)}`);
+      return `${op.id} · ${parts.join(' · ')}`;
+    }
+    case 'set':
+      return `${op.path} = ${compactJson(op.value)}`;
+    case 'spawn':
+      return `new entity '${op.id}'`;
+    case 'delete':
+      return `delete '${op.id}'`;
+    default:
+      return compactJson(op);
+  }
+}
+
+function diffBrief(diff) {
+  const parts = [];
+  const entityCount = diff.added_entities.length + diff.removed_entities.length + diff.changed_entities.length;
+  const materialCount = diff.added_materials.length + diff.removed_materials.length + diff.changed_materials.length;
+  if (entityCount > 0) {
+    parts.push(`实体 +${diff.added_entities.length}/-${diff.removed_entities.length}/~${diff.changed_entities.length}`);
+  }
+  if (materialCount > 0) {
+    parts.push(`材质 +${diff.added_materials.length}/-${diff.removed_materials.length}/~${diff.changed_materials.length}`);
+  }
+  if (diff.settings_changed) parts.push('settings 变化');
+  return parts.length > 0 ? parts.join('，') : '无字段变化';
+}
+
+// ---------------------------------------------------------------------------
+// Media resolution (real renders if present, otherwise explicit placeholder)
+// ---------------------------------------------------------------------------
+
+function statMedia(relPath) {
+  const abs = path.join(ENGINE_DIR, relPath);
+  try {
+    const stat = fs.statSync(abs);
+    if (stat.isFile() && stat.size > 0) return { exists: true, abs, bytes: stat.size };
+  } catch {
+    // missing: fall through
+  }
+  return { exists: false, abs: null, bytes: 0 };
+}
+
+function resolveMediaSet() {
+  for (const set of MEDIA_SETS) {
+    const entries = Object.entries(set.files).map(([key, rel]) => [key, { rel, ...statMedia(rel) }]);
+    if (entries.every(([, media]) => media.exists)) {
+      const out = {};
+      for (const [key, media] of entries) {
+        out[key] = { url: `/files/${key}.png`, source: set.source, label: set.label, file: media.rel, abs: media.abs, exists: true, bytes: media.bytes };
+      }
+      return out;
+    }
+  }
+  // No complete set: per-file best effort with placeholders for the rest.
+  const out = {};
+  for (const key of ['before', 'after', 'diff']) {
+    let found = null;
+    for (const set of MEDIA_SETS) {
+      const rel = set.files[key];
+      const media = statMedia(rel);
+      if (media.exists) {
+        found = { url: `/files/${key}.png`, source: set.source, label: set.label, file: rel, abs: media.abs, exists: true, bytes: media.bytes };
+        break;
+      }
+    }
+    out[key] = found ?? { url: `/files/${key}.png`, source: 'placeholder', label: 'placeholder', file: null, abs: null, exists: false, bytes: 0 };
+  }
+  return out;
+}
+
+function mediaInfo() {
+  const resolved = resolveMediaSet();
+  const out = {};
+  for (const key of ['before', 'after', 'diff']) {
+    const media = resolved[key];
+    out[key] = { source: media.source, label: media.label, file: media.file, exists: media.exists, bytes: media.bytes };
+  }
+  out.expected = 'engine/out/demo/{before,after,diff}.png';
+  out.fallback = 'engine/out/{before,after}.png + warm_diff.png';
+  return out;
+}
+
+function filesInfo() {
+  return { before: '/files/before.png', after: '/files/after.png', diff: '/files/diff.png' };
+}
+
+function escapeXml(text) {
+  return String(text)
+    .replaceAll('&', '&amp;')
+    .replaceAll('<', '&lt;')
+    .replaceAll('>', '&gt;')
+    .replaceAll('"', '&quot;');
+}
+
+function placeholderSvg(key) {
+  const safeKey = ['before', 'after', 'diff'].includes(key) ? key : 'image';
+  return Buffer.from(
+    `<svg xmlns="http://www.w3.org/2000/svg" width="640" height="360" viewBox="0 0 640 360" role="img" aria-label="Render asset missing">
+  <defs>
+    <pattern id="grid" width="32" height="32" patternUnits="userSpaceOnUse">
+      <path d="M32 0H0V32" fill="none" stroke="#1a2129" stroke-width="1"/>
+    </pattern>
+    <radialGradient id="glow" cx="50%" cy="36%" r="62%">
+      <stop offset="0%" stop-color="#ffb25e" stop-opacity="0.13"/>
+      <stop offset="100%" stop-color="#ffb25e" stop-opacity="0"/>
+    </radialGradient>
+  </defs>
+  <rect width="640" height="360" fill="#0a0d10"/>
+  <rect width="640" height="360" fill="url(#grid)"/>
+  <rect width="640" height="360" fill="url(#glow)"/>
+  <rect x="24" y="24" width="592" height="312" rx="12" fill="none" stroke="#28313c" stroke-width="1" stroke-dasharray="5 6"/>
+  <g transform="translate(320, 136)" text-anchor="middle" font-family="Consolas, 'Cascadia Mono', monospace">
+    <text y="-22" fill="#ffb25e" font-size="11" letter-spacing="3">RENDER ASSET MISSING</text>
+    <text y="16" fill="#e9ecf0" font-size="28" font-weight="600">${escapeXml(safeKey.toUpperCase())}</text>
+    <text y="48" fill="#8a94a1" font-size="12">engine/out/demo/${escapeXml(safeKey)}.png</text>
+    <text y="74" fill="#636d7a" font-size="11">运行 nx_demo 生成演示渲染后，点击「刷新」</text>
+  </g>
+  <text x="24" y="344" fill="#4e5763" font-size="10" font-family="Consolas, monospace">NX Studio · placeholder (mock)</text>
+</svg>
+`,
+    'utf8',
+  );
+}
+
+// ---------------------------------------------------------------------------
+// Mock store
+// ---------------------------------------------------------------------------
+
+let store = null;
+
+function loadSceneFixture() {
+  const fallback = { scene: clone(FALLBACK_SCENE), source: '内嵌场景（embedded fallback）', warning: null };
+  let raw;
+  try {
+    raw = fs.readFileSync(SCENE_FILE, 'utf8');
+  } catch (error) {
+    return { ...fallback, warning: `读取 ${SCENE_LABEL} 失败（${error.code ?? error.message}），使用内嵌场景。` };
+  }
+  try {
+    const parsed = JSON.parse(raw);
+    const errors = validateScene(parsed);
+    if (errors.length > 0) {
+      return { ...fallback, warning: `${SCENE_LABEL} 校验失败（${errors[0].message}），使用内嵌场景。` };
+    }
+    parsed.version = SCENE_VERSION;
+    if (!Number.isSafeInteger(parsed.revision)) parsed.revision = 0;
+    return { scene: parsed, source: SCENE_LABEL, warning: null };
+  } catch (error) {
+    return { ...fallback, warning: `${SCENE_LABEL} 不是合法 JSON（${error.message}），使用内嵌场景。` };
+  }
+}
+
+function loadBatchFixture() {
+  const fallback = { batch: clone(FALLBACK_BATCH), source: '内嵌 warm_light 演示批', warning: null };
+  let raw;
+  try {
+    raw = fs.readFileSync(BATCH_FILE, 'utf8');
+  } catch (error) {
+    return { ...fallback, warning: `读取 ${BATCH_LABEL} 失败（${error.code ?? error.message}），使用内嵌演示批。` };
+  }
+  try {
+    const parsed = JSON.parse(raw);
+    const normalized = validateBatchShape(parsed);
+    normalized.dry_run = false;
+    return { batch: normalized, source: BATCH_LABEL, warning: null };
+  } catch (error) {
+    return { ...fallback, warning: `${BATCH_LABEL} 不可用（${error.message}），使用内嵌演示批。` };
+  }
+}
+
+function initStore() {
+  const sceneFixture = loadSceneFixture();
+  const batchFixture = loadBatchFixture();
+  store = {
+    scene: sceneFixture.scene,
+    revision: Number.isSafeInteger(sceneFixture.scene.revision) ? sceneFixture.scene.revision : 0,
+    undoStack: [],
+    log: [],
+    logSeq: 0,
+    startedAt: Date.now(),
+    counters: { applies: 0, undos: 0 },
+    lastApplyMs: null,
+    lastUndoMs: null,
+    demoBatch: batchFixture.batch,
+    fixtures: { scene: sceneFixture.source, batch: batchFixture.source },
+  };
+  const entityCount = Object.keys(store.scene.entities ?? {}).length;
+  const materialCount = Object.keys(store.scene.materials ?? {}).length;
+  addLog('info', 'studio.start', `NX Studio mock server 启动：已加载 ${sceneFixture.source}（revision ${store.revision}，${entityCount} 实体 / ${materialCount} 材质）。`, {
+    revision: store.revision,
+    fixture: sceneFixture.source,
+  });
+  addLog('info', 'studio.mode', '运行模式：mock — 规划器、事务与渲染资产均为本地演示数据；真实引擎接入契约见 README.md。', {
+    revision: store.revision,
+    mock: true,
+  });
+  if (sceneFixture.warning) addLog('warn', 'fixture.fallback', sceneFixture.warning, {});
+  if (batchFixture.warning) addLog('warn', 'fixture.fallback', batchFixture.warning, {});
+}
+
+function addLog(level, event, message, extra = {}) {
+  const entry = { seq: store.logSeq + 1, at: nowIso(), level, event, message, ...extra };
+  store.logSeq += 1;
+  store.log.push(entry);
+  if (store.log.length > LOG_LIMIT) store.log.splice(0, store.log.length - LOG_LIMIT);
+  return entry;
+}
+
+function summarizeScene(scene, revision) {
+  const entities = isPlainObject(scene.entities) ? scene.entities : {};
+  const materials = isPlainObject(scene.materials) ? scene.materials : {};
+  const settings = isPlainObject(scene.settings) ? scene.settings : {};
+  const entityIds = Object.keys(entities).sort();
+  const materialIds = Object.keys(materials).sort();
+  const hero =
+    entityIds.find((id) => Array.isArray(entities[id]?.tags) && entities[id].tags.includes('hero')) ??
+    entityIds.find((id) => id === 'hero_cube') ??
+    null;
+  const light = entityIds.find((id) => isPlainObject(entities[id]?.light) && entities[id].light !== null) ?? null;
+  const lightInfo = light
+    ? {
+        id: light,
+        type: entities[light].light.type ?? null,
+        color: entities[light].light.color ?? null,
+        intensity: entities[light].light.intensity ?? null,
+      }
+    : null;
+  return {
+    id: SCENE_LABEL,
+    title: 'Minimal Scene · Warm Light Demo',
+    revision,
+    entities: entityIds.length,
+    materials: materialIds.length,
+    entity_ids: entityIds,
+    material_ids: materialIds,
+    hero,
+    light: lightInfo,
+    active_camera: settings.active_camera ?? null,
+    resolution: { width: settings.width ?? null, height: settings.height ?? null },
+  };
+}
+
+function modelInfo() {
+  return clone(MODEL_INFO);
+}
+
+function publicState() {
+  return {
+    revision: store.revision,
+    scene_summary: summarizeScene(store.scene, store.revision),
+    files: filesInfo(),
+    media: mediaInfo(),
+    log: clone(store.log),
+    model: modelInfo(),
+    can_undo: store.undoStack.length > 0,
+    undo_depth: store.undoStack.length,
+    undo_limit: UNDO_LIMIT,
+    metrics: {
+      applies: store.counters.applies,
+      undos: store.counters.undos,
+      last_apply_ms: store.lastApplyMs,
+      last_undo_ms: store.lastUndoMs,
+      undo_depth: store.undoStack.length,
+      uptime_s: Math.round((Date.now() - store.startedAt) / 1000),
+      started_at: new Date(store.startedAt).toISOString(),
+    },
+    fixtures: clone(store.fixtures),
+    server: {
+      mode: 'mock',
+      version: SERVER_VERSION,
+      contract: 'studio-v0',
+      host: HOST,
+      port: PORT,
+      engine_root: 'engine/',
+    },
+  };
+}
+
+// ---------------------------------------------------------------------------
+// Transaction semantics (mock of nx_commands: CAS, atomic, validate, undo)
+// ---------------------------------------------------------------------------
+
+/** Apply ops to a working copy, bump revision, validate. Never mutates the store. */
+function runBatch(ops) {
+  const working = clone(store.scene);
+  for (let index = 0; index < ops.length; index += 1) {
+    try {
+      executeOp(working, ops[index]);
+    } catch (error) {
+      if (error instanceof StudioError) {
+        if (error.extra.op_index === undefined) error.extra.op_index = index;
+        throw error;
+      }
+      throw error;
+    }
+  }
+  working.version = SCENE_VERSION;
+  working.revision = store.revision + 1;
+  const errors = validateScene(working);
+  if (errors.length > 0) {
+    const first = errors[0];
+    throw new StudioError(422, 'C_VALIDATION', first.message, {
+      path: first.path,
+      hint: first.hint,
+      details: errors,
+    });
+  }
+  return working;
+}
+
+function buildDemoBatch() {
+  return {
+    expected_revision: store.revision,
+    dry_run: false,
+    ops: store.demoBatch.ops.map((op) => clone(op)),
+  };
+}
+
+function buildPromptResponse(text) {
+  const startedAt = performance.now();
+  const batch = buildDemoBatch();
+  const working = runBatch(batch.ops);
+  const diff = diffScenes(store.scene, working);
+  const sceneSummary = summarizeScene(store.scene, store.revision);
+  const planMs = roundMs(performance.now() - startedAt);
+  const opSummaries = batch.ops.map((op, index) => ({ index, op: op.op, summary: describeOp(op) }));
+  const opsLabel = batch.ops.map(shortOpLabel).join('、');
+
+  const plan = [
+    `读取场景 ${SCENE_LABEL}：revision ${store.revision}，${sceneSummary.entities} 实体 / ${sceneSummary.materials} 材质。`,
+    `mock 规划器收到提示「${truncate(text, 48)}」→ 映射到内置 warm_light 演示批（${batch.ops.length} 个操作：${opsLabel}）。`,
+    `dry-run 预检通过：${diffBrief(diff)}；目标 revision ${store.revision} → ${store.revision + 1}。`,
+    `调用 apply 工具（expected_revision=${store.revision}，dry_run=false）并等待人工审核；接受后提交，可随时撤销。`,
+  ];
+
+  return {
+    plan,
+    tool_call: {
+      name: 'apply',
+      arguments: { batch },
+    },
+    requires_review: true,
+    assistant_message: `已生成 ${batch.ops.length} 个操作的变更批：调暖主光、调暖地面、重命名主角。请核对 diff 与画面后接受或拒绝。`,
+    preview: {
+      revision_before: store.revision,
+      revision_after: store.revision + 1,
+      diff,
+      ops: opSummaries,
+      summary: '暖色主光 + 暖色地面 + 主角重命名',
+      files: filesInfo(),
+      media: mediaInfo(),
+    },
+    model: modelInfo(),
+    note: 'mock：提示不会真正驱动 LLM；无论输入什么，都返回同一组暖光演示批（examples/nx/warm_light_batch.json）。',
+    timing: { plan_ms: planMs },
+  };
+}
+
+function applyBatch(body) {
+  const startedAt = performance.now();
+  const parsed = parseApplyBody(body);
+  const { batch, prompt } = parsed;
+  if (batch.expected_revision !== undefined && batch.expected_revision !== store.revision) {
+    throw new StudioError(409, 'C_REVISION', `expected revision ${batch.expected_revision}, but the scene is at revision ${store.revision}`, {
+      path: 'expected_revision',
+      hint: '重新读取场景、重新规划变更，并用当前 revision 重试',
+    });
+  }
+  const working = runBatch(batch.ops);
+  const revisionBefore = store.revision;
+  const diff = diffScenes(store.scene, working);
+
+  // Commit: snapshot the previous state for undo, then swap atomically.
+  store.undoStack.push({ scene: clone(store.scene), revision: store.revision });
+  while (store.undoStack.length > UNDO_LIMIT) store.undoStack.shift();
+  store.scene = working;
+  store.revision = working.revision;
+  store.counters.applies += 1;
+  const applyMs = roundMs(performance.now() - startedAt);
+  store.lastApplyMs = applyMs;
+
+  const labels = batch.ops.map(shortOpLabel);
+  const opsPart = labels.length > 0 ? `（${labels.join(' · ')}）` : '';
+  addLog('success', 'apply', `已应用 ${batch.ops.length} 个操作${opsPart}；revision ${revisionBefore} → ${store.revision}。`, {
+    revision: store.revision,
+    ops: batch.ops.length,
+    revision_before: revisionBefore,
+    revision_after: store.revision,
+    apply_ms: applyMs,
+    ...(prompt ? { prompt: truncate(prompt, 160) } : {}),
+  });
+
+  return {
+    ...publicState(),
+    outcome: {
+      kind: 'apply',
+      dry_run: false,
+      applied_ops: batch.ops.length,
+      revision_before: revisionBefore,
+      revision_after: store.revision,
+      diff,
+      apply_ms: applyMs,
+    },
+  };
+}
+
+function undoLast() {
+  const startedAt = performance.now();
+  if (store.undoStack.length === 0) {
+    throw new StudioError(409, 'C_NO_UNDO', 'nothing to undo', { hint: '先接受一个变更批，再执行撤销。' });
+  }
+  const snapshot = store.undoStack.pop();
+  const previousScene = store.scene;
+  const previousRevision = store.revision;
+  store.scene = snapshot.scene;
+  store.revision = snapshot.revision;
+  store.counters.undos += 1;
+  const undoMs = roundMs(performance.now() - startedAt);
+  store.lastUndoMs = undoMs;
+  const diff = diffScenes(previousScene, store.scene);
+  addLog('warn', 'undo', `已撤销上一变更：revision ${previousRevision} → ${store.revision}；剩余撤销快照 ${store.undoStack.length}。`, {
+    revision: store.revision,
+    revision_before: previousRevision,
+    revision_after: store.revision,
+    undo_ms: undoMs,
+    undo_depth: store.undoStack.length,
+  });
+  return {
+    ...publicState(),
+    outcome: {
+      kind: 'undo',
+      revision_before: previousRevision,
+      revision_after: store.revision,
+      diff,
+      undo_ms: undoMs,
+    },
+  };
+}
+
+// ---------------------------------------------------------------------------
+// Request body parsing / validation
+// ---------------------------------------------------------------------------
+
+const APPLY_KEYS = new Set(['batch', 'ops', 'expected_revision', 'dry_run', 'prompt']);
+
+function parseApplyBody(body) {
+  if (!isPlainObject(body)) {
+    throw new StudioError(400, 'E_BAD_REQUEST', '请求体必须是 JSON 对象', { hint: '{"batch": {"expected_revision": 0, "dry_run": false, "ops": [...]}} 或 {"ops": [...]}' });
+  }
+  for (const key of Object.keys(body)) {
+    if (!APPLY_KEYS.has(key)) {
+      throw new StudioError(400, 'C_PARSE', `未知字段 '${key}'`, { hint: '允许的顶层字段：batch / ops / expected_revision / dry_run / prompt' });
+    }
+  }
+  let rawBatch;
+  if (Object.hasOwn(body, 'batch')) {
+    if (Object.hasOwn(body, 'ops') || Object.hasOwn(body, 'expected_revision') || Object.hasOwn(body, 'dry_run')) {
+      throw new StudioError(400, 'E_BAD_REQUEST', '不能同时提供 batch 与 ops / expected_revision / dry_run', {
+        hint: '二选一：{"batch": {...}} 或 {"ops": [...], "expected_revision": 0}',
+      });
+    }
+    rawBatch = body.batch;
+  } else {
+    rawBatch = {};
+    if (Object.hasOwn(body, 'ops')) rawBatch.ops = body.ops;
+    if (Object.hasOwn(body, 'expected_revision')) rawBatch.expected_revision = body.expected_revision;
+    if (Object.hasOwn(body, 'dry_run')) rawBatch.dry_run = body.dry_run;
+  }
+  const batch = validateBatchShape(rawBatch);
+  if (batch.dry_run === true) {
+    throw new StudioError(400, 'E_DRY_RUN', '/api/apply 只接受已审核的提交批（dry_run 必须为 false）', {
+      hint: '预览由 POST /api/prompt 的 preview 给出；真实引擎可在 /api/apply 支持 dry_run 无副作用预检。',
+    });
+  }
+  let prompt;
+  if (Object.hasOwn(body, 'prompt') && body.prompt !== undefined && body.prompt !== null) {
+    if (typeof body.prompt !== 'string') throw new StudioError(400, 'E_BAD_REQUEST', 'prompt 必须是字符串');
+    if (body.prompt.length > MAX_PROMPT_CHARS) throw new StudioError(400, 'E_BAD_REQUEST', `prompt 超过 ${MAX_PROMPT_CHARS} 字符上限`);
+    prompt = body.prompt;
+  }
+  return { batch, prompt };
+}
+
+function parsePromptBody(body) {
+  if (!isPlainObject(body)) throw new StudioError(400, 'E_BAD_REQUEST', '请求体必须是 JSON 对象', { hint: '{"text": "把主光调暖一点"}' });
+  for (const key of Object.keys(body)) {
+    if (key !== 'text') throw new StudioError(400, 'E_BAD_REQUEST', `未知字段 '${key}'`, { hint: '只接受 {"text": "..."}' });
+  }
+  if (typeof body.text !== 'string') throw new StudioError(400, 'E_BAD_REQUEST', 'text 必须是字符串', { hint: '{"text": "把主光调暖一点"}' });
+  const text = body.text.trim();
+  if (text.length === 0) throw new StudioError(400, 'E_BAD_REQUEST', '提示文本不能为空');
+  if (text.length > MAX_PROMPT_CHARS) throw new StudioError(400, 'E_BAD_REQUEST', `提示过长：${text.length} > ${MAX_PROMPT_CHARS} 字符`);
+  return text;
+}
+
+function readBody(req, limit = BODY_LIMIT) {
+  return new Promise((resolve, reject) => {
+    let settled = false;
+    const chunks = [];
+    let size = 0;
+    let overflow = false;
+    const finish = (fn, value) => {
+      if (settled) return;
+      settled = true;
+      fn(value);
+    };
+    req.on('data', (chunk) => {
+      size += chunk.length;
+      if (size > limit) {
+        overflow = true;
+        return;
+      }
+      chunks.push(chunk);
+    });
+    req.on('end', () => {
+      if (overflow) {
+        finish(reject, new StudioError(413, 'E_BODY_TOO_LARGE', `请求体超过 ${limit} 字节上限`, { hint: '请缩小提示或命令批。' }));
+        return;
+      }
+      finish(resolve, Buffer.concat(chunks).toString('utf8'));
+    });
+    req.on('error', (error) => finish(reject, new StudioError(400, 'E_BAD_REQUEST', `读取请求体失败：${error.message}`)));
+    req.on('aborted', () => finish(reject, new StudioError(400, 'E_BAD_REQUEST', '客户端中断了请求')));
+  });
+}
+
+async function readJsonBody(req) {
+  const raw = await readBody(req);
+  if (raw.trim() === '') return { empty: true, value: null };
+  try {
+    return { empty: false, value: JSON.parse(raw) };
+  } catch (error) {
+    throw new StudioError(400, 'E_BAD_JSON', `请求体不是合法 JSON：${error.message}`, { hint: '发送 Content-Type: application/json 的 JSON 对象。' });
+  }
+}
+
+// ---------------------------------------------------------------------------
+// HTTP helpers
+// ---------------------------------------------------------------------------
+
+const BASE_HEADERS = {
+  'Cache-Control': 'no-store',
+  'X-Content-Type-Options': 'nosniff',
+  'Referrer-Policy': 'no-referrer',
+};
+
+function sendBuffer(res, status, body, contentType, headers = {}) {
+  if (res.writableEnded) return;
+  res.writeHead(status, {
+    ...BASE_HEADERS,
+    'Content-Type': contentType,
+    'Content-Length': body.length,
+    ...headers,
+  });
+  res.end(body);
+}
+
+function sendJson(res, status, payload, headers = {}) {
+  const body = Buffer.from(`${JSON.stringify(payload, null, 2)}\n`, 'utf8');
+  sendBuffer(res, status, body, 'application/json; charset=utf-8', headers);
+}
+
+function methodNotAllowed(res, allowed) {
+  const allow = allowed.join(', ');
+  sendJson(
+    res,
+    405,
+    { error: `方法不允许；该路由只支持 ${allow}`, code: 'E_METHOD_NOT_ALLOWED', hint: `Allow: ${allow}` },
+    { Allow: allow },
+  );
+}
+
+function logRequest(req, res, startedAt) {
+  res.on('finish', () => {
+    const elapsed = roundMs(performance.now() - startedAt);
+    const pathname = String(req.url ?? '').split('?')[0];
+    console.log(`[studio] ${req.method} ${pathname} → ${res.statusCode} (${elapsed}ms)`);
+  });
+}
+
+// ---------------------------------------------------------------------------
+// Route handlers
+// ---------------------------------------------------------------------------
+
+async function handleApi(req, res, method, pathname) {
+  if (pathname === '/api/state') {
+    if (method !== 'GET') return methodNotAllowed(res, ['GET']);
+    return sendJson(res, 200, publicState());
+  }
+  if (pathname === '/api/prompt') {
+    if (method !== 'POST') return methodNotAllowed(res, ['POST']);
+    const { empty, value } = await readJsonBody(req);
+    if (empty) throw new StudioError(400, 'E_BAD_REQUEST', '缺少请求体；期望 {"text": "..."}', { hint: '{"text": "把主光调暖一点"}' });
+    const text = parsePromptBody(value);
+    return sendJson(res, 200, buildPromptResponse(text));
+  }
+  if (pathname === '/api/apply') {
+    if (method !== 'POST') return methodNotAllowed(res, ['POST']);
+    const { empty, value } = await readJsonBody(req);
+    if (empty) throw new StudioError(400, 'C_PARSE', '缺少请求体；期望 {"batch": {...}} 或 {"ops": [...]}', { hint: '从 /api/prompt 的 tool_call.arguments.batch 取得批次。' });
+    return sendJson(res, 200, applyBatch(value));
+  }
+  if (pathname === '/api/undo') {
+    if (method !== 'POST') return methodNotAllowed(res, ['POST']);
+    await readBody(req); // body is optional and ignored
+    return sendJson(res, 200, undoLast());
+  }
+  throw new StudioError(404, 'E_NOT_FOUND', `未知 API 路由：${method} ${pathname}`, {
+    hint: `可用端点：${API_ENDPOINTS.join(' · ')}`,
+  });
+}
+
+function handleMedia(req, res, method, pathname) {
+  if (method !== 'GET') return methodNotAllowed(res, ['GET']);
+  const match = /^\/files\/(before|after|diff)\.png$/.exec(pathname);
+  if (!match) {
+    throw new StudioError(404, 'E_NOT_FOUND', `未知图像资源：${pathname}`, {
+      hint: '可用：/files/before.png · /files/after.png · /files/diff.png（缺失时返回占位 SVG）',
+    });
+  }
+  const key = match[1];
+  const media = resolveMediaSet()[key];
+  const baseHeaders = {
+    'X-Studio-Media-Key': key,
+    'X-Studio-Media-Source': media.source,
+    'X-Studio-Media-File': media.file ?? 'placeholder-svg',
+  };
+  if (media.exists) {
+    try {
+      const data = fs.readFileSync(media.abs);
+      return sendBuffer(res, 200, data, 'image/png', baseHeaders);
+    } catch (error) {
+      console.warn(`[studio] 读取渲染图失败 ${media.file}: ${error.message}；回退占位 SVG。`);
+    }
+  }
+  const placeholder = placeholderSvg(key);
+  return sendBuffer(res, 200, placeholder, 'image/svg+xml; charset=utf-8', {
+    ...baseHeaders,
+    'X-Studio-Media-Source': 'placeholder',
+    'X-Studio-Media-File': 'placeholder-svg',
+    'X-Studio-Media-Missing': 'true',
+  });
+}
+
+function handleStatic(req, res, method, pathname) {
+  if (method !== 'GET') return methodNotAllowed(res, ['GET']);
+  const route = STATIC_ROUTES.get(pathname);
+  if (!route) {
+    throw new StudioError(404, 'E_NOT_FOUND', `未找到资源：${pathname}`, { hint: 'Studio 页面位于 /；API 见 README.md。' });
+  }
+  let data;
+  try {
+    data = fs.readFileSync(path.join(STUDIO_DIR, route.file));
+  } catch (error) {
+    throw new StudioError(500, 'E_ASSET_MISSING', `静态资源缺失：${route.file}（${error.code ?? error.message}）`, {
+      hint: '确认 engine/apps/studio/ 下有 index.html / style.css / app.js。',
+    });
+  }
+  return sendBuffer(res, 200, data, route.type);
+}
+
+async function route(req, res) {
+  const method = (req.method ?? 'GET').toUpperCase();
+  let pathname;
+  try {
+    pathname = new URL(req.url ?? '/', 'http://studio.local').pathname;
+  } catch {
+    throw new StudioError(400, 'E_BAD_REQUEST', '请求 URL 格式非法', {});
+  }
+  if (pathname === '/api' || pathname.startsWith('/api/')) return handleApi(req, res, method, pathname);
+  if (pathname.startsWith('/files/')) return handleMedia(req, res, method, pathname);
+  return handleStatic(req, res, method, pathname);
+}
+
+async function handleConnection(req, res) {
+  const startedAt = performance.now();
+  logRequest(req, res, startedAt);
+  try {
+    await route(req, res);
+  } catch (error) {
+    if (res.headersSent) {
+      try {
+        res.end();
+      } catch {
+        // connection already gone
+      }
+      return;
+    }
+    if (error instanceof StudioError) {
+      sendJson(res, error.status, error.toBody(), error.headers);
+      return;
+    }
+    console.error('[studio] 未处理错误：', error);
+    sendJson(res, 500, {
+      error: '服务器内部错误（mock）',
+      code: 'E_INTERNAL',
+      hint: process.env.STUDIO_DEBUG ? String(error?.stack ?? error) : '查看 server 控制台日志。',
+    });
+  }
+}
+
+// ---------------------------------------------------------------------------
+// Startup / shutdown
+// ---------------------------------------------------------------------------
+
+function printBanner(media) {
+  const mediaLine = `demo=${media.before.source === 'demo' ? 'out/demo' : media.before.source === 'out-fallback' ? 'out/ 回退' : '占位 SVG'} · fallback=engine/out · placeholder=内置 SVG`;
+  console.log('');
+  console.log('  NX Studio · mock server');
+  console.log('  ────────────────────────────────────────────────────────────');
+  console.log(`  URL      http://${HOST}:${PORT}`);
+  console.log(`  Mode     mock（本地演示数据；未连接真实引擎 / LLM / 渲染）`);
+  console.log(`  State    ${SCENE_LABEL}（revision ${store.revision}）`);
+  console.log(`  Fixtures scene=${store.fixtures.scene} · batch=${store.fixtures.batch}`);
+  console.log(`  Media    ${mediaLine}`);
+  console.log('  Routes   GET  /            Studio 四区页面');
+  console.log('           GET  /api/state   当前状态（revision/scene_summary/files/log/model）');
+  console.log('           POST /api/prompt  生成 mock 计划 + apply batch（不改状态）');
+  console.log('           POST /api/apply   校验并应用 batch（revision +1，原子提交）');
+  console.log('           POST /api/undo    撤销到上一内存快照');
+  console.log('  Stop     Ctrl+C');
+  console.log('');
+}
+
+function start() {
+  initStore();
+  const server = http.createServer(handleConnection);
+  server.on('error', (error) => {
+    if (error.code === 'EADDRINUSE') {
+      console.error(`[studio] 无法监听 http://${HOST}:${PORT}：端口已被占用（EADDRINUSE）。`);
+      console.error(`[studio] 请换一个端口，例如：PORT=${PORT + 1} node server.mjs`);
+    } else {
+      console.error(`[studio] server error: ${error.message}`);
+    }
+    process.exit(1);
+  });
+  server.listen(PORT, HOST, () => {
+    printBanner(mediaInfo());
+  });
+
+  let closing = false;
+  const shutdown = (signal) => {
+    if (closing) return;
+    closing = true;
+    console.log(`\n[studio] 收到 ${signal}，正在关闭 mock server…`);
+    server.close(() => process.exit(0));
+    setTimeout(() => process.exit(0), 1500).unref();
+  };
+  process.on('SIGINT', () => shutdown('SIGINT'));
+  process.on('SIGTERM', () => shutdown('SIGTERM'));
+}
+
+start();
