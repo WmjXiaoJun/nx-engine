@@ -1,0 +1,28 @@
+[package]
+name = "nx_demo"
+version = "0.1.0"
+edition = "2024"
+license = "MIT OR Apache-2.0"
+description = "Minimal LLM tool loop demo: provider -> apply tool -> command transaction -> render -> image diff -> undo"
+publish = false
+
+[lib]
+name = "nx_demo"
+path = "src/lib.rs"
+
+[[bin]]
+name = "nx_llm_loop_demo"
+path = "src/main.rs"
+
+[dependencies]
+nx_bevy_render = { path = "../nx_bevy_render" }
+nx_commands = { path = "../nx_commands" }
+nx_image_diff = { path = "../nx_image_diff" }
+nx_llm_api = { path = "../nx_llm_api" }
+nx_llm_provider_openai = { path = "../nx_llm_provider_openai" }
+nx_scene = { path = "../nx_scene" }
+async-trait = "0.1"
+futures-util = "0.3"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+tokio = { version = "1", features = ["rt", "time", "net"] }

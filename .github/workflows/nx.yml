@@ -37,7 +37,7 @@ jobs:
         with:
           workspaces: "."
       - name: Test nx core crates
-        run: cargo test -q -p nx_llm_api -p nx_llm_provider_openai -p nx_scene -p nx_commands -p nx_cli
+        run: cargo test -q -p nx_llm_api -p nx_llm_provider_openai -p nx_scene -p nx_commands -p nx_cli -p nx_image_diff
       - name: CLI smoke test (validate + dry-run apply + diff)
         shell: bash
         run: |
@@ -62,3 +62,20 @@ jobs:
           workspaces: "."
       - name: Check wasm32 builds
         run: cargo check -p nx_llm_api -p nx_scene -p nx_commands --target wasm32-unknown-unknown
+
+  bevy-integration-tests:
+    name: nx Bevy integration crates (tests, no GPU required)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install Rust ${{ env.RUST_TOOLCHAIN }}
+        run: |
+          rustup toolchain install "$RUST_TOOLCHAIN" --profile minimal
+          rustup default "$RUST_TOOLCHAIN"
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: "."
+      - name: Test nx_demo (mock provider, includes renderer subprocess tests)
+        run: cargo test -q -p nx_demo
+      - name: Build Bevy render + compute spikes
+        run: cargo build -p nx_bevy_render -p nx_llm_compute

@@ -33,7 +33,7 @@
 | `nx_bevy_render` | 基于 Bevy 的无头渲染：nx 场景 → 离屏 PNG（`SubApps` 手动驱动 + `Screenshot`） | ✅ P0 验证通过（640×360，RTX 3080 Ti / Vulkan，27 帧） |
 | `nx_llm_compute` | Bevy Render World 共享 RenderDevice 的计算 spike：WGSL GEMV、按帧分块、异步回读 | ✅ Spike 验证通过（8×16，2 行/帧，7 帧，最大误差 ~3e-8） |
 | `nx_llm_agent` / `nx_proto` | Agent 工具循环、GBNF、BRP/MCP 工具面 | ⏳ 后续 |
-| `nx_demo` | LLM 工具闭环 demo（mock / DeepSeek、渲染、diff、undo） | ⏳ 队友实现中 |
+| `nx_demo` | LLM 工具闭环 demo（mock / DeepSeek、渲染、diff、undo） | ✅ 已实现（21 tests；mock 端到端通过，真实 DeepSeek 路径待 key 联调） |
 | `apps/studio` | 极薄 Studio（视口/提示/变更审核/状态） | ⏳ 队友实现中（mock 后端） |
 
 依赖方向（禁止反向）：`nx_scene` → `nx_commands` / `nx_cli`；`nx_llm_api` → `nx_llm_provider_*`；`nx_bevy_render` 依赖 Bevy 渲染与 `nx_scene`。`nx_scene`/`nx_commands`/`nx_llm_api` 不依赖 Bevy、文件系统或墙钟时间。
