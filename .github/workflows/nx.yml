@@ -77,6 +77,8 @@ jobs:
           workspaces: "."
       - name: Test nx_demo (mock provider, includes renderer subprocess tests)
         run: cargo test -q -p nx_demo
+      - name: Test nx_studio_server library (HTTP loopback, mock provider)
+        run: cargo test -q -p nx_studio_server --lib
       - name: Build Bevy render + compute spikes
         run: cargo build -p nx_bevy_render -p nx_llm_compute
 

@@ -34,6 +34,11 @@ cargo run -p nx_demo --bin nx_llm_loop_demo
 # Studio web prototype + mock API (Node.js, no npm deps)
 cd apps/studio && PORT=4174 node server.mjs   # 4173 may be used by other local services
 node smoke-test.mjs                            # 56 assertions against the mock API
+
+# Studio with the REAL engine backend (SceneStore + DeepSeek or offline mock + render + image diff)
+cargo run -p nx_studio_server --bin nx-studio-server -- --port 4180
+# then open http://127.0.0.1:4180/ ; set DEEPSEEK_API_KEY in the server environment for real DeepSeek
+# (never put the key in project files); contract smoke: crates/nx_studio_server/scripts/smoke.ps1
 ```
 
 ## Crates (P0)
@@ -48,6 +53,7 @@ node smoke-test.mjs                            # 56 assertions against the mock 
 - `nx_llm_compute` — P0 spike: WGSL GEMV on Bevy's `RenderDevice`, chunked per frame, async readback.
 - `nx_demo` — end-to-end tool loop (mock or DeepSeek → `apply` → render → diff → undo).
 - `apps/studio` — thin four-pane Studio web prototype with a mock API.
+- `nx_studio_server` — real HTTP backend for Studio (same four endpoints; `nx-studio-server`).
 
 See `docs/nx/KNOWN_ISSUES.md` for the P0 triage list and `docs/nx/P0_REPORT.md` for the phase report.
 

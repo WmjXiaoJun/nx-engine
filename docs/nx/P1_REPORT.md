@@ -29,7 +29,7 @@
 
 | 任务 | 负责人 | 内容 | 状态（开始本文件时） |
 |---|---|---|---|
-| task-4 | `studio-backend` | `nx_studio_server`：Studio 四端点接真实引擎（SceneStore/provider/渲染/图像 diff） | in_progress |
+| task-4 | `studio-backend` | `nx_studio_server`：Studio 四端点接真实引擎（SceneStore/provider/渲染/图像 diff） | completed（lead 复核 59 tests + 74 smoke） |
 | task-5 | `core-fixes` | KNOWN_ISSUES 高优：schema 感知 set / 校验 op 归因 / revision-CAS / 未知字段 | completed（lead 复核全绿） |
 | task-6 | lead | 真实 DeepSeek 固定 + API 严格性 + 本报告 | completed |
 | task-7 | `local-llm` | `nx_gguf`：GGUF v2/v3 解析、Q4_0/Q8_0/F16 反量化、元数据 helper | in_progress |
@@ -42,6 +42,18 @@
 - **构造与版本**：新增 `SceneStore::try_new`（校验，`C_VALIDATION`）；`apply` 不再静默改写 version（非法 version 报 `E001`）；空批/无变化批仍计一次提交（revision+1、generation+1、占 undo 槽），已文档化。
 - **验证**：`cargo test -q -p nx_scene -p nx_commands -p nx_cli -p nx_demo` 全绿（核心回归 116 tests：nx_commands edge 38 + transactions 13、nx_scene 21+11、nx_demo 17+4；nx_cli 构建通过）。与 `nx_llm_api`（task-6）的严格性改动兼容。
 - 未完成（仍 open）：JSON 数组位置式填充 struct、重复 map key（需自定义反序列化，影响面大）；per-error op 归因；显式材质创建 op；`nx_studio_server` 的 `/api/apply` 白名单暂未接受 `expected_generation`（不影响现有功能）。
+
+### 3.2 studio-backend 结果摘要（task-4，已复核）
+
+- 新增 `crates/nx_studio_server`（二进制 `nx-studio-server`，std-only HTTP/1.1，无新增外部依赖），把未改动的 `apps/studio` 前端接到真实引擎：
+  - `GET /api/state`、`POST /api/prompt`、`POST /api/apply`、`POST /api/undo`、`GET /files/{before,after,diff}.png` 与 4 个静态白名单文件。
+  - 真 `SceneStore`（revision/CAS/事务/校验/undo）、真 provider（`DEEPSEEK_API_KEY` → DeepSeek，默认 `deepseek-flash`；否则离线 mock）、真无头渲染（`nx_bevy_render` 子进程一次渲染，避免多 Bevy App）与 `nx_image_diff`。
+  - **apply 顺序**：先 dry-run 预检 → 子进程渲染 preview → 与当前 after 做图像 diff → 才提交（revision+1、undo 栈）；校验/渲染/差异失败时状态、日志、undo、产物全不变。
+  - **undo**：先探测恢复场景并渲染，再 `store.undo()`；撤销后 before==after 且 diff 为空差异。
+  - **prompt**：不持锁调用 provider，不修改 store/log/revision/不写文件；审核门控 + 结构化错误回喂 + 最多 3 次；传输错误不重试。
+  - **安全**：固定 127.0.0.1，默认端口 4180（避开 4173）；请求体 64 KiB、头 16 KiB、ops ≤ 256；静态/媒体白名单；密钥 `SensitiveKey` 脱敏、不进日志/文件/错误、渲染子进程 env 移除；日志仅 `METHOD path → status (ms)`。
+- 验证（lead 复核 + teammate 报告）：`cargo test -q -p nx_studio_server --lib` **59 passed**；mock 契约冒烟 **74/74**（lead 复跑）；未改前端 × 真后端 headless Chrome E2E **29/29**；真实 DeepSeek live 脚本 **17/17**（3 次运行 attempts=1；证据在 `out/studio/verify/`）。真实运行：`deepseek-flash`，rev 0→1，image diff 32.243% 像素变化（阈值 8），undo rev 1→0 并精确恢复；无 key 泄漏（扫描 `sk-…` 0 命中）。
+- 已知限制（详见 crate README §7）：Studio 批只用 `expected_revision`（`expected_generation` 未接入，前端约定 3 字段）；前端硬编码的 mock 文案无法由后端覆盖；改分辨率批会被 `E_IMAGE_DIFF` 拒绝（提交前失败）；状态全内存；无鉴权/流式/多用户；`apply`/`undo` 持锁渲染约 2.6s；mock 批仅针对 minimal_scene。
 
 ## 4. 下一步（未开始）
 
