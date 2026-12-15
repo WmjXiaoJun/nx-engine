@@ -1,0 +1,15 @@
+[package]
+name = "nx_gguf"
+version = "0.1.0"
+edition = "2024"
+license = "MIT OR Apache-2.0"
+description = "Pure-Rust GGUF v2/v3 reader with on-demand tensor access and F32/F16/Q4_0/Q8_0 dequantization"
+readme = "README.md"
+publish = false
+
+# Intentionally dependency-free: the reader only needs `std`.
+[dependencies]
+
+[[example]]
+name = "inspect"
+path = "examples/inspect.rs"

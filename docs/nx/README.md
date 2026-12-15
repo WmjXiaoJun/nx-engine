@@ -54,6 +54,7 @@ cargo run -p nx_studio_server --bin nx-studio-server -- --port 4180
 - `nx_demo` — end-to-end tool loop (mock or DeepSeek → `apply` → render → diff → undo).
 - `apps/studio` — thin four-pane Studio web prototype with a mock API.
 - `nx_studio_server` — real HTTP backend for Studio (same four endpoints; `nx-studio-server`).
+- `nx_gguf` — zero-dependency GGUF v2/v3 reader: metadata, tensor directory, on-demand dequantization (F32/F16/Q4_0/Q8_0) and architecture/tokenizer metadata helpers.
 
 See `docs/nx/KNOWN_ISSUES.md` for the P0 triage list and `docs/nx/P0_REPORT.md` for the phase report.
 
