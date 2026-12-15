@@ -1,0 +1,64 @@
+name: nx-ci
+
+on:
+  push:
+    paths:
+      - "crates/nx_*/**"
+      - "crates/nx_*"
+      - "examples/nx/**"
+      - ".github/workflows/nx.yml"
+  pull_request:
+    paths:
+      - "crates/nx_*/**"
+      - "crates/nx_*"
+      - "examples/nx/**"
+      - ".github/workflows/nx.yml"
+
+env:
+  CARGO_TERM_COLOR: always
+  RUST_TOOLCHAIN: "1.97.1"
+
+jobs:
+  core-tests:
+    name: nx core tests (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install Rust ${{ env.RUST_TOOLCHAIN }}
+        shell: bash
+        run: |
+          rustup toolchain install "$RUST_TOOLCHAIN" --profile minimal
+          rustup default "$RUST_TOOLCHAIN"
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: "."
+      - name: Test nx core crates
+        run: cargo test -q -p nx_llm_api -p nx_llm_provider_openai -p nx_scene -p nx_commands -p nx_cli
+      - name: CLI smoke test (validate + dry-run apply + diff)
+        shell: bash
+        run: |
+          cp examples/nx/minimal_scene.json /tmp/nx_scene.json
+          cargo run -q -p nx_cli -- validate /tmp/nx_scene.json --json
+          cargo run -q -p nx_cli -- apply /tmp/nx_scene.json --batch examples/nx/warm_light_batch.json --dry-run --json
+          cargo run -q -p nx_cli -- apply /tmp/nx_scene.json --batch examples/nx/warm_light_batch.json --json > /tmp/nx_apply.json
+          cargo run -q -p nx_cli -- validate /tmp/nx_scene.json --json
+
+  wasm-check:
+    name: wasm32 check (core + model API)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install Rust ${{ env.RUST_TOOLCHAIN }} + wasm32 target
+        run: |
+          rustup toolchain install "$RUST_TOOLCHAIN" --profile minimal
+          rustup default "$RUST_TOOLCHAIN"
+          rustup target add wasm32-unknown-unknown
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: "."
+      - name: Check wasm32 builds
+        run: cargo check -p nx_llm_api -p nx_scene -p nx_commands --target wasm32-unknown-unknown

@@ -1,0 +1,22 @@
+{
+  "expected_revision": 0,
+  "dry_run": false,
+  "ops": [
+    {
+      "op": "set_light",
+      "id": "sun",
+      "color": [1.0, 0.62, 0.3],
+      "intensity": 12000.0
+    },
+    {
+      "op": "set_material",
+      "material": "ground",
+      "base_color": [0.3, 0.22, 0.12, 1.0]
+    },
+    {
+      "op": "rename",
+      "id": "hero_cube",
+      "name": "Ember Cube"
+    }
+  ]
+}

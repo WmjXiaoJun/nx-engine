@@ -1,0 +1,16 @@
+[package]
+name = "nx_image_diff"
+version = "0.1.0"
+edition = "2024"
+license = "MIT OR Apache-2.0"
+description = "Image diff feedback for the render/verify loop (PNG metrics + bbox + diff image)"
+publish = false
+
+[dependencies]
+image = { version = "0.25", default-features = false, features = ["png"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+
+[[bin]]
+name = "nx_image_diff"
+path = "src/main.rs"

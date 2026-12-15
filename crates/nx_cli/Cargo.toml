@@ -1,0 +1,16 @@
+[package]
+name = "nx_cli"
+version = "0.1.0"
+edition = "2024"
+license = "MIT OR Apache-2.0"
+description = "Text/tool-first CLI for the engine's scene and command layer (P0)"
+publish = false
+
+[[bin]]
+name = "nx"
+path = "src/main.rs"
+
+[dependencies]
+nx_scene = { path = "../nx_scene" }
+nx_commands = { path = "../nx_commands" }
+serde_json = "1"

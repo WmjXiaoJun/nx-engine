@@ -1,0 +1,22 @@
+[package]
+name = "nx_llm_compute"
+version = "0.1.0"
+edition = "2024"
+license = "MIT OR Apache-2.0"
+description = "P0 spike: LLM-style compute kernels on Bevy's shared RenderDevice with chunked scheduling and async readback"
+publish = false
+
+[dependencies]
+bevy = { path = "../..", default-features = false, features = [
+  "default_app",
+  "bevy_render",
+  "std",
+  "multi_threaded",
+] }
+bytemuck = { version = "1", features = ["derive"] }
+crossbeam-channel = "0.5"
+wgpu = { version = "30", default-features = false, features = ["std", "wgsl"] }
+
+[[bin]]
+name = "nx_compute_spike"
+path = "src/bin/nx_compute_spike.rs"
