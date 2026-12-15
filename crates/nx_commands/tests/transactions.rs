@@ -63,6 +63,7 @@ fn multi_op_batch_commits_and_undo_redo_round_trips() {
         .unwrap();
 
     assert_eq!(outcome.revision, revision + 1);
+    assert_eq!(outcome.generation, 1);
     assert_eq!(outcome.applied_ops, 7);
     assert!(!outcome.dry_run);
     assert!(outcome.preview.is_none());
@@ -86,12 +87,14 @@ fn multi_op_batch_commits_and_undo_redo_round_trips() {
     assert!(store.can_undo());
     store.undo().unwrap();
     assert_eq!(store.revision(), revision);
+    assert_eq!(store.generation(), 2);
     assert_eq!(store.scene(), &original());
     assert!(!store.can_undo());
     assert!(store.can_redo());
 
     store.redo().unwrap();
     assert_eq!(store.revision(), revision + 1);
+    assert_eq!(store.generation(), 3);
     assert_eq!(store.scene().entities["hero"].transform.translation, [1.0, 0.5, 0.0]);
     assert!(store.can_undo());
     assert!(!store.can_redo());
@@ -128,6 +131,7 @@ fn dry_run_reports_preview_and_diff_but_does_not_mutate() {
         .unwrap();
     assert!(outcome.dry_run);
     assert_eq!(outcome.revision, revision + 1);
+    assert_eq!(outcome.generation, 1);
     let preview = outcome.preview.expect("dry run must include preview");
     assert_eq!(preview.revision, revision + 1);
     assert!(preview.entities.contains_key("floor"));
@@ -137,6 +141,7 @@ fn dry_run_reports_preview_and_diff_but_does_not_mutate() {
     // Store unchanged.
     assert_eq!(store.scene(), &original());
     assert_eq!(store.revision(), revision);
+    assert_eq!(store.generation(), 0);
     assert!(!store.can_undo());
 }
 
@@ -171,6 +176,8 @@ fn validation_failure_rolls_back_with_details() {
         })))
         .unwrap_err();
     assert_eq!(error.code, code::VALIDATION);
+    // The surfaced error comes from op 1 (set_material).
+    assert_eq!(error.op_index, Some(1));
     let details = error.details.expect("validation details");
     let errors: Vec<SceneError> = serde_json::from_value(details).unwrap();
     assert!(errors.iter().any(|item| item.code == error_code::MATERIAL));
@@ -192,6 +199,7 @@ fn light_intensity_validation_is_atomic() {
         })))
         .unwrap_err();
     assert_eq!(error.code, code::VALIDATION);
+    assert_eq!(error.op_index, Some(0));
     assert_eq!(store.scene().entities["sun"].light.as_ref().unwrap().intensity(), 3.0);
 }
 
@@ -334,10 +342,17 @@ fn restore_snapshot_is_undoable() {
     assert!(!store.scene().entities.contains_key("hero"));
 
     store.restore(checkpoint).unwrap();
+    // restore() advances the revision instead of rewinding to the checkpoint's
+    // revision (4 → 5 here); the checkpoint's content is adopted.
     assert!(store.scene().entities.contains_key("hero"));
+    assert_eq!(store.revision(), 6);
+    assert_eq!(store.scene().revision, 6);
+    assert_eq!(store.generation(), 3);
     assert!(store.can_undo());
     store.undo().unwrap();
     assert!(!store.scene().entities.contains_key("hero"));
+    assert_eq!(store.revision(), 5);
+    assert_eq!(store.generation(), 4);
 }
 
 #[test]

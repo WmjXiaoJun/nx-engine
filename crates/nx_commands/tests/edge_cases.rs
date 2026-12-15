@@ -1,16 +1,24 @@
 //! Boundary and robustness tests for `nx_commands`.
 //!
-//! These tests lock down the current transactional behavior at its edges:
-//! empty batches, repeated ops on one entity, validation vs. op errors, `set`
-//! path resolution, `undo`/`redo`/`restore` combinations, revision saturation
-//! and parse errors.
+//! These tests lock down the transactional behavior at its edges: empty
+//! batches, repeated ops on one entity, validation vs. op errors, schema-aware
+//! `set` path resolution, `undo`/`redo`/`restore` combinations, revision /
+//! generation CAS and overflow, and parse errors.
 //!
-//! Several tests are annotated `OBSERVATION:` / `BUG:` and assert behavior that
-//! looks surprising (validation errors lacking `op_index`, `set` not being able
-//! to address omitted default fields, `restore` moving the revision backwards,
-//! revision saturation at `u64::MAX`, ...). They intentionally pass against the
-//! current implementation so the suite stays green; see the task report for the
-//! list of follow-up issues.
+//! The P1 fixes changed several formerly surprising behaviors; the tests below
+//! now assert the fixed semantics:
+//!
+//! * `set` resolves paths against the scene schema, so optional/defaulted
+//!   fields that are omitted from the serialized JSON are addressable.
+//! * Validation failures attribute the surfaced scene error to the op that
+//!   introduced it (`op_index`), while still validating only the final state.
+//! * `restore` advances the revision (`current + 1`) instead of moving it
+//!   backwards; `undo`/`redo` still restore historical revisions (documented)
+//!   and the monotonic store `generation` guards CAS across them.
+//! * Revision exhaustion (`u64::MAX`) is a `C_REVISION_OVERFLOW` error instead
+//!   of silently saturating.
+//! * `apply` no longer rewrites `version`; a store must be constructed from a
+//!   valid scene (`try_new` / `from_json_str`).
 
 use nx_commands::*;
 use nx_scene::*;
@@ -50,6 +58,12 @@ fn original() -> Scene {
     Scene::from_json_str(SAMPLE).unwrap()
 }
 
+fn original_with_version(version: u32) -> Scene {
+    let mut scene = original();
+    scene.version = version;
+    scene
+}
+
 fn batch(value: Value) -> CommandBatch {
     serde_json::from_value(value).expect("valid command batch literal")
 }
@@ -57,6 +71,7 @@ fn batch(value: Value) -> CommandBatch {
 fn typed(ops: Vec<Command>) -> CommandBatch {
     CommandBatch {
         expected_revision: None,
+        expected_generation: None,
         dry_run: false,
         ops,
     }
@@ -87,10 +102,12 @@ fn assert_all_diff_lists_empty(diff: &SceneDiff) {
 fn empty_batch_advances_revision_and_reports_only_revision_diff() {
     let mut store = scene_store();
     let before = store.scene().clone();
+    assert_eq!(store.generation(), 0);
 
     let outcome = store.apply(&batch(json!({"ops": []}))).unwrap();
 
     assert_eq!(outcome.revision, 4);
+    assert_eq!(outcome.generation, 1);
     assert!(!outcome.dry_run);
     assert_eq!(outcome.applied_ops, 0);
     assert!(outcome.preview.is_none());
@@ -101,8 +118,10 @@ fn empty_batch_advances_revision_and_reports_only_revision_diff() {
     assert!(!outcome.changed.settings_changed);
     assert_all_diff_lists_empty(&outcome.changed);
 
-    // OBSERVATION: an empty batch still commits: revision +1 and a new undo entry.
+    // An empty batch is still a commit: revision +1, generation +1, one undo
+    // entry. `revision` is a commit sequence number, not a content hash.
     assert_eq!(store.revision(), 4);
+    assert_eq!(store.generation(), 1);
     assert_eq!(store.undo_depth(), 1);
     assert!(store.can_undo());
     assert_eq!(store.scene().revision, 4);
@@ -113,17 +132,20 @@ fn empty_batch_advances_revision_and_reports_only_revision_diff() {
     let undo_diff = store.undo().unwrap();
     assert_eq!(store.scene(), &before);
     assert_eq!(store.revision(), 3);
+    assert_eq!(store.generation(), 2);
     assert_eq!(undo_diff.revision_before, 4);
     assert_eq!(undo_diff.revision_after, 3);
     assert_all_diff_lists_empty(&undo_diff);
     assert!(!store.can_undo());
     assert!(store.can_redo());
 
-    // A dry-run empty batch reports the same would-be revision but does not commit.
+    // A dry-run empty batch reports the same would-be revision/generation but
+    // does not commit.
     let mut store = scene_store();
     let outcome = store.apply(&batch(json!({"dry_run": true, "ops": []}))).unwrap();
     assert!(outcome.dry_run);
     assert_eq!(outcome.revision, 4);
+    assert_eq!(outcome.generation, 1);
     assert_eq!(outcome.applied_ops, 0);
     let preview = outcome.preview.expect("dry run must include preview");
     assert_eq!(preview.revision, 4);
@@ -131,6 +153,7 @@ fn empty_batch_advances_revision_and_reports_only_revision_diff() {
     assert_eq!(outcome.changed.revision_after, 4);
     assert_eq!(store.scene(), &original());
     assert_eq!(store.revision(), 3);
+    assert_eq!(store.generation(), 0);
     assert!(!store.can_undo());
     assert!(!store.can_redo());
 
@@ -139,30 +162,37 @@ fn empty_batch_advances_revision_and_reports_only_revision_diff() {
         .apply(&batch(json!({"expected_revision": 3, "ops": []})))
         .unwrap();
     assert_eq!(outcome.revision, 4);
+    assert_eq!(outcome.generation, 1);
+    assert_eq!(store.generation(), 1);
 }
 
 #[test]
 fn empty_batch_on_default_store() {
     let mut store = SceneStore::default();
     assert_eq!(store.revision(), 0);
+    assert_eq!(store.generation(), 0);
     assert_eq!(store.scene(), &Scene::default());
     assert_eq!(store.undo_depth(), 0);
 
     // CommandBatch::default() has empty ops and no expected revision.
     let outcome = store.apply(&CommandBatch::default()).unwrap();
     assert_eq!(outcome.revision, 1);
+    assert_eq!(outcome.generation, 1);
     assert_eq!(outcome.applied_ops, 0);
     assert_eq!(store.revision(), 1);
+    assert_eq!(store.generation(), 1);
     assert_eq!(store.undo_depth(), 1);
 
     store.undo().unwrap();
     assert_eq!(store.revision(), 0);
+    assert_eq!(store.generation(), 2);
     assert_eq!(store.scene(), &Scene::default());
     assert!(!store.can_undo());
     assert!(store.can_redo());
 
     store.redo().unwrap();
     assert_eq!(store.revision(), 1);
+    assert_eq!(store.generation(), 3);
     assert_eq!(store.undo_depth(), 1);
     assert!(!store.can_redo());
 }
@@ -179,6 +209,7 @@ fn noop_batch_still_advances_revision_and_records_empty_diff() {
         .unwrap();
     assert_eq!(outcome.applied_ops, 2);
     assert_eq!(outcome.revision, 4);
+    assert_eq!(outcome.generation, 1);
     assert_eq!(outcome.changed.revision_before, 3);
     assert_eq!(outcome.changed.revision_after, 4);
     assert!(!outcome.changed.version_changed);
@@ -190,12 +221,14 @@ fn noop_batch_still_advances_revision_and_records_empty_diff() {
     assert_eq!(store.scene().materials, before.materials);
     assert_eq!(store.scene().settings, before.settings);
     assert_eq!(store.revision(), 4);
+    assert_eq!(store.generation(), 1);
     assert_eq!(store.undo_depth(), 1);
 }
 
 #[test]
-fn new_store_does_not_validate_but_apply_does() {
-    // SceneStore::new accepts an invalid scene without complaint.
+fn new_store_is_unchecked_but_try_new_validates_and_apply_does_not_repair() {
+    // SceneStore::new accepts an invalid scene without complaint (it is the
+    // unchecked constructor for trusted, already-validated scenes).
     let mut invalid = original();
     invalid
         .entities
@@ -226,11 +259,45 @@ fn new_store_does_not_validate_but_apply_does() {
     // Failed validation does not commit, does not push undo, does not bump revision.
     assert_eq!(store.scene(), &invalid);
     assert_eq!(store.revision(), 3);
+    assert_eq!(store.generation(), 0);
     assert!(!store.can_undo());
 
-    // OBSERVATION: `apply` forces `working.version` to the current schema version,
-    // so a store constructed with a wrong `version` is silently "repaired" by any
-    // successful batch (and the diff reports version_changed).
+    // The pre-existing camera error is not caused by any op (there are none), so
+    // attribution leaves op_index as None.
+    let err = store
+        .apply(&batch(json!({"ops": [{"op":"rename","id":"hero","name":"X"}]})))
+        .unwrap_err();
+    assert_eq!(err.code, code::VALIDATION);
+    assert_eq!(err.op_index, None);
+    assert_eq!(err.path.as_deref(), Some("entities.camera.camera.fov_deg"));
+    assert_eq!(store.scene(), &invalid);
+    assert!(!store.can_undo());
+
+    // A valid snapshot can replace the invalid current state through restore
+    // (restore validates the snapshot; the restored revision is current + 1).
+    store.restore(original()).unwrap();
+    let mut expected = original();
+    expected.revision = 4;
+    assert_eq!(store.scene(), &expected);
+    assert_eq!(store.revision(), 4);
+    assert_eq!(store.generation(), 1);
+    assert!(store.can_undo());
+
+    // `try_new` validates up front and reports the same structured error.
+    let err = SceneStore::try_new(invalid.clone()).unwrap_err();
+    assert_eq!(err.code, code::VALIDATION);
+    assert_eq!(err.op_index, None);
+    assert_eq!(err.path.as_deref(), Some("entities.camera.camera.fov_deg"));
+    let details = details_errors(&err);
+    assert_eq!(details.len(), 1);
+    assert_eq!(details[0].code, error_code::CAMERA);
+    let valid = SceneStore::try_new(original()).unwrap();
+    assert_eq!(valid.revision(), 3);
+    assert_eq!(valid.generation(), 0);
+    assert_eq!(valid.scene(), &original());
+
+    // `apply` no longer silently rewrites `version`: a store constructed with
+    // the wrong schema version fails validation instead of being "repaired".
     let mut wrong_version = original();
     wrong_version.version = 99;
     assert_eq!(
@@ -238,11 +305,21 @@ fn new_store_does_not_validate_but_apply_does() {
         error_code::SCHEMA_VERSION
     );
     let mut store = SceneStore::new(wrong_version);
-    let outcome = store.apply(&CommandBatch::default()).unwrap();
-    assert_eq!(outcome.revision, 4);
-    assert!(outcome.changed.version_changed);
-    assert_eq!(store.scene().version, SCENE_SCHEMA_VERSION);
-    assert_eq!(store.scene().revision, 4);
+    let err = store.apply(&CommandBatch::default()).unwrap_err();
+    assert_eq!(err.code, code::VALIDATION);
+    assert_eq!(err.op_index, None);
+    assert_eq!(err.path.as_deref(), Some("version"));
+    let details = details_errors(&err);
+    assert_eq!(details.len(), 1);
+    assert_eq!(details[0].code, error_code::SCHEMA_VERSION);
+    // Failed validation commits nothing and leaves the store at rev 3.
+    assert_eq!(store.revision(), 3);
+    assert_eq!(store.scene().version, 99);
+    assert!(!store.can_undo());
+    // `try_new` rejects the same scene up front.
+    let err = SceneStore::try_new(original_with_version(99)).unwrap_err();
+    assert_eq!(err.code, code::VALIDATION);
+    assert_eq!(err.path.as_deref(), Some("version"));
 }
 
 // ---------------------------------------------------------------------------
@@ -407,7 +484,7 @@ fn ops_before_a_failed_op_are_rolled_back_and_later_errors_ignored() {
 // ---------------------------------------------------------------------------
 
 #[test]
-fn spawn_with_missing_material_fails_validation_without_op_index() {
+fn spawn_with_missing_material_fails_validation_with_op_index() {
     let mut store = scene_store();
     let err = store
         .apply(&batch(json!({"ops": [
@@ -417,10 +494,10 @@ fn spawn_with_missing_material_fails_validation_without_op_index() {
         .unwrap_err();
 
     assert_eq!(err.code, code::VALIDATION);
-    // BUG/OBSERVATION: validation happens after the op loop, so unlike op errors
-    // this error has no op_index; with a multi-op batch it is impossible to tell
-    // which op produced the offending scene state from the error alone.
-    assert_eq!(err.op_index, None);
+    // Validation still runs on the final state only, but the surfaced error is
+    // attributed to the op that introduced it: op 1 spawned the dangling
+    // material reference.
+    assert_eq!(err.op_index, Some(1));
     assert_eq!(err.path.as_deref(), Some("entities.a.mesh.material"));
     assert!(err.message.starts_with("[E004]"));
     assert!(err.message.contains("entity 'a'"));
@@ -442,12 +519,13 @@ fn spawn_with_missing_material_fails_validation_without_op_index() {
     // Both the rename and the spawn were rolled back.
     assert_eq!(store.scene(), &original());
     assert_eq!(store.revision(), 3);
+    assert_eq!(store.generation(), 0);
     assert!(!store.can_undo());
     assert!(!store.can_redo());
 }
 
 #[test]
-fn validation_error_reports_first_scene_error_not_first_offending_op() {
+fn validation_error_attribution_follows_the_surfaced_scene_error() {
     let mut store = scene_store();
     let err = store
         .apply(&batch(json!({"ops": [
@@ -456,10 +534,12 @@ fn validation_error_reports_first_scene_error_not_first_offending_op() {
         ]})))
         .unwrap_err();
     assert_eq!(err.code, code::VALIDATION);
-    assert_eq!(err.op_index, None);
-
-    // BUG/OBSERVATION: the surfaced message/path describe the lexicographically
-    // first failing entity ("aaa"), not op 0 ("zzz"), and op_index is absent.
+    // The surfaced message/path still describe the lexicographically first
+    // failing entity ("aaa"), not the first offending op ("zzz"); the op_index
+    // matches the surfaced error, so it points at op 1, the spawn of "aaa".
+    // That is consistent (not misleading): details keeps both errors in scene
+    // order and the caller can fix them iteratively.
+    assert_eq!(err.op_index, Some(1));
     assert!(
         err.message.contains("entity 'aaa'"),
         "message should mention the first scene error: {}",
@@ -492,7 +572,7 @@ fn validation_error_hint_is_empty_string_when_first_error_has_no_hint() {
         ]})))
         .unwrap_err();
     assert_eq!(err.code, code::VALIDATION);
-    assert_eq!(err.op_index, None);
+    assert_eq!(err.op_index, Some(0));
     assert_eq!(err.path.as_deref(), Some("entities.a.camera.fov_deg"));
     assert_eq!(err.hint, None);
     assert!(err.message.starts_with("[E006]"));
@@ -510,6 +590,7 @@ fn validation_error_hint_is_empty_string_when_first_error_has_no_hint() {
         ]})))
         .unwrap_err();
     assert_eq!(err.code, code::VALIDATION);
+    assert_eq!(err.op_index, Some(0));
     assert_eq!(err.path.as_deref(), Some("entities.a.name"));
     assert_eq!(err.hint, None);
     assert!(err.message.contains("entity name must not be empty"));
@@ -522,6 +603,7 @@ fn validation_error_hint_is_empty_string_when_first_error_has_no_hint() {
         ]})))
         .unwrap_err();
     assert_eq!(err.code, code::VALIDATION);
+    assert_eq!(err.op_index, Some(0));
     assert!(err
         .hint
         .as_deref()
@@ -538,6 +620,7 @@ fn validation_error_hint_is_empty_string_when_first_error_has_no_hint() {
         ]})))
         .unwrap_err();
     assert_eq!(err.code, code::VALIDATION);
+    assert_eq!(err.op_index, Some(0));
     // Entity validation order: camera before mesh.
     let details = details_errors(&err);
     assert_eq!(details.len(), 2);
@@ -647,7 +730,8 @@ fn spawn_invalid_ids_duplicates_and_blank_fields() {
         .unwrap();
     assert!(store.scene().entities.contains_key(&id64));
 
-    // Entities that parse but fail validation (no op_index, rollback each time).
+    // Entities that parse but fail validation are attributed to the spawn op
+    // and rolled back each time.
     let invalid_entities = [
         (json!({"name": "  "}), "entities.x.name", error_code::ENTITY, "must not be empty"),
         (json!({"name": ""}), "entities.x.name", error_code::ENTITY, "must not be empty"),
@@ -663,7 +747,7 @@ fn spawn_invalid_ids_duplicates_and_blank_fields() {
             .apply(&batch(json!({"ops": [{"op":"spawn","id":"x","entity":entity}]})))
             .unwrap_err();
         assert_eq!(err.code, code::VALIDATION, "path {path}");
-        assert_eq!(err.op_index, None, "path {path}");
+        assert_eq!(err.op_index, Some(0), "path {path}");
         assert_eq!(err.path.as_deref(), Some(path), "path {path}");
         let details = details_errors(&err);
         assert_eq!(details[0].code, expected_code, "path {path}");
@@ -746,8 +830,10 @@ fn set_number_key_on_object_and_array_index_errors() {
 }
 
 #[test]
-fn set_null_clears_optional_fields_but_absent_keys_are_not_found() {
-    // `null` is accepted for Option<T> fields and clears them.
+fn set_creates_and_clears_optional_and_defaulted_fields() {
+    // `null` is accepted for Option<T> fields and clears them. The key is then
+    // omitted from the serialized JSON, but the schema-aware `set` path still
+    // knows the field and can create it again.
     let mut store = scene_store();
     let outcome = store
         .apply(&batch(json!({"ops": [{"op":"set","path":"entities.hero.name","value":null}]})))
@@ -755,30 +841,43 @@ fn set_null_clears_optional_fields_but_absent_keys_are_not_found() {
     assert_eq!(outcome.revision, 4);
     assert_eq!(store.scene().entities["hero"].name, None);
     assert_eq!(outcome.changed.changed_entities, vec!["hero".to_string()]);
-    // ...but once absent, the key is omitted from the serialized scene, so the
-    // dot path no longer resolves. `rename` is the way to set a name back.
-    // OBSERVATION/BUG: `set` resolves paths against serialized JSON, so optional
-    // fields cannot be re-created through `set` once they are at their default.
-    let err = store
+    assert!(serde_json::to_value(store.scene()).unwrap()["entities"]["hero"]
+        .get("name")
+        .is_none());
+    let outcome = store
         .apply(&batch(json!({"ops": [{"op":"set","path":"entities.hero.name","value":"Hero"}]})))
-        .unwrap_err();
-    assert_eq!(err.code, code::PATH_NOT_FOUND);
-    assert_eq!(err.path.as_deref(), Some("entities.hero.name"));
-    assert_eq!(store.scene().entities["hero"].name, None);
-    store
-        .apply(&batch(json!({"ops": [{"op":"rename","id":"hero","name":"Hero"}]})))
         .unwrap();
+    assert_eq!(outcome.revision, 5);
     assert_eq!(store.scene().entities["hero"].name.as_deref(), Some("Hero"));
+    assert_eq!(outcome.changed.changed_entities, vec!["hero".to_string()]);
 
-    // description can be cleared the same way.
+    // Setting an already-absent optional component to null is an idempotent
+    // no-op: the value clears to None and nothing is added to the JSON.
+    let mut store = scene_store();
+    let outcome = store
+        .apply(&batch(json!({"ops": [{"op":"set","path":"entities.hero.camera","value":null}]})))
+        .unwrap();
+    assert_eq!(outcome.revision, 4);
+    assert!(store.scene().entities["hero"].camera.is_none());
+    assert_all_diff_lists_empty(&outcome.changed);
+
+    // description can be cleared and re-created the same way.
     let mut store = scene_store();
     store
         .apply(&batch(json!({"ops": [{"op":"set","path":"entities.hero.description","value":null}]})))
         .unwrap();
     assert_eq!(store.scene().entities["hero"].description, None);
+    store
+        .apply(&batch(json!({"ops": [{"op":"set","path":"entities.hero.description","value":"the cube"}]})))
+        .unwrap();
+    assert_eq!(
+        store.scene().entities["hero"].description.as_deref(),
+        Some("the cube")
+    );
 
-    // Clearing a whole optional component through `set ... null` works, and
-    // validation then sees no camera. The component cannot be re-added by `set`.
+    // Clearing a whole optional component through `set ... null` works and
+    // validation then sees no camera; the component can be added back by `set`
+    // with a whole component value (omitted camera fields take defaults).
     let mut store = scene_store();
     let outcome = store
         .apply(&batch(json!({"ops": [{"op":"set","path":"entities.camera.camera","value":null}]})))
@@ -787,45 +886,164 @@ fn set_null_clears_optional_fields_but_absent_keys_are_not_found() {
     assert!(store.scene().entities["camera"].camera.is_none());
     assert!(store.scene().active_camera().is_none());
     assert_eq!(outcome.changed.changed_entities, vec!["camera".to_string()]);
-    let err = store
+    let outcome = store
         .apply(&batch(json!({"ops": [
             {"op":"set","path":"entities.camera.camera","value":{"fov_deg":60.0}}
         ]})))
+        .unwrap();
+    assert_eq!(outcome.revision, 5);
+    let camera = store.scene().entities["camera"].camera.as_ref().unwrap();
+    assert_eq!(camera.fov_deg, 60.0);
+    assert_eq!(camera.near, 0.1);
+    assert_eq!(camera.far, 1000.0);
+    assert!(camera.active);
+    assert!(camera.aspect.is_none());
+
+    // Every optional/defaulted field that is omitted from the serialized SAMPLE
+    // scene is now addressable through `set` and yields a valid scene.
+    let mut store = scene_store();
+    let outcome = store
+        .apply(&batch(json!({"ops": [
+            // Optional components omitted when None.
+            {"op":"set","path":"entities.hero.camera","value":{"fov_deg":45.0}},
+            {"op":"set","path":"entities.hero.light","value":{"type":"directional","color":[1.0,1.0,1.0],"intensity":1.0}},
+            // Camera.aspect is None → omitted.
+            {"op":"set","path":"entities.camera.camera.aspect","value":1.5},
+            // Transform.rotation_euler_deg is all zero → omitted.
+            {"op":"set","path":"entities.hero.transform.rotation_euler_deg","value":[0.0, 0.0, 90.0]},
+            // RenderSettings.active_camera is None → omitted.
+            {"op":"set","path":"settings.active_camera","value":"camera"}
+        ]})))
+        .unwrap();
+    assert_eq!(outcome.revision, 4);
+    assert_eq!(outcome.applied_ops, 5);
+    let scene = store.scene();
+    assert_eq!(scene.entities["hero"].camera.as_ref().unwrap().fov_deg, 45.0);
+    assert_eq!(scene.entities["hero"].light.as_ref().unwrap().intensity(), 1.0);
+    assert_eq!(scene.entities["camera"].camera.as_ref().unwrap().aspect, Some(1.5));
+    assert_eq!(
+        scene.entities["hero"].transform.rotation_euler_deg,
+        [0.0, 0.0, 90.0]
+    );
+    assert_eq!(scene.settings.active_camera.as_deref(), Some("camera"));
+    assert!(scene.validate().is_empty());
+
+    // A child path into an absent defaulted array materializes the default
+    // first, then applies the element write.
+    let mut store = scene_store();
+    let outcome = store
+        .apply(&batch(json!({"ops": [
+            {"op":"set","path":"entities.hero.transform.rotation_euler_deg.0","value":45.0}
+        ]})))
+        .unwrap();
+    assert_eq!(outcome.revision, 4);
+    assert_eq!(
+        store.scene().entities["hero"].transform.rotation_euler_deg,
+        [45.0, 0.0, 0.0]
+    );
+
+    // Point-light `range` is None → omitted; it can be set through `set` and
+    // cleared again with null.
+    let mut store = scene_store();
+    store
+        .apply(&batch(json!({"ops": [
+            {"op":"spawn","id":"lamp2","entity":{
+                "light":{"type":"point","color":[1.0,1.0,1.0],"intensity":2.0}
+            }}
+        ]})))
+        .unwrap();
+    let outcome = store
+        .apply(&batch(json!({"ops": [
+            {"op":"set","path":"entities.lamp2.light.range","value":5.0}
+        ]})))
+        .unwrap();
+    assert_eq!(outcome.revision, 5);
+    match store.scene().entities["lamp2"].light.as_ref() {
+        Some(Light::Point { intensity, range, .. }) => {
+            assert_eq!(*intensity, 2.0);
+            assert_eq!(*range, Some(5.0));
+        }
+        other => panic!("expected a point light, got {other:?}"),
+    }
+    let outcome = store
+        .apply(&batch(json!({"ops": [
+            {"op":"set","path":"entities.lamp2.light.range","value":null}
+        ]})))
+        .unwrap();
+    assert_eq!(outcome.revision, 6);
+    assert!(matches!(
+        store.scene().entities["lamp2"].light.as_ref(),
+        Some(Light::Point { range: None, .. })
+    ));
+
+    // `range` is not part of a directional light's schema, and a child path
+    // cannot dive through an absent component.
+    let mut store = scene_store();
+    let err = store
+        .apply(&batch(json!({"ops": [{"op":"set","path":"entities.sun.light.range","value":5.0}]})))
         .unwrap_err();
     assert_eq!(err.code, code::PATH_NOT_FOUND);
-    assert_eq!(err.path.as_deref(), Some("entities.camera.camera"));
-    assert!(store.scene().entities["camera"].camera.is_none());
+    assert!(err.hint.as_deref().unwrap().contains("point lights"));
+    let err = store
+        .apply(&batch(json!({"ops": [{"op":"set","path":"entities.hero.light.range","value":5.0}]})))
+        .unwrap_err();
+    assert_eq!(err.code, code::PATH_NOT_FOUND);
+    assert!(err.hint.as_deref().unwrap().contains("entities.hero.light"));
+    let err = store
+        .apply(&batch(json!({"ops": [
+            {"op":"set","path":"entities.hero.camera.fov_deg","value":50.0}
+        ]})))
+        .unwrap_err();
+    assert_eq!(err.code, code::PATH_NOT_FOUND);
+    assert_eq!(err.path.as_deref(), Some("entities.hero.camera.fov_deg"));
+    assert!(err.message.contains("optional component 'entities.hero.camera' is absent"));
+    assert!(err.hint.as_deref().unwrap().contains("entities.hero.camera"));
+    assert_eq!(store.scene(), &original());
 
-    // Fields that are omitted at their defaults are unreachable through dot paths
-    // on the stock SAMPLE scene. Each of these is schema-valid if set as part of
-    // a whole-object replacement or via a dedicated command.
+    // Typing mistakes on a creatable optional field still fail deserialization
+    // (and never mutate), because schema-aware path resolution does not bypass
+    // the type check.
     let mut store = scene_store();
-    let unreachable: &[(&str, Value)] = &[
-        // Optional components omitted when None.
-        ("entities.hero.camera", json!({"fov_deg": 60.0})),
-        ("entities.hero.light", json!({"type": "directional", "color": [1.0, 1.0, 1.0], "intensity": 1.0})),
-        // Camera.aspect is None → omitted.
-        ("entities.camera.camera.aspect", json!(1.5)),
-        // Directional light has no range; hero has no light.
-        ("entities.sun.light.range", json!(5.0)),
-        ("entities.hero.light.range", json!(5.0)),
-        // Transform.rotation_euler_deg is all zero → omitted.
-        ("entities.hero.transform.rotation_euler_deg", json!([0.0, 0.0, 90.0])),
-        ("entities.hero.transform.rotation_euler_deg.0", json!(1.0)),
-        // RenderSettings.active_camera is None → omitted.
-        ("settings.active_camera", json!("camera")),
-    ];
-    for (path, value) in unreachable {
+    let err = store
+        .apply(&batch(json!({"ops": [{"op":"set","path":"entities.hero.name","value":5}]})))
+        .unwrap_err();
+    assert_eq!(err.code, code::DESERIALIZE);
+    assert_eq!(err.path.as_deref(), Some("entities.hero.name"));
+    assert_eq!(err.op_index, Some(0));
+    let err = store
+        .apply(&batch(json!({"ops": [{"op":"set","path":"entities.hero.camera","value":"nope"}]})))
+        .unwrap_err();
+    assert_eq!(err.code, code::DESERIALIZE);
+    let err = store
+        .apply(&batch(json!({"ops": [
+            {"op":"set","path":"entities.hero.transform.rotation_euler_deg","value":null}
+        ]})))
+        .unwrap_err();
+    assert_eq!(err.code, code::DESERIALIZE);
+    assert_eq!(
+        err.path.as_deref(),
+        Some("entities.hero.transform.rotation_euler_deg")
+    );
+    assert_eq!(store.scene(), &original());
+
+    // Typos are still rejected: schema awareness only creates fields that the
+    // schema actually has.
+    for path in [
+        "entities.hero.trnasform",
+        "entities.hero.camera.typo",
+        "entities.hero.transform.rotation_deg",
+        "entities.hero.mesh.cast_shadow_typo",
+    ] {
         let err = store
-            .apply(&batch(json!({"ops": [{"op":"set","path":path,"value":value.clone()}]})))
+            .apply(&batch(json!({"ops": [{"op":"set","path":path,"value":1.0}]})))
             .unwrap_err();
         assert_eq!(err.code, code::PATH_NOT_FOUND, "path {path}");
-        assert_eq!(err.path.as_deref(), Some(*path), "path {path}");
+        assert_eq!(err.path.as_deref(), Some(path), "path {path}");
     }
     assert_eq!(store.scene(), &original());
 
-    // An existing optional component *is* addressable: replacing `mesh` wholesale
-    // works and omitted fields (`cast_shadow`) fall back to their defaults.
+    // An existing optional component is still addressable: replacing `mesh`
+    // wholesale works and omitted fields (`cast_shadow`) fall back to defaults.
     store
         .apply(&batch(json!({"ops": [
             {"op":"set","path":"entities.hero.mesh","value":{"primitive":"sphere","material":"steel"}}
@@ -836,8 +1054,7 @@ fn set_null_clears_optional_fields_but_absent_keys_are_not_found() {
     assert_eq!(mesh.material, "steel");
     assert!(mesh.cast_shadow);
 
-    // Workarounds: replace the whole parent object, then dot paths start working.
-    let mut store = scene_store();
+    // Whole-object replacement still works and makes dot paths addressable.
     store
         .apply(&batch(json!({"ops": [
             {"op":"set","path":"entities.hero.transform","value":{
@@ -850,47 +1067,18 @@ fn set_null_clears_optional_fields_but_absent_keys_are_not_found() {
     assert_eq!(transform.rotation_euler_deg, [0.0, 0.0, 90.0]);
     assert_eq!(transform.translation, [0.0, 0.0, 0.0]);
     assert_eq!(transform.scale, [1.0, 1.0, 1.0]); // default restored
-    let outcome = store
+    store
         .apply(&batch(json!({"ops": [
             {"op":"set","path":"entities.hero.transform.rotation_euler_deg.0","value":45.0}
         ]})))
         .unwrap();
-    assert_eq!(outcome.revision, 5);
     assert_eq!(
         store.scene().entities["hero"].transform.rotation_euler_deg,
         [45.0, 0.0, 90.0]
     );
 
-    // Likewise: replacing a whole point light makes `range` addressable, and
-    // replacing settings makes `active_camera` addressable.
+    // Whole settings replacement also keeps `active_camera` addressable.
     let mut store = scene_store();
-    store
-        .apply(&batch(json!({"ops": [
-            {"op":"spawn","id":"lamp2","entity":{
-                "light":{"type":"point","color":[1.0,1.0,1.0],"intensity":2.0}
-            }}
-        ]})))
-        .unwrap();
-    let err = store
-        .apply(&batch(json!({"ops": [
-            {"op":"set","path":"entities.lamp2.light.range","value":5.0}
-        ]})))
-        .unwrap_err();
-    assert_eq!(err.code, code::PATH_NOT_FOUND);
-    store
-        .apply(&batch(json!({"ops": [
-            {"op":"set","path":"entities.lamp2.light","value":{
-                "type":"point","color":[1.0,1.0,1.0],"intensity":2.0,"range":5.0
-            }}
-        ]})))
-        .unwrap();
-    match store.scene().entities["lamp2"].light.as_ref() {
-        Some(Light::Point { intensity, range, .. }) => {
-            assert_eq!(*intensity, 2.0);
-            assert_eq!(*range, Some(5.0));
-        }
-        other => panic!("expected a point light, got {other:?}"),
-    }
     store
         .apply(&batch(json!({"ops": [
             {"op":"set","path":"settings","value":{"active_camera":"camera"}}
@@ -1003,7 +1191,8 @@ fn set_type_errors_are_deserialize_and_range_errors_are_validation() {
     assert_eq!(store.revision(), 3);
     assert!(!store.can_undo());
 
-    // Values that parse but violate scene validation → C_VALIDATION, no op_index.
+    // Values that parse but violate scene validation → C_VALIDATION, attributed
+    // to the single op that introduced the invalid value.
     let bad_values: &[(&str, Value, &str, &str)] = &[
         ("settings.width", json!(0), "settings.width", error_code::SETTINGS),
         ("settings.width", json!(8193), "settings.width", error_code::SETTINGS),
@@ -1050,7 +1239,7 @@ fn set_type_errors_are_deserialize_and_range_errors_are_validation() {
             .apply(&batch(json!({"ops": [{"op":"set","path":path,"value":value.clone()}]})))
             .unwrap_err();
         assert_eq!(err.code, code::VALIDATION, "path {path} value {value}");
-        assert_eq!(err.op_index, None, "path {path} value {value}");
+        assert_eq!(err.op_index, Some(0), "path {path} value {value}");
         let details = details_errors(&err);
         assert_eq!(details[0].code, *expected_code, "path {path}");
         assert_eq!(details[0].path.as_deref(), Some(*expected_path), "path {path}");
@@ -1191,8 +1380,9 @@ fn set_float_overflow_from_json_becomes_infinity_and_fails_validation() {
     // 1e39 fits in f64 but overflows f32 to +inf. Going through serde_json's
     // value conversion, the f32 cast yields infinity and validation rejects it
     // as a non-finite VALUE error (no C_DESERIALIZE).
-    // OBSERVATION: the error is reported as a scene validation failure even
-    // though the value was supplied as JSON; `1e39` is accepted at parse time.
+    // The error is reported as a scene validation failure even though the
+    // value was supplied as JSON (`1e39` is accepted at parse time) and is
+    // attributed to the op that wrote it.
     let mut store = scene_store();
     for (path, expected_path) in [
         ("entities.hero.transform.translation.1", "entities.hero.transform.translation[1]"),
@@ -1208,7 +1398,7 @@ fn set_float_overflow_from_json_becomes_infinity_and_fails_validation() {
             ]})))
             .unwrap_err();
         assert_eq!(err.code, code::VALIDATION, "path {path}");
-        assert_eq!(err.op_index, None, "path {path}");
+        assert_eq!(err.op_index, Some(0), "path {path}");
         let details = details_errors(&err);
         assert_eq!(details.len(), 1, "path {path}");
         assert_eq!(details[0].path.as_deref(), Some(expected_path), "path {path}");
@@ -1380,8 +1570,8 @@ fn typed_non_finite_values_are_rejected_by_validation() {
     for (ops, expected_path, expected_code) in cases {
         let err = store.apply(&typed(ops)).unwrap_err();
         assert_eq!(err.code, code::VALIDATION, "path {expected_path}");
-        // BUG/OBSERVATION: validation errors never identify the op.
-        assert_eq!(err.op_index, None, "path {expected_path}");
+        // Each case is a single typed op, which introduced the failing state.
+        assert_eq!(err.op_index, Some(0), "path {expected_path}");
         let details = details_errors(&err);
         assert_eq!(details.len(), 1, "path {expected_path}: {details:?}");
         assert_eq!(details[0].code, *expected_code, "path {expected_path}");
@@ -1456,7 +1646,7 @@ fn set_transform_scale_negative_allowed_and_zero_rejected() {
         ]})))
         .unwrap_err();
     assert_eq!(err.code, code::VALIDATION);
-    assert_eq!(err.op_index, None);
+    assert_eq!(err.op_index, Some(0));
     let details = details_errors(&err);
     assert_eq!(details.len(), 1);
     assert_eq!(details[0].code, error_code::VALUE);
@@ -1598,12 +1788,12 @@ fn set_light_updates_existing_variant_and_preserves_range() {
     assert_eq!(sun.intensity(), 0.0);
     assert_eq!(outcome.changed.changed_entities, vec!["sun".to_string()]);
 
-    // Negative intensity: validation error, no op_index, rollback.
+    // Negative intensity: validation error attributed to the op, rollback.
     let err = store
         .apply(&batch(json!({"ops": [{"op":"set_light","id":"sun","intensity":-0.1}]})))
         .unwrap_err();
     assert_eq!(err.code, code::VALIDATION);
-    assert_eq!(err.op_index, None);
+    assert_eq!(err.op_index, Some(0));
     assert_eq!(err.path.as_deref(), Some("entities.sun.light.intensity"));
     assert_eq!(err.hint, None);
     assert_eq!(store.scene().entities["sun"].light.as_ref().unwrap().intensity(), 0.0);
@@ -1697,7 +1887,7 @@ fn set_material_boundaries_and_atomicity() {
             .apply(&batch(json!({"ops": [{"op":"set","path":path,"value":value.clone()}]})))
             .unwrap_err();
         assert_eq!(err.code, code::VALIDATION, "path {path}");
-        assert_eq!(err.op_index, None, "path {path}");
+        assert_eq!(err.op_index, Some(0), "path {path}");
         let details = details_errors(&err);
         assert_eq!(details[0].code, *expected_code, "path {path}");
         assert_eq!(details[0].path.as_deref(), Some(*expected_path), "path {path}");
@@ -1718,7 +1908,7 @@ fn set_material_boundaries_and_atomicity() {
             .apply(&batch(json!({"ops": [Value::Object(op)]})))
             .unwrap_err();
         assert_eq!(err.code, code::VALIDATION, "field {field}");
-        assert_eq!(err.op_index, None, "field {field}");
+        assert_eq!(err.op_index, Some(0), "field {field}");
         let details = details_errors(&err);
         assert_eq!(details[0].code, *expected_code, "field {field}");
         assert_eq!(details[0].path.as_deref(), Some(expected_path), "field {field}");
@@ -1744,7 +1934,7 @@ fn set_material_boundaries_and_atomicity() {
         .unwrap_err();
     assert_eq!(err.code, code::VALIDATION);
     assert_eq!(err.path.as_deref(), Some("materials.steel.metallic"));
-    assert_eq!(err.op_index, None);
+    assert_eq!(err.op_index, Some(1));
     assert_eq!(store.scene(), &before);
 
     // Typed NaN metallic is rejected as MATERIAL.
@@ -1767,14 +1957,14 @@ fn set_material_boundaries_and_atomicity() {
 fn rename_and_delete_edge_cases() {
     let mut store = scene_store();
 
-    // rename to blank is caught by scene validation: C_VALIDATION, no op_index,
-    // path entities.<id>.name, empty hint.
+    // rename to blank is caught by scene validation: C_VALIDATION attributed
+    // to the rename op, path entities.<id>.name, empty hint.
     for name in ["", "   ", "\t"] {
         let err = store
             .apply(&batch(json!({"ops": [{"op":"rename","id":"hero","name":name}]})))
             .unwrap_err();
         assert_eq!(err.code, code::VALIDATION, "name {name:?}");
-        assert_eq!(err.op_index, None, "name {name:?}");
+        assert_eq!(err.op_index, Some(0), "name {name:?}");
         assert_eq!(err.path.as_deref(), Some("entities.hero.name"));
         assert_eq!(err.hint, None);
         assert!(err.message.contains("entity name must not be empty"));
@@ -1800,7 +1990,7 @@ fn rename_and_delete_edge_cases() {
         ]})))
         .unwrap_err();
     assert_eq!(err.code, code::VALIDATION);
-    assert_eq!(err.op_index, None);
+    assert_eq!(err.op_index, Some(1));
     assert_eq!(store.scene(), &original());
 
     // Deleting the camera that settings.active_camera points at fails validation.
@@ -1814,7 +2004,7 @@ fn rename_and_delete_edge_cases() {
         ]})))
         .unwrap_err();
     assert_eq!(err.code, code::VALIDATION);
-    assert_eq!(err.op_index, None);
+    assert_eq!(err.op_index, Some(1));
     assert_eq!(err.path.as_deref(), Some("settings.active_camera"));
     let details = details_errors(&err);
     assert_eq!(details.len(), 1);
@@ -1835,7 +2025,7 @@ fn rename_and_delete_edge_cases() {
         .apply(&batch(json!({"ops": [{"op":"delete","id":"camera"}]})))
         .unwrap_err();
     assert_eq!(err.code, code::VALIDATION);
-    assert_eq!(err.op_index, None);
+    assert_eq!(err.op_index, Some(0));
     assert!(store.scene().entities.contains_key("camera"));
     assert_eq!(store.scene().settings.active_camera.as_deref(), Some("camera"));
 
@@ -1883,7 +2073,7 @@ fn set_whole_collections_and_object_replacements() {
         .apply(&batch(json!({"ops": [{"op":"set","path":"materials","value":{}}]})))
         .unwrap_err();
     assert_eq!(err.code, code::VALIDATION);
-    assert_eq!(err.op_index, None);
+    assert_eq!(err.op_index, Some(0));
     assert_eq!(err.path.as_deref(), Some("entities.hero.mesh.material"));
     let details = details_errors(&err);
     assert_eq!(details.len(), 1);
@@ -1917,6 +2107,15 @@ fn set_whole_collections_and_object_replacements() {
         assert_eq!(err.code, code::PATH_NOT_FOUND, "path {path}");
         assert_eq!(err.path.as_deref(), Some(path), "path {path}");
     }
+    // ...and the hints point at the right workaround.
+    let err = store
+        .apply(&batch(json!({"ops": [{"op":"set","path":"entities.newthing","value":{}}]})))
+        .unwrap_err();
+    assert!(err.hint.as_deref().unwrap().contains("spawn"));
+    let err = store
+        .apply(&batch(json!({"ops": [{"op":"set","path":"materials.gold","value":{}}]})))
+        .unwrap_err();
+    assert!(err.hint.as_deref().unwrap().contains("materials"));
 
     // Replacing settings resets omitted fields to their defaults.
     let mut store = scene_store();
@@ -1935,7 +2134,7 @@ fn set_whole_collections_and_object_replacements() {
         .apply(&batch(json!({"ops": [{"op":"set","path":"settings","value":{"active_camera":"hero"}}]})))
         .unwrap_err();
     assert_eq!(err.code, code::VALIDATION);
-    assert_eq!(err.op_index, None);
+    assert_eq!(err.op_index, Some(0));
     assert_eq!(err.path.as_deref(), Some("settings.active_camera"));
     let details = details_errors(&err);
     assert_eq!(details[0].code, error_code::CAMERA);
@@ -1947,6 +2146,7 @@ fn set_whole_collections_and_object_replacements() {
         .apply(&batch(json!({"ops": [{"op":"set","path":"settings","value":{"active_camera":"ghost"}}]})))
         .unwrap_err();
     assert_eq!(err.code, code::VALIDATION);
+    assert_eq!(err.op_index, Some(0));
     assert_eq!(err.path.as_deref(), Some("settings.active_camera"));
     store
         .apply(&batch(json!({"ops": [{"op":"set","path":"settings","value":{"active_camera":"camera"}}]})))
@@ -2011,7 +2211,8 @@ fn undo_limit_one_and_zero_are_clamped_to_one() {
     assert_eq!(err.code, code::NO_UNDO);
     assert_eq!(store.revision(), 5);
 
-    // restore() also respects the undo limit.
+    // restore() also respects the undo limit and advances the revision
+    // (current + 1) instead of reusing the snapshot's revision.
     let mut store = scene_store();
     store.set_undo_limit(1);
     store
@@ -2020,13 +2221,17 @@ fn undo_limit_one_and_zero_are_clamped_to_one() {
         ]})))
         .unwrap();
     assert_eq!(store.revision(), 4);
+    assert_eq!(store.generation(), 1);
     store.restore(original()).unwrap();
-    assert_eq!(store.revision(), 3);
+    assert_eq!(store.revision(), 5);
+    assert_eq!(store.scene().revision, 5);
+    assert_eq!(store.generation(), 2);
     assert_eq!(store.undo_depth(), 1);
     assert!(!store.can_redo());
     store.undo().unwrap();
     // Undo of the restore returns to the replaced state (revision 4, translation 9).
     assert_eq!(store.revision(), 4);
+    assert_eq!(store.generation(), 3);
     assert_eq!(store.scene().entities["hero"].transform.translation[0], 9.0);
     assert!(!store.can_undo());
     assert!(store.can_redo());
@@ -2034,21 +2239,22 @@ fn undo_limit_one_and_zero_are_clamped_to_one() {
 
 #[test]
 fn restore_undo_redo_combinations() {
-    let mut store = scene_store(); // S0, revision 3
+    let mut store = scene_store(); // S0, revision 3, generation 0
 
     // S1: spawn floor (rev 4). S2: move hero (rev 5).
     store
         .apply(&batch(json!({"ops": [
             {"op":"spawn","id":"floor","entity":{"name":"Floor"}}
         ]})))
-        .unwrap();
+        .unwrap(); // rev 4, gen 1
     store
         .apply(&batch(json!({"ops": [
             {"op":"set_transform","id":"hero","translation":[0.0,2.0,0.0]}
         ]})))
-        .unwrap();
-    store.undo().unwrap(); // back to S1 (rev 4), S2 in redo
+        .unwrap(); // rev 5, gen 2
+    store.undo().unwrap(); // back to S1 (rev 4, gen 3), S2 in redo
     assert_eq!(store.revision(), 4);
+    assert_eq!(store.generation(), 3);
     assert_eq!(store.undo_depth(), 1);
     assert!(store.can_redo());
 
@@ -2057,71 +2263,94 @@ fn restore_undo_redo_combinations() {
     assert!(checkpoint.entities.contains_key("floor"));
     assert_eq!(checkpoint.entities["hero"].transform.translation, [0.0, 0.5, 0.0]);
 
-    // restore() clears the redo branch and records the replaced state as undo.
+    // restore() adopts the snapshot's content but advances the revision
+    // (current + 1 = 5), clears the redo branch, records the replaced state on
+    // the undo stack and advances the generation.
     store.restore(checkpoint.clone()).unwrap();
-    assert_eq!(store.scene(), &checkpoint);
-    assert_eq!(store.revision(), 4);
+    let mut restored_checkpoint = checkpoint.clone();
+    restored_checkpoint.revision = 5;
+    assert_eq!(store.scene(), &restored_checkpoint);
+    assert_eq!(store.revision(), 5);
+    assert_eq!(store.generation(), 4);
     assert!(!store.can_redo());
     assert_eq!(store.undo_depth(), 2); // S0 and the replaced S1
 
-    // Undo of a restore with an identical snapshot: no content diff, same revision.
+    // Undo of a restore with an identical snapshot: no content diff, revision
+    // steps back from the restored revision 5 to the replaced state's rev 4.
     let diff = store.undo().unwrap();
-    assert_eq!(store.scene(), &checkpoint);
-    assert_eq!(diff.revision_before, 4);
+    assert_eq!(store.scene(), &checkpoint); // exact S1 state, revision 4
+    assert_eq!(diff.revision_before, 5);
     assert_eq!(diff.revision_after, 4);
     assert_all_diff_lists_empty(&diff);
+    assert_eq!(store.generation(), 5);
     assert!(store.can_redo());
     store.redo().unwrap();
-    assert_eq!(store.scene(), &checkpoint);
+    assert_eq!(store.scene(), &restored_checkpoint);
+    assert_eq!(store.generation(), 6);
+    assert_eq!(store.undo_depth(), 2);
+    assert!(!store.can_redo());
 
     // Make a real change after the checkpoint, then restore it and undo/redo.
     store
         .apply(&batch(json!({"ops": [{"op":"delete","id":"hero"}]})))
-        .unwrap();
+        .unwrap(); // rev 6, gen 7 from the restored rev-5 state
     assert!(!store.scene().entities.contains_key("hero"));
-    assert_eq!(store.revision(), 5);
+    assert_eq!(store.revision(), 6);
+    assert_eq!(store.generation(), 7);
 
     store.restore(checkpoint.clone()).unwrap();
-    assert_eq!(store.revision(), 4);
+    assert_eq!(store.revision(), 7);
+    assert_eq!(store.generation(), 8);
     assert!(store.scene().entities.contains_key("hero"));
     assert!(!store.can_redo());
 
-    // Undo of the restore: current (S1 rev 4) → previous (deleted-hero state rev 5).
+    // Undo of the restore: current (restored rev 7) → previous (deleted-hero
+    // state rev 6).
     // The diff is current.diff(previous): relative to the current state the hero
     // is gone in the previous state, so it is reported as removed.
     let undo_diff = store.undo().unwrap();
-    assert_eq!(store.revision(), 5);
-    assert_eq!(undo_diff.revision_before, 4);
-    assert_eq!(undo_diff.revision_after, 5);
+    assert_eq!(store.revision(), 6);
+    assert_eq!(store.generation(), 9);
+    assert_eq!(undo_diff.revision_before, 7);
+    assert_eq!(undo_diff.revision_after, 6);
     assert_eq!(undo_diff.removed_entities, vec!["hero".to_string()]);
     assert!(undo_diff.added_entities.is_empty());
     assert!(!store.scene().entities.contains_key("hero"));
 
-    // Redo of the restore: current (rev 5) → re-applied (rev 4); hero comes back,
-    // so the diff reports it as added.
+    // Redo of the restore: current (rev 6) → re-applied (restored rev 7); hero
+    // comes back, so the diff reports it as added.
     let redo_diff = store.redo().unwrap();
-    assert_eq!(store.revision(), 4);
-    assert_eq!(redo_diff.revision_before, 5);
-    assert_eq!(redo_diff.revision_after, 4);
+    assert_eq!(store.revision(), 7);
+    assert_eq!(store.generation(), 10);
+    assert_eq!(redo_diff.revision_before, 6);
+    assert_eq!(redo_diff.revision_after, 7);
     assert_eq!(redo_diff.added_entities, vec!["hero".to_string()]);
     assert!(redo_diff.removed_entities.is_empty());
     assert!(store.scene().entities.contains_key("hero"));
 
-    // Restoring an identical snapshot creates an undo entry even though nothing
-    // changed; undoing/redoing it leaves content intact.
+    // Restoring an identical snapshot creates an undo entry and advances the
+    // revision (4) even though the content did not change; undoing/redoing it
+    // leaves content intact and moves between historical revisions 4 and 3.
     let mut store = scene_store();
     store.restore(original()).unwrap();
-    assert_eq!(store.scene(), &original());
+    assert_eq!(store.revision(), 4);
+    assert_eq!(store.generation(), 1);
+    assert_eq!(store.scene().entities, original().entities);
+    assert_eq!(store.scene().materials, original().materials);
+    assert_eq!(store.scene().settings, original().settings);
     assert_eq!(store.undo_depth(), 1);
     assert!(!store.can_redo());
     let diff = store.undo().unwrap();
-    assert_eq!(diff.revision_before, 3);
+    assert_eq!(diff.revision_before, 4);
     assert_eq!(diff.revision_after, 3);
     assert_all_diff_lists_empty(&diff);
     assert_eq!(store.scene(), &original());
+    assert_eq!(store.generation(), 2);
     assert!(store.can_redo());
     store.redo().unwrap();
-    assert_eq!(store.scene(), &original());
+    assert_eq!(store.revision(), 4);
+    assert_eq!(store.scene().entities, original().entities);
+    assert_eq!(store.generation(), 3);
     assert_eq!(store.undo_depth(), 1);
 }
 
@@ -2130,12 +2359,13 @@ fn failed_restore_is_atomic_and_preserves_redo() {
     let mut store = scene_store();
     store
         .apply(&batch(json!({"ops": [{"op":"rename","id":"hero","name":"A"}]})))
-        .unwrap(); // rev 4
+        .unwrap(); // rev 4, gen 1
     store
         .apply(&batch(json!({"ops": [{"op":"rename","id":"hero","name":"B"}]})))
-        .unwrap(); // rev 5
-    store.undo().unwrap(); // back to rev 4 ("A"), redo holds "B"
+        .unwrap(); // rev 5, gen 2
+    store.undo().unwrap(); // back to rev 4 ("A"), redo holds "B"; gen 3
     assert_eq!(store.revision(), 4);
+    assert_eq!(store.generation(), 3);
     assert_eq!(store.scene().entities["hero"].name.as_deref(), Some("A"));
     assert!(store.can_undo());
     assert!(store.can_redo());
@@ -2158,6 +2388,7 @@ fn failed_restore_is_atomic_and_preserves_redo() {
     assert_eq!(details[0].code, error_code::CAMERA);
     assert_eq!(store.scene().entities["hero"].name.as_deref(), Some("A"));
     assert_eq!(store.revision(), 4);
+    assert_eq!(store.generation(), 3, "failed restore must not advance the generation");
     assert!(store.can_undo());
     assert!(store.can_redo(), "failed restore must not clear the redo branch");
 
@@ -2165,6 +2396,7 @@ fn failed_restore_is_atomic_and_preserves_redo() {
     store.redo().unwrap();
     assert_eq!(store.scene().entities["hero"].name.as_deref(), Some("B"));
     assert_eq!(store.revision(), 5);
+    assert_eq!(store.generation(), 4);
 
     // Restoring an invalid scene with the wrong version is also C_VALIDATION.
     let mut wrong_version = original();
@@ -2175,75 +2407,151 @@ fn failed_restore_is_atomic_and_preserves_redo() {
     let details = details_errors(&err);
     assert_eq!(details[0].code, error_code::SCHEMA_VERSION);
     assert_eq!(store.scene().entities["hero"].name.as_deref(), Some("B"));
+    assert_eq!(store.revision(), 5);
+    assert_eq!(store.generation(), 4);
 }
 
 #[test]
-fn restore_can_move_revision_backwards_and_reuse_numbers() {
-    // OBSERVATION/BUG: restore adopts the snapshot's revision verbatim, so the
-    // revision moves backwards; a later apply can reuse a revision number that
-    // was already handed out. `expected_revision` CAS only compares equality, so
-    // a client holding a stale revision can match again after a restore.
-    let mut store = scene_store(); // rev 3
+fn restore_advances_revision_and_generation_guards_history_navigation() {
+    // restore() adopts the snapshot's content but not its revision: the
+    // restored scene gets current.revision + 1, so revision never moves
+    // backwards and a snapshot's old revision number is never reused.
+    let mut store = scene_store(); // rev 3, gen 0
     store
         .apply(&batch(json!({"ops": [{"op":"rename","id":"hero","name":"A"}]})))
-        .unwrap(); // rev 4
+        .unwrap(); // rev 4, gen 1
     let snapshot_rev4 = store.scene().clone();
+    assert_eq!(snapshot_rev4.revision, 4);
     store
         .apply(&batch(json!({"ops": [{"op":"rename","id":"hero","name":"B"}]})))
-        .unwrap(); // rev 5
+        .unwrap(); // rev 5, gen 2
     assert_eq!(store.revision(), 5);
 
     store.restore(snapshot_rev4).unwrap();
-    assert_eq!(store.revision(), 4, "restore moves the revision backwards");
+    assert_eq!(store.revision(), 6, "restore advances the revision instead of moving it backwards");
+    assert_eq!(store.scene().revision, 6);
     assert_eq!(store.scene().entities["hero"].name.as_deref(), Some("A"));
+    assert_eq!(store.generation(), 3);
+    assert_eq!(store.undo_depth(), 3); // S0, S1 (snapshot rev 4) and S2 (rev 5)
+    assert!(!store.can_redo());
 
+    // Both the snapshot's old revision (4) and the pre-restore revision (5) are
+    // stale now: the store is at 6.
+    for stale in [4_u64, 5] {
+        let err = store
+            .apply(&batch(json!({
+                "expected_revision": stale,
+                "ops": [{"op":"rename","id":"hero","name":"Stale"}]
+            })))
+            .unwrap_err();
+        assert_eq!(err.code, code::REVISION, "stale revision {stale}");
+        assert_eq!(err.path.as_deref(), Some("expected_revision"));
+        assert_eq!(err.op_index, None);
+        assert_eq!(store.scene().entities["hero"].name.as_deref(), Some("A"));
+        assert_eq!(store.revision(), 6);
+        assert_eq!(store.generation(), 3);
+    }
+
+    // A batch planned against the new revision commits and advances 6 → 7.
     let outcome = store
         .apply(&batch(json!({
-            "expected_revision": 4,
+            "expected_revision": 6,
             "ops": [{"op":"rename","id":"hero","name":"C"}]
         })))
         .unwrap();
-    assert_eq!(outcome.revision, 5, "revision 5 is reused");
-    assert_eq!(outcome.changed.revision_before, 4);
-    assert_eq!(outcome.changed.revision_after, 5);
+    assert_eq!(outcome.revision, 7);
+    assert_eq!(outcome.generation, 4);
+    assert_eq!(outcome.changed.revision_before, 6);
+    assert_eq!(outcome.changed.revision_after, 7);
     assert_eq!(outcome.changed.changed_entities, vec!["hero".to_string()]);
     assert_eq!(store.scene().entities["hero"].name.as_deref(), Some("C"));
 
-    // Undo returns to the post-restore state (revision 4), not the pre-restore
-    // revision-5 state, so history and revision numbers are no longer monotonic.
+    // Undo is explicit history navigation: it returns to the post-restore
+    // state (revision 6, content "A"). The revision number 6 becomes current
+    // again, but the generation advanced from 3 to 5, so it was never reused.
     let undo_diff = store.undo().unwrap();
-    assert_eq!(store.revision(), 4);
-    assert_eq!(undo_diff.revision_before, 5);
-    assert_eq!(undo_diff.revision_after, 4);
+    assert_eq!(store.revision(), 6);
+    assert_eq!(store.generation(), 5);
+    assert_eq!(undo_diff.revision_before, 7);
+    assert_eq!(undo_diff.revision_after, 6);
     assert_eq!(store.scene().entities["hero"].name.as_deref(), Some("A"));
 
-    // A stale expected_revision that is numerically equal to the restored
-    // revision is accepted again.
-    let mut stale_store = scene_store();
-    let stale_rev = stale_store.revision();
-    stale_store
+    // A stale client that read the store right after restore (revision 6,
+    // generation 3) can still match the numeric revision after the undo, but
+    // its generation is rejected by the strict CAS guard.
+    let err = store
         .apply(&batch(json!({
-            "expected_revision": stale_rev,
-            "ops": [{"op":"rename","id":"hero","name":"Step1"}]
+            "expected_revision": 6,
+            "expected_generation": 3,
+            "ops": [{"op":"rename","id":"hero","name":"Stale"}]
         })))
-        .unwrap(); // rev 4
-    let rev4_snapshot = stale_store.scene().clone();
-    stale_store
+        .unwrap_err();
+    assert_eq!(err.code, code::GENERATION);
+    assert_eq!(err.path.as_deref(), Some("expected_generation"));
+    assert_eq!(err.op_index, None);
+    assert!(err.hint.as_deref().unwrap().contains("generation"));
+    assert_eq!(store.scene().entities["hero"].name.as_deref(), Some("A"));
+    assert_eq!(store.revision(), 6);
+    assert_eq!(store.generation(), 5);
+
+    // With the current revision and generation the commit succeeds (6 → 7).
+    let outcome = store
         .apply(&batch(json!({
-            "expected_revision": 4,
-            "ops": [{"op":"rename","id":"hero","name":"Step2"}]
-        })))
-        .unwrap(); // rev 5
-    stale_store.restore(rev4_snapshot).unwrap();
-    // Same numeric expected_revision as before the Step2 edit is accepted now.
-    let outcome = stale_store
-        .apply(&batch(json!({
-            "expected_revision": 4,
-            "ops": [{"op":"rename","id":"hero","name":"Step3"}]
+            "expected_revision": 6,
+            "expected_generation": 5,
+            "ops": [{"op":"rename","id":"hero","name":"D"}]
         })))
         .unwrap();
+    assert_eq!(outcome.revision, 7);
+    assert_eq!(outcome.generation, 6);
+    assert_eq!(store.scene().entities["hero"].name.as_deref(), Some("D"));
+
+    // A revision number from an abandoned branch is rejected.
+    let err = store
+        .apply(&batch(json!({"expected_revision": 5, "ops": []})))
+        .unwrap_err();
+    assert_eq!(err.code, code::REVISION);
+    assert_eq!(store.revision(), 7);
+
+    // Documented caveat: `expected_revision` alone is only as strong as the
+    // numeric revision. Undo makes 4 current again, so a stale client holding
+    // only `expected_revision: 4` (from before the restore) is accepted;
+    // strict clients should send `expected_generation` (or re-read state after
+    // history navigation).
+    let mut store = scene_store(); // rev 3, gen 0
+    store
+        .apply(&batch(json!({"ops": [{"op":"rename","id":"hero","name":"A"}]})))
+        .unwrap(); // rev 4, gen 1
+    store.restore(original()).unwrap(); // content "Hero Cube", rev 5, gen 2
+    store.undo().unwrap(); // back to rev 4 ("A"), gen 3
+    assert_eq!(store.revision(), 4);
+    assert_eq!(store.generation(), 3);
+    // Revision-only CAS: stale expected_revision 4 is numerically current again.
+    let outcome = store
+        .apply(&batch(json!({"expected_revision": 4, "ops": [{"op":"rename","id":"hero","name":"B"}]})))
+        .unwrap();
     assert_eq!(outcome.revision, 5);
-    assert_eq!(stale_store.scene().entities["hero"].name.as_deref(), Some("Step3"));
+    assert_eq!(outcome.generation, 4);
+
+    let mut store = scene_store(); // rev 3, gen 0
+    store
+        .apply(&batch(json!({"ops": [{"op":"rename","id":"hero","name":"A"}]})))
+        .unwrap(); // rev 4, gen 1
+    store.restore(original()).unwrap(); // rev 5, gen 2
+    store.undo().unwrap(); // rev 4, gen 3
+    // Generation-aware CAS: the stale generation 1 is rejected.
+    let err = store
+        .apply(&batch(json!({
+            "expected_revision": 4,
+            "expected_generation": 1,
+            "ops": [{"op":"rename","id":"hero","name":"B"}]
+        })))
+        .unwrap_err();
+    assert_eq!(err.code, code::GENERATION);
+    assert_eq!(err.path.as_deref(), Some("expected_generation"));
+    assert_eq!(store.revision(), 4);
+    assert_eq!(store.generation(), 3);
+    assert_eq!(store.scene().entities["hero"].name.as_deref(), Some("A"));
 }
 
 #[test]
@@ -2260,6 +2568,8 @@ fn undo_redo_without_history_and_diff_directions() {
     assert_eq!(err.path, None);
     assert!(err.message.contains("nothing to redo"));
     assert_eq!(store.scene(), &original());
+    assert_eq!(store.revision(), 3);
+    assert_eq!(store.generation(), 0);
 
     // undo diff is current → previous; redo diff is previous → restored.
     store
@@ -2267,11 +2577,13 @@ fn undo_redo_without_history_and_diff_directions() {
             {"op":"set_transform","id":"hero","translation":[1.0,0.0,0.0]}
         ]})))
         .unwrap();
+    assert_eq!(store.generation(), 1);
     let undo_diff = store.undo().unwrap();
     assert_eq!(undo_diff.revision_before, 4);
     assert_eq!(undo_diff.revision_after, 3);
     assert_eq!(undo_diff.changed_entities, vec!["hero".to_string()]);
     assert_eq!(store.revision(), 3);
+    assert_eq!(store.generation(), 2);
     assert_eq!(store.scene(), &original());
     assert_eq!(store.undo_depth(), 0);
 
@@ -2280,6 +2592,7 @@ fn undo_redo_without_history_and_diff_directions() {
     assert_eq!(redo_diff.revision_after, 4);
     assert_eq!(redo_diff.changed_entities, vec!["hero".to_string()]);
     assert_eq!(store.revision(), 4);
+    assert_eq!(store.generation(), 3);
     assert_eq!(store.undo_depth(), 1);
     assert_eq!(
         store.scene().entities["hero"].transform.translation,
@@ -2347,6 +2660,7 @@ fn dry_run_and_revision_mismatch() {
     assert_eq!(err.op_index, None);
     assert_eq!(store.scene(), &original());
     assert!(!store.can_undo());
+    assert_eq!(store.generation(), 0);
 
     // Mismatch also wins over an invalid op in the same batch.
     let err = store
@@ -2371,6 +2685,7 @@ fn dry_run_and_revision_mismatch() {
         .unwrap();
     assert!(outcome.dry_run);
     assert_eq!(outcome.revision, 4);
+    assert_eq!(outcome.generation, 1, "dry run reports the would-be generation");
     assert_eq!(outcome.applied_ops, 2);
     let preview = outcome.preview.clone().expect("dry run preview");
     assert_eq!(preview.revision, 4);
@@ -2383,6 +2698,7 @@ fn dry_run_and_revision_mismatch() {
     assert_eq!(store.scene(), &original());
     assert!(store.scene().entities.get("temp").is_none());
     assert_eq!(store.revision(), 3);
+    assert_eq!(store.generation(), 0, "dry run does not advance the store generation");
     assert!(!store.can_undo());
     assert!(!store.can_redo());
 
@@ -2400,7 +2716,7 @@ fn dry_run_and_revision_mismatch() {
     assert_eq!(err.op_index, Some(1));
     assert_eq!(store.scene(), &original());
 
-    // Dry run with a validation error: no op_index, store unchanged.
+    // Dry run with a validation error: attributed to the op, store unchanged.
     let err = store
         .apply(&batch(json!({
             "dry_run": true,
@@ -2408,8 +2724,9 @@ fn dry_run_and_revision_mismatch() {
         })))
         .unwrap_err();
     assert_eq!(err.code, code::VALIDATION);
-    assert_eq!(err.op_index, None);
+    assert_eq!(err.op_index, Some(0));
     assert_eq!(store.scene(), &original());
+    assert_eq!(store.generation(), 0);
 
     // After dry runs the real batch still applies at the original revision.
     let outcome = store
@@ -2419,64 +2736,85 @@ fn dry_run_and_revision_mismatch() {
         })))
         .unwrap();
     assert_eq!(outcome.revision, 4);
+    assert_eq!(outcome.generation, 1);
     assert!(!outcome.dry_run);
     assert!(outcome.preview.is_none());
+    assert_eq!(store.generation(), 1);
     assert_eq!(store.scene().entities["hero"].name.as_deref(), Some("Real"));
 }
 
 #[test]
-fn revision_u64_max_saturates_and_disables_cas() {
+fn revision_u64_max_checked_add_reports_overflow() {
     let mut scene = original();
     scene.revision = u64::MAX;
     let mut store = SceneStore::new(scene);
     assert_eq!(store.revision(), u64::MAX);
+    assert_eq!(store.generation(), 0);
+    let before = store.scene().clone();
 
-    // saturating_add(1) keeps u64::MAX: the revision does not advance.
-    let outcome = store
+    // Revision u64::MAX cannot advance: apply fails with C_REVISION_OVERFLOW
+    // instead of saturating and leaving CAS permanently permissive.
+    let err = store
         .apply(&batch(json!({
             "expected_revision": u64::MAX,
             "ops": [{"op":"rename","id":"hero","name":"Max"}]
         })))
-        .unwrap();
-    assert_eq!(outcome.revision, u64::MAX);
-    assert_eq!(outcome.changed.revision_before, u64::MAX);
-    assert_eq!(outcome.changed.revision_after, u64::MAX);
-    assert_eq!(outcome.changed.changed_entities, vec!["hero".to_string()]);
+        .unwrap_err();
+    assert_eq!(err.code, code::REVISION_OVERFLOW);
+    assert_eq!(err.path.as_deref(), Some("revision"));
+    assert_eq!(err.op_index, None);
+    assert_eq!(err.details, None);
+    assert!(err.hint.as_deref().unwrap().contains("u64::MAX"));
+    assert!(err.message.contains("maximum u64"));
+    assert_eq!(store.scene(), &before);
     assert_eq!(store.revision(), u64::MAX);
-    assert_eq!(store.scene().entities["hero"].name.as_deref(), Some("Max"));
+    assert_eq!(store.generation(), 0);
+    assert!(!store.can_undo());
 
-    // OBSERVATION/BUG: because the revision stays at u64::MAX, the same
-    // expected_revision stays valid forever and CAS can no longer detect
-    // staleness. Two independent writers both using expected_revision=MAX would
-    // both succeed.
-    let outcome = store
+    // Without expected_revision the overflow is still reported.
+    let err = store
+        .apply(&batch(json!({"ops": [{"op":"rename","id":"hero","name":"Max"}]})))
+        .unwrap_err();
+    assert_eq!(err.code, code::REVISION_OVERFLOW);
+    assert_eq!(store.scene(), &before);
+    assert_eq!(store.generation(), 0);
+
+    // A dry run would overflow too, so it reports the same error and mutates nothing.
+    let err = store
         .apply(&batch(json!({
             "expected_revision": u64::MAX,
+            "dry_run": true,
             "ops": [{"op":"rename","id":"hero","name":"Max2"}]
         })))
-        .unwrap();
-    assert_eq!(outcome.revision, u64::MAX);
-    assert_eq!(store.scene().entities["hero"].name.as_deref(), Some("Max2"));
+        .unwrap_err();
+    assert_eq!(err.code, code::REVISION_OVERFLOW);
+    assert_eq!(store.scene(), &before);
 
-    // A stale expected revision below u64::MAX is still rejected.
+    // An empty batch cannot commit at u64::MAX either.
+    let err = store.apply(&CommandBatch::default()).unwrap_err();
+    assert_eq!(err.code, code::REVISION_OVERFLOW);
+    assert_eq!(store.scene(), &before);
+    assert!(!store.can_undo());
+
+    // CAS still runs before the overflow check: a stale revision is C_REVISION.
     let err = store
         .apply(&batch(json!({
             "expected_revision": u64::MAX - 1,
-            "ops": [{"op":"rename","id":"hero","name":"No"}]
+            "ops": []
         })))
         .unwrap_err();
     assert_eq!(err.code, code::REVISION);
     assert_eq!(err.path.as_deref(), Some("expected_revision"));
-    assert_eq!(store.scene().entities["hero"].name.as_deref(), Some("Max2"));
+    assert_eq!(store.scene(), &before);
 
-    // Undo/redo keep the revision pinned at u64::MAX but restore content.
-    store.undo().unwrap();
+    // restore() also cannot advance the revision past u64::MAX (and leaves the
+    // store untouched, including the redo branch).
+    let err = store.restore(original()).unwrap_err();
+    assert_eq!(err.code, code::REVISION_OVERFLOW);
+    assert_eq!(err.path.as_deref(), Some("revision"));
+    assert_eq!(store.scene(), &before);
     assert_eq!(store.revision(), u64::MAX);
-    assert_eq!(store.scene().entities["hero"].name.as_deref(), Some("Max"));
-    assert!(store.can_redo());
-    store.redo().unwrap();
-    assert_eq!(store.revision(), u64::MAX);
-    assert_eq!(store.scene().entities["hero"].name.as_deref(), Some("Max2"));
+    assert_eq!(store.generation(), 0);
 
     // u64::MAX round-trips through command batch JSON; MAX + 1 is a parse error.
     let parsed = CommandBatch::parse(
@@ -2490,12 +2828,58 @@ fn revision_u64_max_saturates_and_disables_cas() {
     .unwrap_err();
     assert_eq!(err.code, code::PARSE);
 
-    // An empty batch at u64::MAX also commits without moving the revision.
-    let outcome = store.apply(&CommandBatch::default()).unwrap();
+    // A store at MAX - 1 can commit exactly once, reaching u64::MAX...
+    let mut scene = original();
+    scene.revision = u64::MAX - 1;
+    let mut store = SceneStore::new(scene);
+    let outcome = store
+        .apply(&batch(json!({
+            "expected_revision": u64::MAX - 1,
+            "ops": [{"op":"rename","id":"hero","name":"Last"}]
+        })))
+        .unwrap();
     assert_eq!(outcome.revision, u64::MAX);
-    assert_eq!(outcome.changed.revision_before, u64::MAX);
-    assert_eq!(outcome.changed.revision_after, u64::MAX);
-    assert_all_diff_lists_empty(&outcome.changed);
+    assert_eq!(outcome.generation, 1);
+    assert_eq!(store.revision(), u64::MAX);
+    assert_eq!(store.scene().entities["hero"].name.as_deref(), Some("Last"));
+
+    // ...and the next apply is rejected.
+    let err = store
+        .apply(&batch(json!({
+            "expected_revision": u64::MAX,
+            "ops": [{"op":"rename","id":"hero","name":"No"}]
+        })))
+        .unwrap_err();
+    assert_eq!(err.code, code::REVISION_OVERFLOW);
+    assert_eq!(store.scene().entities["hero"].name.as_deref(), Some("Last"));
+    assert_eq!(store.revision(), u64::MAX);
+
+    // Undo/redo at u64::MAX still work because they restore recorded snapshots
+    // (revision moves back to MAX - 1 and forward again to MAX); the generation
+    // keeps advancing.
+    let diff = store.undo().unwrap();
+    assert_eq!(store.revision(), u64::MAX - 1);
+    assert_eq!(store.generation(), 2);
+    assert_eq!(diff.revision_before, u64::MAX);
+    assert_eq!(diff.revision_after, u64::MAX - 1);
+    assert_eq!(store.scene().entities["hero"].name.as_deref(), Some("Hero Cube"));
+    let redo_diff = store.redo().unwrap();
+    assert_eq!(store.revision(), u64::MAX);
+    assert_eq!(store.generation(), 3);
+    assert_eq!(redo_diff.revision_before, u64::MAX - 1);
+    assert_eq!(redo_diff.revision_after, u64::MAX);
+    assert_eq!(store.scene().entities["hero"].name.as_deref(), Some("Last"));
+
+    // A restore from MAX - 1 also reaches u64::MAX exactly once.
+    let mut scene = original();
+    scene.revision = u64::MAX - 1;
+    let mut store = SceneStore::new(scene);
+    store.restore(original()).unwrap();
+    assert_eq!(store.revision(), u64::MAX);
+    assert_eq!(store.scene().entities["hero"].name.as_deref(), Some("Hero Cube"));
+    let err = store.restore(original()).unwrap_err();
+    assert_eq!(err.code, code::REVISION_OVERFLOW);
+    assert_eq!(store.revision(), u64::MAX);
 }
 
 // ---------------------------------------------------------------------------
@@ -2580,6 +2964,7 @@ fn parse_errors_for_unknown_ops_fields_and_bad_shapes() {
 fn command_roundtrip_with_all_variants() {
     let value = json!({
         "expected_revision": 3,
+        "expected_generation": 5,
         "dry_run": true,
         "ops": [
             {"op":"spawn","id":"floor","entity":{
@@ -2596,6 +2981,7 @@ fn command_roundtrip_with_all_variants() {
     });
     let parsed = batch(value);
     assert_eq!(parsed.expected_revision, Some(3));
+    assert_eq!(parsed.expected_generation, Some(5));
     assert!(parsed.dry_run);
     assert_eq!(parsed.ops.len(), 7);
 
@@ -2622,12 +3008,213 @@ fn command_roundtrip_with_all_variants() {
     assert!(value["ops"][0].get("scale").is_none());
     assert!(value["ops"][0].get("rotation_euler_deg").is_none());
     assert!(value.get("expected_revision").is_none());
+    assert!(value.get("expected_generation").is_none());
     assert_eq!(value["dry_run"], false);
 
     // A batch with all ops present sets `dry_run` explicitly when true.
     let value: Value = serde_json::to_value(&parsed).unwrap();
     assert_eq!(value["dry_run"], true);
     assert_eq!(value["expected_revision"], 3);
+    assert_eq!(value["expected_generation"], 5);
+}
+
+#[test]
+fn validation_error_attribution_tracks_the_op_that_introduced_the_failure() {
+    // 1) A dangling reference introduced by removing the referenced material:
+    // op 0 spawns a valid entity, op 1 replaces the materials map.
+    let mut store = scene_store();
+    let err = store
+        .apply(&batch(json!({"ops": [
+            {"op":"spawn","id":"lamp","entity":{"mesh":{"primitive":"cube","material":"steel"}}},
+            {"op":"set","path":"materials","value":{}}
+        ]})))
+        .unwrap_err();
+    assert_eq!(err.code, code::VALIDATION);
+    assert_eq!(err.op_index, Some(1));
+    assert_eq!(err.path.as_deref(), Some("entities.hero.mesh.material"));
+    let details = details_errors(&err);
+    assert_eq!(details.len(), 2);
+    assert_eq!(details[0].path.as_deref(), Some("entities.hero.mesh.material"));
+    assert_eq!(details[1].path.as_deref(), Some("entities.lamp.mesh.material"));
+    assert_eq!(store.scene(), &original());
+    assert_eq!(store.revision(), 3);
+    assert_eq!(store.generation(), 0);
+
+    // 2) An op that rewrites an already-invalid field with another invalid
+    // value is the most recent cause: op 0 sets metallic 2.0, op 1 sets 3.0.
+    let mut store = scene_store();
+    let err = store
+        .apply(&batch(json!({"ops": [
+            {"op":"set_material","material":"steel","metallic":2.0},
+            {"op":"set_material","material":"steel","metallic":3.0}
+        ]})))
+        .unwrap_err();
+    assert_eq!(err.code, code::VALIDATION);
+    assert_eq!(err.op_index, Some(1));
+    assert_eq!(err.path.as_deref(), Some("materials.steel.metallic"));
+    assert_eq!(store.scene(), &original());
+
+    // 3) An invalid intermediate state that a later op fixes is allowed:
+    // deleting the active camera and then clearing the reference validates only
+    // the final state.
+    let mut store = scene_store();
+    store
+        .apply(&batch(json!({"ops": [
+            {"op":"set","path":"settings.active_camera","value":"camera"}
+        ]})))
+        .unwrap(); // rev 4
+    let outcome = store
+        .apply(&batch(json!({"ops": [
+            {"op":"delete","id":"camera"},
+            {"op":"set","path":"settings.active_camera","value":null}
+        ]})))
+        .unwrap();
+    assert_eq!(outcome.revision, 5);
+    assert!(!store.scene().entities.contains_key("camera"));
+    assert_eq!(store.scene().settings.active_camera, None);
+
+    // 4) The reverse order leaves the final state invalid; the op that deleted
+    // the referenced camera is the most recent cause.
+    let mut store = scene_store();
+    store
+        .apply(&batch(json!({"ops": [
+            {"op":"set","path":"settings.active_camera","value":"camera"}
+        ]})))
+        .unwrap(); // rev 4
+    let err = store
+        .apply(&batch(json!({"ops": [
+            {"op":"set","path":"settings.active_camera","value":null},
+            {"op":"set","path":"settings.active_camera","value":"camera"},
+            {"op":"delete","id":"camera"}
+        ]})))
+        .unwrap_err();
+    assert_eq!(err.code, code::VALIDATION);
+    assert_eq!(err.op_index, Some(2));
+    assert_eq!(err.path.as_deref(), Some("settings.active_camera"));
+    // Atomic rollback: the camera and the explicit active_camera remain.
+    assert!(store.scene().entities.contains_key("camera"));
+    assert_eq!(store.scene().settings.active_camera.as_deref(), Some("camera"));
+    assert_eq!(store.revision(), 4);
+    assert_eq!(store.generation(), 1);
+
+    // 5) A pre-existing error on an unchecked store is not attributed to an
+    // unrelated op (op_index stays None, so the caller is not misled).
+    let mut invalid = original();
+    invalid
+        .entities
+        .get_mut("camera")
+        .unwrap()
+        .camera
+        .as_mut()
+        .unwrap()
+        .fov_deg = 0.0;
+    let mut store = SceneStore::new(invalid.clone());
+    let err = store
+        .apply(&batch(json!({"ops": [{"op":"rename","id":"hero","name":"Ok"}]})))
+        .unwrap_err();
+    assert_eq!(err.code, code::VALIDATION);
+    assert_eq!(err.op_index, None);
+    assert_eq!(err.path.as_deref(), Some("entities.camera.camera.fov_deg"));
+    assert_eq!(store.scene(), &invalid);
+}
+
+#[test]
+fn expected_generation_is_a_strict_cas_guard() {
+    let mut store = scene_store(); // rev 3, gen 0
+
+    // Generation mismatch alone → C_GENERATION, checked before any op runs.
+    let err = store
+        .apply(&batch(json!({
+            "expected_generation": 1,
+            "ops": [{"op":"delete","id":"hero"}]
+        })))
+        .unwrap_err();
+    assert_eq!(err.code, code::GENERATION);
+    assert_eq!(err.path.as_deref(), Some("expected_generation"));
+    assert_eq!(err.op_index, None);
+    assert_eq!(err.details, None);
+    assert!(err.hint.as_deref().unwrap().contains("generation"));
+    assert_eq!(store.scene(), &original());
+    assert_eq!(store.generation(), 0);
+
+    // Matching generation (0) with matching revision commits.
+    let outcome = store
+        .apply(&batch(json!({
+            "expected_revision": 3,
+            "expected_generation": 0,
+            "ops": [{"op":"rename","id":"hero","name":"G"}]
+        })))
+        .unwrap();
+    assert_eq!(outcome.revision, 4);
+    assert_eq!(outcome.generation, 1);
+    assert_eq!(store.generation(), 1);
+
+    // Revision mismatch is reported before generation mismatch.
+    let err = store
+        .apply(&batch(json!({
+            "expected_revision": 3,
+            "expected_generation": 0,
+            "ops": []
+        })))
+        .unwrap_err();
+    assert_eq!(err.code, code::REVISION);
+    assert_eq!(err.path.as_deref(), Some("expected_revision"));
+
+    // Dry run checks the same guards and reports the would-be generation
+    // without advancing the store.
+    let outcome = store
+        .apply(&batch(json!({
+            "expected_revision": 4,
+            "expected_generation": 1,
+            "dry_run": true,
+            "ops": [{"op":"rename","id":"hero","name":"Preview"}]
+        })))
+        .unwrap();
+    assert_eq!(outcome.revision, 5);
+    assert_eq!(outcome.generation, 2);
+    assert_eq!(store.generation(), 1);
+    assert_eq!(store.scene().entities["hero"].name.as_deref(), Some("G"));
+    let err = store
+        .apply(&batch(json!({
+            "expected_generation": 0,
+            "dry_run": true,
+            "ops": []
+        })))
+        .unwrap_err();
+    assert_eq!(err.code, code::GENERATION);
+
+    // Undo advances the generation; a client holding the pre-undo generation
+    // is rejected even though the revision is current again.
+    store.undo().unwrap(); // rev 3, gen 2
+    assert_eq!(store.revision(), 3);
+    assert_eq!(store.generation(), 2);
+    let err = store
+        .apply(&batch(json!({
+            "expected_revision": 3,
+            "expected_generation": 1,
+            "ops": []
+        })))
+        .unwrap_err();
+    assert_eq!(err.code, code::GENERATION);
+    let outcome = store
+        .apply(&batch(json!({
+            "expected_revision": 3,
+            "expected_generation": 2,
+            "ops": [{"op":"rename","id":"hero","name":"H"}]
+        })))
+        .unwrap();
+    assert_eq!(outcome.revision, 4);
+    assert_eq!(outcome.generation, 3);
+    assert_eq!(store.generation(), 3);
+
+    // The generation is store-local and never persisted in the scene JSON; a
+    // freshly loaded store starts at generation 0.
+    let reloaded = SceneStore::from_json_str(SAMPLE).unwrap();
+    assert_eq!(reloaded.generation(), 0);
+    assert!(serde_json::to_value(reloaded.scene())
+        .unwrap()
+        .get("generation")
+        .is_none());
 }
 
 #[test]

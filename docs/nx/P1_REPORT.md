@@ -30,9 +30,18 @@
 | 任务 | 负责人 | 内容 | 状态（开始本文件时） |
 |---|---|---|---|
 | task-4 | `studio-backend` | `nx_studio_server`：Studio 四端点接真实引擎（SceneStore/provider/渲染/图像 diff） | in_progress |
-| task-5 | `core-fixes` | KNOWN_ISSUES 高优：schema 感知 set / 校验 op 归因 / revision-CAS / 未知字段 | in_progress |
-| task-6 | lead | 真实 DeepSeek 固定 + API 严格性 + 本报告 | in_progress |
+| task-5 | `core-fixes` | KNOWN_ISSUES 高优：schema 感知 set / 校验 op 归因 / revision-CAS / 未知字段 | completed（lead 复核全绿） |
+| task-6 | lead | 真实 DeepSeek 固定 + API 严格性 + 本报告 | completed |
 | task-7 | `local-llm` | `nx_gguf`：GGUF v2/v3 解析、Q4_0/Q8_0/F16 反量化、元数据 helper | in_progress |
+
+### 3.1 core-fixes 结果摘要（task-5，已复核）
+
+- **schema 感知 `set`**（选 A）：按 `nx_scene` 的 serde 定义解析路径；缺省可选/默认字段可创建（`name`/`description`、`camera`/`light`/`mesh`、`camera.aspect`、point light `range`、`settings.active_camera`、`transform.rotation_euler_deg` 及其元素路径），`null` 可清除 Option/整个组件；子路径不能穿过缺失组件（hint 提示先整体 set 组件）；新 map 条目仍需 `spawn`/整体替换；revision/version 仍禁止 set。JSON 契约、序列化与 typed op 不变。
+- **校验错误归因**：保持“仅最终状态校验、允许中间瞬态”。失败时按 op 前缀重放，从后往前找最近一次引入该 surfaced 错误的 op；预存或无法安全归因时为 None。`op_index` 对应 surfaced 错误，不保证是最小下标；`details` 形状不变（per-error 归因未做）。
+- **revision/CAS**：`restore` 采纳内容但 revision = current+1（不倒退/复用）；`apply`/`restore` 使用 `checked_add`，溢出新错误码 `C_REVISION_OVERFLOW`；新增 store 本地单调 `generation`（`SceneStore::generation()`、`ApplyOutcome.generation`、`CommandBatch.expected_generation` 严格 CAS，`C_GENERATION`）；undo/redo 仍恢复历史 revision（保持 nx_demo 语义），跨历史严格 CAS 用 generation（文档化）。旧客户端仅用 `expected_revision` 的行为不变。
+- **构造与版本**：新增 `SceneStore::try_new`（校验，`C_VALIDATION`）；`apply` 不再静默改写 version（非法 version 报 `E001`）；空批/无变化批仍计一次提交（revision+1、generation+1、占 undo 槽），已文档化。
+- **验证**：`cargo test -q -p nx_scene -p nx_commands -p nx_cli -p nx_demo` 全绿（核心回归 116 tests：nx_commands edge 38 + transactions 13、nx_scene 21+11、nx_demo 17+4；nx_cli 构建通过）。与 `nx_llm_api`（task-6）的严格性改动兼容。
+- 未完成（仍 open）：JSON 数组位置式填充 struct、重复 map key（需自定义反序列化，影响面大）；per-error op 归因；显式材质创建 op；`nx_studio_server` 的 `/api/apply` 白名单暂未接受 `expected_generation`（不影响现有功能）。
 
 ## 4. 下一步（未开始）
 

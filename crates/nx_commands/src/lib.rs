@@ -1,11 +1,47 @@
 //! Transactional command batches over the scene model.
 //!
 //! Every mutation of the world goes through [`CommandBatch`]: it carries an
-//! optional expected revision (compare-and-swap), runs all operations against
-//! a private copy, validates the resulting scene, and only then commits. On
-//! any error nothing is changed and the previous state remains available for
-//! undo. This is the same command path used by the editor/Studio, by external
-//! agents through tools, and by in-engine LLM agents.
+//! optional expected revision and generation (compare-and-swap), runs all
+//! operations against a private copy, validates the resulting scene, and only
+//! then commits. On any error nothing is changed and the previous state remains
+//! available for undo. This is the same command path used by the editor/Studio,
+//! by external agents through tools, and by in-engine LLM agents.
+//!
+//! # Revision, generation and history
+//!
+//! * `revision` is stored in the scene document. Every committed [`apply`]
+//!   advances it by exactly one. [`SceneStore::restore`] also advances it by
+//!   one: restoring a checkpoint is a new commit of the snapshot's content and
+//!   never moves the revision backwards or reuses the revision the snapshot
+//!   carried.
+//! * [`SceneStore::undo`] and [`SceneStore::redo`] are explicit history
+//!   navigation. They restore the recorded state (including its revision) of
+//!   the target snapshot, so the numeric revision *can* move backwards there
+//!   (this is what lets `undo` return to the exact state that existed before a
+//!   batch).
+//! * `generation` is a store-local, monotonically increasing counter that is
+//!   **not** persisted in the scene JSON. It increases by one on every
+//!   state-changing store operation: a committed `apply`, `restore`, `undo`
+//!   and `redo`. It never decreases and is never reused, so
+//!   [`CommandBatch::expected_generation`] is a strict CAS guard even when
+//!   `undo`/`redo`/`restore` make a numeric revision valid again.
+//! * A dry run validates and reports the would-be revision/generation without
+//!   mutating the store.
+//!
+//! # Validation and op attribution
+//!
+//! Only the final state of a batch is validated, so intermediate states may be
+//! transiently invalid (for example deleting the active camera and clearing
+//! `settings.active_camera` in one batch is valid). When final validation
+//! fails, the surfaced error (the first error in deterministic scene order) is
+//! attributed to the op that most recently introduced its failing state by
+//! replaying op prefixes. This never rejects an intermediate state; it only
+//! explains a failure that is already present in the final state. `op_index`
+//! is `None` for errors that already existed before the batch (for example on
+//! a store constructed through the unchecked [`SceneStore::new`]) or when the
+//! failing state cannot be attributed safely.
+//!
+//! [`apply`]: SceneStore::apply
 
 use nx_scene::{Entity, Light, Material, Scene, SceneDiff, SceneError};
 use serde::{Deserialize, Serialize};
@@ -14,6 +50,11 @@ use serde_json::Value;
 /// Stable command error codes.
 pub mod code {
     pub const REVISION: &str = "C_REVISION";
+    /// The revision (or the monotonic generation) is at `u64::MAX` and cannot
+    /// advance without overflowing.
+    pub const REVISION_OVERFLOW: &str = "C_REVISION_OVERFLOW";
+    /// `expected_generation` did not match the store's monotonic generation.
+    pub const GENERATION: &str = "C_GENERATION";
     pub const EXISTS: &str = "C_EXISTS";
     pub const MISSING: &str = "C_MISSING";
     pub const ID: &str = "C_ID";
@@ -39,7 +80,16 @@ pub enum Command {
     Delete { id: String },
     /// Set any JSON value at a dot path, e.g.
     /// `entities.hero.transform.translation` or
-    /// `entities.hero.transform.translation.1`. The path must already exist;
+    /// `entities.hero.transform.translation.1`.
+    ///
+    /// Path resolution is schema-aware: existing fields can be replaced, and
+    /// optional/defaulted fields that are omitted from the serialized scene
+    /// (`transform.rotation_euler_deg`, `entities.<id>.name/description`, the
+    /// `camera`/`light`/`mesh` components, `camera.aspect`, point-light
+    /// `range`, `settings.active_camera`) can be created. `null` clears
+    /// optional fields (including whole components), and they can be created
+    /// again later. New map entries (`entities.<new>`, `materials.<new>`) are
+    /// not created by `set`; use `spawn` or replace the whole map.
     /// `revision`/`version` cannot be set directly.
     Set { path: String, value: Value },
     /// Update one or more transform fields of an existing entity.
@@ -83,6 +133,12 @@ pub struct CommandBatch {
     /// Compare-and-swap guard: if set, the current scene revision must match.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub expected_revision: Option<u64>,
+    /// Strict compare-and-swap guard against the store-local monotonic
+    /// generation. Unlike `expected_revision`, the generation never moves
+    /// backwards, so this also rejects stale clients after `undo`/`redo` or
+    /// `restore` (which can make a numeric revision valid again).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub expected_generation: Option<u64>,
     /// When true, validate and report the outcome without mutating the store.
     #[serde(default)]
     pub dry_run: bool,
@@ -97,7 +153,7 @@ impl CommandBatch {
                 format!("command batch JSON is invalid: {error}"),
             )
             .with_path(format!("line {}, column {}", error.line(), error.column()))
-            .with_hint("expected {\"expected_revision\": <n?>, \"dry_run\": <bool?>, \"ops\": [{\"op\": \"...\", ...}]}")
+            .with_hint("expected {\"expected_revision\": <n?>, \"expected_generation\": <n?>, \"dry_run\": <bool?>, \"ops\": [{\"op\": \"...\", ...}]}")
         })
     }
 }
@@ -107,6 +163,10 @@ impl CommandBatch {
 pub struct ApplyOutcome {
     /// Revision after the batch would be / has been applied.
     pub revision: u64,
+    /// Store generation after the batch would be / has been applied. For a
+    /// `dry_run` this is the would-be value and the store is not mutated.
+    #[serde(default)]
+    pub generation: u64,
     pub dry_run: bool,
     pub applied_ops: usize,
     pub changed: SceneDiff,
@@ -124,6 +184,14 @@ pub struct CommandError {
     pub path: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub hint: Option<String>,
+    /// Index of the batch op that caused this error, when known.
+    ///
+    /// Op errors set it directly. Validation errors set it for the surfaced
+    /// (first) scene error when prefix replay can attribute the failing state
+    /// to an op; it is `None` for errors that already existed before the batch
+    /// (e.g. an invalid scene handed to the unchecked [`SceneStore::new`]) or
+    /// when the failing state cannot be attributed safely. `details` still
+    /// holds every scene error in deterministic scene order.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub op_index: Option<usize>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -203,13 +271,21 @@ impl std::fmt::Display for CommandError {
 
 impl std::error::Error for CommandError {}
 
+/// Hint shown for paths that `set` cannot resolve. `set` understands the scene
+/// schema, so optional/defaulted fields omitted from the serialized JSON are
+/// addressable; typos still fail.
+const SET_PATH_HINT: &str = "check the field name; `set` can create optional/defaulted schema fields \
+(transform.rotation_euler_deg, entities.<id>.name/description/camera/light/mesh, camera.aspect, \
+point-light range, settings.active_camera) and clear optional fields with null, but it cannot \
+create new map entries; use `spawn` for new entities";
+
 fn path_not_found(path: &str) -> CommandError {
     CommandError::new(
         code::PATH_NOT_FOUND,
         format!("path '{path}' does not exist in the scene"),
     )
     .with_path(path)
-    .with_hint("paths address existing fields, e.g. entities.hero.transform.translation.1; use spawn/material commands to create new entries")
+    .with_hint(SET_PATH_HINT)
 }
 
 fn entity_missing(id: &str) -> CommandError {
@@ -225,6 +301,337 @@ fn parse_index(segment: &str, path: &str) -> Result<usize, CommandError> {
         )
         .with_path(path)
     })
+}
+
+fn revision_overflow_error(counter: &str, current: u64, hint: &str) -> CommandError {
+    CommandError::new(
+        code::REVISION_OVERFLOW,
+        format!(
+            "{counter} is at the maximum u64 value {current} and cannot advance without overflowing"
+        ),
+    )
+    .with_path(counter)
+    .with_hint(hint)
+}
+
+// ---------------------------------------------------------------------------
+// Schema-aware `set` path resolution
+// ---------------------------------------------------------------------------
+
+/// Schema shape of the JSON value currently addressed while resolving a `set`
+/// path. It mirrors the serialized scene types in `nx_scene`; the only fields
+/// that need special handling are the ones that may be absent from the
+/// serialized JSON (`skip_serializing_if` / `Option` / defaulted `Transform`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum SchemaNode {
+    Root,
+    Settings,
+    Entities,
+    Entity,
+    Transform,
+    Camera,
+    Light,
+    Mesh,
+    Materials,
+    Material,
+    /// Numeric `[f32; 3]` array (`translation`, `scale`, `clear_color`,
+    /// `emissive`, light `color`).
+    Vec3,
+    /// Numeric `[f32; 4]` array (`base_color`).
+    Vec4,
+    /// `Vec<String>` (`tags`).
+    Tags,
+    Scalar,
+}
+
+/// How a schema field behaves when it is missing from the serialized scene.
+#[derive(Clone, Copy, Debug)]
+enum MissingField {
+    /// Always serialized; its absence means the path is invalid.
+    NotAllowed,
+    /// Optional scalar: may be created only as the final path segment.
+    OptionalScalar,
+    /// Optional component object: may be created only as the final path
+    /// segment; children require the component to exist first.
+    OptionalComponent,
+    /// Optional/defaulted field: may be created as the final segment, and its
+    /// default value is materialized when a child path continues into it
+    /// (e.g. `transform.rotation_euler_deg.0`).
+    Defaulted(&'static [f32; 3]),
+}
+
+#[derive(Clone, Copy, Debug)]
+struct FieldSpec {
+    node: SchemaNode,
+    missing: MissingField,
+}
+
+/// Schema description of one field of `node`.
+///
+/// `light_is_point` selects the active `Light` variant (`range` only exists on
+/// point lights). Keep this in sync with the serde definitions in `nx_scene`.
+fn field_spec(node: SchemaNode, field: &str, light_is_point: bool) -> Option<FieldSpec> {
+    use MissingField::*;
+    use SchemaNode::*;
+    let spec = |node, missing| Some(FieldSpec { node, missing });
+    match node {
+        Root => match field {
+            "settings" => spec(Settings, NotAllowed),
+            "entities" => spec(Entities, NotAllowed),
+            "materials" => spec(Materials, NotAllowed),
+            _ => None,
+        },
+        Settings => match field {
+            "width" | "height" => spec(Scalar, NotAllowed),
+            "clear_color" => spec(Vec3, NotAllowed),
+            "active_camera" => spec(Scalar, OptionalScalar),
+            _ => None,
+        },
+        Entity => match field {
+            "name" | "description" => spec(Scalar, OptionalScalar),
+            "tags" => spec(Tags, NotAllowed),
+            "transform" => spec(Transform, NotAllowed),
+            "camera" => spec(Camera, OptionalComponent),
+            "light" => spec(Light, OptionalComponent),
+            "mesh" => spec(Mesh, OptionalComponent),
+            "hidden" => spec(Scalar, NotAllowed),
+            _ => None,
+        },
+        Transform => match field {
+            "translation" => spec(Vec3, NotAllowed),
+            "rotation_euler_deg" => spec(Vec3, Defaulted(&[0.0, 0.0, 0.0])),
+            "scale" => spec(Vec3, NotAllowed),
+            _ => None,
+        },
+        Camera => match field {
+            "fov_deg" | "near" | "far" | "active" => spec(Scalar, NotAllowed),
+            "aspect" => spec(Scalar, OptionalScalar),
+            _ => None,
+        },
+        Light => match field {
+            "type" | "intensity" => spec(Scalar, NotAllowed),
+            "color" => spec(Vec3, NotAllowed),
+            "range" if light_is_point => spec(Scalar, OptionalScalar),
+            _ => None,
+        },
+        Mesh => match field {
+            "primitive" | "material" | "cast_shadow" => spec(Scalar, NotAllowed),
+            _ => None,
+        },
+        Material => match field {
+            "base_color" => spec(Vec4, NotAllowed),
+            "metallic" | "roughness" => spec(Scalar, NotAllowed),
+            "emissive" => spec(Vec3, NotAllowed),
+            _ => None,
+        },
+        // Maps, arrays and scalars have no named fields.
+        Entities | Materials | Vec3 | Vec4 | Tags | Scalar => None,
+    }
+}
+
+fn light_is_point(current: &Value) -> bool {
+    current.get("type").and_then(Value::as_str) == Some("point")
+}
+
+/// Error for a field that is not part of the schema of the current node.
+fn unknown_field_error(node: SchemaNode, field: &str, point_light: bool, path: &str) -> CommandError {
+    let mut error = path_not_found(path);
+    if node == SchemaNode::Light && field == "range" && !point_light {
+        error = error.with_hint(
+            "`range` only exists on point lights; replace the whole light with \
+             {\"type\":\"point\",\"color\":[...],\"intensity\":...} via set entities.<id>.light to switch variants",
+        );
+    } else if node == SchemaNode::Root {
+        error = error.with_hint(
+            "root fields are `settings`, `entities` and `materials`; `revision`/`version` are managed by the transaction system",
+        );
+    }
+    error
+}
+
+/// Error for a missing map entry (`entities.<new>`, `materials.<new>`).
+fn map_key_not_found_error(kind: SchemaNode, key: &str, path: &str) -> CommandError {
+    match kind {
+        SchemaNode::Entities => CommandError::new(
+            code::PATH_NOT_FOUND,
+            format!("path '{path}' does not exist in the scene"),
+        )
+        .with_path(path)
+        .with_hint(format!(
+            "entity '{key}' does not exist; use the `spawn` op to create a new entity (set cannot create new map entries)"
+        )),
+        SchemaNode::Materials => CommandError::new(
+            code::PATH_NOT_FOUND,
+            format!("path '{path}' does not exist in the scene"),
+        )
+        .with_path(path)
+        .with_hint(format!(
+            "material '{key}' does not exist; set cannot create new map entries, so add it by replacing the whole `materials` object (or reference an existing material)"
+        )),
+        _ => path_not_found(path),
+    }
+}
+
+/// Error when a child path descends into an optional component that is absent.
+fn optional_component_absent_error(component_path: &str, path: &str) -> CommandError {
+    CommandError::new(
+        code::PATH_NOT_FOUND,
+        format!(
+            "path '{path}' does not exist in the scene: optional component '{component_path}' is absent"
+        ),
+    )
+    .with_path(path)
+    .with_hint(format!(
+        "create the whole component first, e.g. {{\"op\":\"set\",\"path\":\"{component_path}\",\"value\":{{...}}}}"
+    ))
+}
+
+/// Descends one non-final path segment, materializing defaulted fields
+/// (`transform.rotation_euler_deg`) when needed. Returns the child value and
+/// its schema node.
+fn descend<'a>(
+    current: &'a mut Value,
+    node: SchemaNode,
+    segment: &str,
+    segments: &[&str],
+    index: usize,
+    path: &str,
+) -> Result<(&'a mut Value, SchemaNode), CommandError> {
+    match node {
+        SchemaNode::Root
+        | SchemaNode::Settings
+        | SchemaNode::Entity
+        | SchemaNode::Transform
+        | SchemaNode::Camera
+        | SchemaNode::Light
+        | SchemaNode::Mesh
+        | SchemaNode::Material => {
+            let point_light = node == SchemaNode::Light && light_is_point(current);
+            let Some(spec) = field_spec(node, segment, point_light) else {
+                return Err(unknown_field_error(node, segment, point_light, path));
+            };
+            let map = match current {
+                Value::Object(map) => map,
+                _ => return Err(path_not_found(path)),
+            };
+            if !map.contains_key(segment) {
+                match spec.missing {
+                    MissingField::NotAllowed | MissingField::OptionalScalar => {
+                        return Err(path_not_found(path));
+                    }
+                    MissingField::OptionalComponent => {
+                        let component_path = segments[..=index].join(".");
+                        return Err(optional_component_absent_error(&component_path, path));
+                    }
+                    MissingField::Defaulted(default) => {
+                        let default_value =
+                            serde_json::to_value(default).expect("numeric default serializes");
+                        map.insert(segment.to_string(), default_value);
+                    }
+                }
+            }
+            let slot = map.get_mut(segment).expect("field exists after materialization");
+            Ok((slot, spec.node))
+        }
+        SchemaNode::Entities | SchemaNode::Materials => {
+            let child = if node == SchemaNode::Entities {
+                SchemaNode::Entity
+            } else {
+                SchemaNode::Material
+            };
+            let map = match current {
+                Value::Object(map) => map,
+                _ => return Err(path_not_found(path)),
+            };
+            match map.get_mut(segment) {
+                Some(slot) => Ok((slot, child)),
+                None => Err(map_key_not_found_error(node, segment, path)),
+            }
+        }
+        SchemaNode::Vec3 | SchemaNode::Vec4 | SchemaNode::Tags => {
+            let array = match current {
+                Value::Array(array) => array,
+                _ => return Err(path_not_found(path)),
+            };
+            let array_index = parse_index(segment, path)?;
+            match array.get_mut(array_index) {
+                Some(slot) => Ok((slot, SchemaNode::Scalar)),
+                None => Err(path_not_found(path)),
+            }
+        }
+        SchemaNode::Scalar => Err(path_not_found(path)),
+    }
+}
+
+/// Assigns the final path segment on the resolved container node.
+fn assign(
+    current: &mut Value,
+    node: SchemaNode,
+    segment: &str,
+    path: &str,
+    value: Value,
+) -> Result<(), CommandError> {
+    match node {
+        SchemaNode::Root
+        | SchemaNode::Settings
+        | SchemaNode::Entity
+        | SchemaNode::Transform
+        | SchemaNode::Camera
+        | SchemaNode::Light
+        | SchemaNode::Mesh
+        | SchemaNode::Material => {
+            let point_light = node == SchemaNode::Light && light_is_point(current);
+            let Some(spec) = field_spec(node, segment, point_light) else {
+                return Err(unknown_field_error(node, segment, point_light, path));
+            };
+            let map = match current {
+                Value::Object(map) => map,
+                _ => return Err(path_not_found(path)),
+            };
+            if map.contains_key(segment) {
+                let slot = map.get_mut(segment).expect("present");
+                *slot = value;
+                return Ok(());
+            }
+            match spec.missing {
+                MissingField::NotAllowed => Err(path_not_found(path)),
+                MissingField::OptionalScalar
+                | MissingField::OptionalComponent
+                | MissingField::Defaulted(_) => {
+                    map.insert(segment.to_string(), value);
+                    Ok(())
+                }
+            }
+        }
+        SchemaNode::Entities | SchemaNode::Materials => {
+            let map = match current {
+                Value::Object(map) => map,
+                _ => return Err(path_not_found(path)),
+            };
+            match map.get_mut(segment) {
+                Some(slot) => {
+                    *slot = value;
+                    Ok(())
+                }
+                None => Err(map_key_not_found_error(node, segment, path)),
+            }
+        }
+        SchemaNode::Vec3 | SchemaNode::Vec4 | SchemaNode::Tags => {
+            let array = match current {
+                Value::Array(array) => array,
+                _ => return Err(path_not_found(path)),
+            };
+            let array_index = parse_index(segment, path)?;
+            match array.get_mut(array_index) {
+                Some(slot) => {
+                    *slot = value;
+                    Ok(())
+                }
+                None => Err(path_not_found(path)),
+            }
+        }
+        SchemaNode::Scalar => Err(path_not_found(path)),
+    }
 }
 
 fn apply_set(scene: &mut Scene, path: &str, value: Value) -> Result<(), CommandError> {
@@ -244,32 +651,15 @@ fn apply_set(scene: &mut Scene, path: &str, value: Value) -> Result<(), CommandE
     let mut root = serde_json::to_value(&*scene)
         .map_err(|error| CommandError::new(code::DESERIALIZE, error.to_string()))?;
     {
-        let (last, parents) = segments.split_last().expect("non-empty path");
-        let mut current = &mut root;
-        for segment in parents {
-            current = match current {
-                Value::Object(map) => map.get_mut(*segment).ok_or_else(|| path_not_found(path))?,
-                Value::Array(array) => {
-                    let index = parse_index(segment, path)?;
-                    array.get_mut(index).ok_or_else(|| path_not_found(path))?
-                }
-                _ => return Err(path_not_found(path)),
-            };
+        let mut current: &mut Value = &mut root;
+        let mut node = SchemaNode::Root;
+        let last_index = segments.len() - 1;
+        for (index, segment) in segments[..last_index].iter().enumerate() {
+            let (next, next_node) = descend(current, node, segment, &segments, index, path)?;
+            current = next;
+            node = next_node;
         }
-        match current {
-            Value::Object(map) => {
-                if !map.contains_key(*last) {
-                    return Err(path_not_found(path));
-                }
-                map.insert((*last).to_string(), value);
-            }
-            Value::Array(array) => {
-                let index = parse_index(last, path)?;
-                let slot = array.get_mut(index).ok_or_else(|| path_not_found(path))?;
-                *slot = value;
-            }
-            _ => return Err(path_not_found(path)),
-        }
+        assign(current, node, segments[last_index], path, value)?;
     }
     let updated: Scene = serde_json::from_value(root).map_err(|error| {
         CommandError::new(
@@ -281,6 +671,174 @@ fn apply_set(scene: &mut Scene, path: &str, value: Value) -> Result<(), CommandE
     })?;
     *scene = updated;
     Ok(())
+}
+
+// ---------------------------------------------------------------------------
+// Validation-error attribution
+// ---------------------------------------------------------------------------
+
+/// One segment of a [`SceneError::path`] such as
+/// `entities.hero.transform.translation[0]`.
+enum ErrorPathSegment {
+    Key(String),
+    Index(usize),
+}
+
+fn parse_error_path(path: &str) -> Option<Vec<ErrorPathSegment>> {
+    let mut segments = Vec::new();
+    for part in path.split('.') {
+        if part.is_empty() {
+            return None;
+        }
+        let key_end = part.find('[').unwrap_or(part.len());
+        if key_end > 0 {
+            segments.push(ErrorPathSegment::Key(part[..key_end].to_string()));
+        }
+        let mut rest = &part[key_end..];
+        while !rest.is_empty() {
+            if !rest.starts_with('[') {
+                return None;
+            }
+            let close = rest.find(']')?;
+            let index = rest[1..close].parse::<usize>().ok()?;
+            segments.push(ErrorPathSegment::Index(index));
+            rest = &rest[close + 1..];
+        }
+    }
+    if segments.is_empty() {
+        None
+    } else {
+        Some(segments)
+    }
+}
+
+/// Resolves a scene-error path (which uses `[i]` for numeric arrays) against a
+/// serialized scene value. Returns `None` when the path cannot be resolved
+/// (e.g. an entity id containing a dot from an invalid hand-written scene).
+fn value_at_path<'a>(root: &'a Value, path: Option<&str>) -> Option<&'a Value> {
+    let path = path?;
+    let mut current = root;
+    for segment in parse_error_path(path)? {
+        current = match (current, segment) {
+            (Value::Object(map), ErrorPathSegment::Key(key)) => map.get(&key)?,
+            (Value::Array(array), ErrorPathSegment::Index(index)) => array.get(index)?,
+            _ => return None,
+        };
+    }
+    Some(current)
+}
+
+fn scene_value(scene: &Scene) -> Value {
+    serde_json::to_value(scene).unwrap_or(Value::Null)
+}
+
+/// Whether the validation-relevant state behind `error` changed between two
+/// prefix scenes. This is used to attribute an error that was already present
+/// in the previous prefix (e.g. an op rewrote the failing field with another
+/// invalid value, or removed the material/entity a dangling reference points
+/// at).
+fn relevant_state_changed(error: &SceneError, before: &Value, after: &Value) -> bool {
+    let path = error.path.as_deref();
+    let before_value = value_at_path(before, path);
+    let after_value = value_at_path(after, path);
+    if before_value != after_value {
+        return true;
+    }
+    match error.code.as_str() {
+        nx_scene::error_code::MATERIAL_REF => {
+            // A dangling material reference can also be introduced or removed
+            // by changing the materials map while the referencing field stays
+            // the same.
+            let Some(Value::String(material)) = after_value else {
+                return false;
+            };
+            let before_has = before
+                .get("materials")
+                .and_then(|materials| materials.get(material.as_str()))
+                .is_some();
+            let after_has = after
+                .get("materials")
+                .and_then(|materials| materials.get(material.as_str()))
+                .is_some();
+            before_has != after_has
+        }
+        nx_scene::error_code::CAMERA => {
+            // `settings.active_camera` can become dangling because its target
+            // entity was deleted or lost its camera component, even though the
+            // reference string itself did not change.
+            if path != Some("settings.active_camera") {
+                return false;
+            }
+            let Some(Value::String(entity_id)) = after_value else {
+                return false;
+            };
+            let before_entity = before
+                .get("entities")
+                .and_then(|entities| entities.get(entity_id.as_str()));
+            let after_entity = after
+                .get("entities")
+                .and_then(|entities| entities.get(entity_id.as_str()));
+            match (before_entity, after_entity) {
+                (None, None) => false,
+                (Some(before_entity), Some(after_entity)) => before_entity != after_entity,
+                _ => true,
+            }
+        }
+        _ => false,
+    }
+}
+
+/// Attributes each final validation error to the op that most recently
+/// introduced its failing state, by replaying op prefixes.
+///
+/// This does not change the "validate the final state only" rule: intermediate
+/// states are never rejected; they are only inspected after a final-state
+/// failure to explain it. A failing state that is already present before the
+/// batch (or that cannot be resolved by path) yields `None`, so attribution
+/// never guesses.
+fn attribute_validation_errors(
+    current: &Scene,
+    ops: &[Command],
+    final_errors: &[SceneError],
+) -> Vec<Option<usize>> {
+    if ops.is_empty() || final_errors.is_empty() {
+        return vec![None; final_errors.len()];
+    }
+    let mut prefix_errors: Vec<Vec<SceneError>> = Vec::with_capacity(ops.len() + 1);
+    let mut prefix_values: Vec<Value> = Vec::with_capacity(ops.len() + 1);
+    let mut prefix = current.clone();
+    prefix_errors.push(prefix.validate());
+    prefix_values.push(scene_value(&prefix));
+    for command in ops {
+        if apply_op(&mut prefix, command).is_err() {
+            // The same ops already succeeded on the working copy. If replay
+            // somehow fails, attribution is unavailable rather than misleading.
+            return vec![None; final_errors.len()];
+        }
+        prefix_errors.push(prefix.validate());
+        prefix_values.push(scene_value(&prefix));
+    }
+    final_errors
+        .iter()
+        .map(|error| {
+            for index in (1..=ops.len()).rev() {
+                if !prefix_errors[index].contains(error) {
+                    continue;
+                }
+                let introduced = !prefix_errors[index - 1].contains(error);
+                if introduced
+                    || relevant_state_changed(
+                        error,
+                        &prefix_values[index - 1],
+                        &prefix_values[index],
+                    )
+                {
+                    return Some(index - 1);
+                }
+            }
+            None
+        })
+        .collect()
 }
 
 fn apply_op(scene: &mut Scene, command: &Command) -> Result<(), CommandError> {
@@ -360,7 +918,9 @@ fn apply_op(scene: &mut Scene, command: &Command) -> Result<(), CommandError> {
                     format!("entity '{id}' has no light component"),
                 )
                 .with_path(format!("entities.{id}.light"))
-                .with_hint("spawn a light entity or use set on an existing field"));
+                .with_hint(format!(
+                    "add a light component with {{\"op\":\"set\",\"path\":\"entities.{id}.light\",\"value\":{{...}}}} or spawn a light entity"
+                )));
             };
             match light {
                 Light::Directional {
@@ -399,7 +959,7 @@ fn apply_op(scene: &mut Scene, command: &Command) -> Result<(), CommandError> {
             }
             let material: &mut Material = scene.materials.get_mut(material).ok_or_else(|| {
                 CommandError::new(code::MISSING, format!("material '{material}' does not exist"))
-                    .with_path(format!("materials.{material}")) 
+                    .with_path(format!("materials.{material}"))
             })?;
             if let Some(value) = base_color {
                 material.base_color = *value;
@@ -434,6 +994,8 @@ pub struct SceneStore {
     undo_stack: Vec<Scene>,
     redo_stack: Vec<Scene>,
     undo_limit: usize,
+    /// Store-local monotonic counter; see the module docs.
+    generation: u64,
 }
 
 impl Default for SceneStore {
@@ -443,13 +1005,35 @@ impl Default for SceneStore {
 }
 
 impl SceneStore {
+    /// Creates a store around an already-validated scene without re-validating
+    /// it.
+    ///
+    /// `new` is the unchecked constructor used on trusted paths (for example a
+    /// scene that was just parsed by [`Scene::from_json_str`]). It does not
+    /// silently repair an invalid scene: `apply` validates the working state
+    /// and `restore` validates the snapshot, failing with [`code::VALIDATION`]
+    /// instead. A store created from an invalid scene therefore cannot commit
+    /// through `apply` until it is replaced (e.g. by `restore` with a valid
+    /// snapshot or by a new store). Use
+    /// [`SceneStore::try_new`] when the scene may be invalid.
     pub fn new(scene: Scene) -> Self {
         Self {
             current: scene,
             undo_stack: Vec::new(),
             redo_stack: Vec::new(),
             undo_limit: 128,
+            generation: 0,
         }
+    }
+
+    /// Creates a store after validating the scene. Returns
+    /// [`code::VALIDATION`] when the scene is invalid.
+    pub fn try_new(scene: Scene) -> Result<Self, CommandError> {
+        let errors = scene.validate();
+        if !errors.is_empty() {
+            return Err(CommandError::from_scene_errors(&errors));
+        }
+        Ok(Self::new(scene))
     }
 
     pub fn from_json_str(input: &str) -> Result<Self, CommandError> {
@@ -473,6 +1057,12 @@ impl SceneStore {
         self.current.revision
     }
 
+    /// Store-local monotonic generation. Increases on every committed `apply`,
+    /// `restore`, `undo` and `redo`; never decreases and is never reused.
+    pub fn generation(&self) -> u64 {
+        self.generation
+    }
+
     pub fn can_undo(&self) -> bool {
         !self.undo_stack.is_empty()
     }
@@ -493,6 +1083,19 @@ impl SceneStore {
     }
 
     /// Applies a batch atomically. On any failure the store is unchanged.
+    ///
+    /// Checks run in this order:
+    /// 1. `expected_revision` (CAS) → [`code::REVISION`]
+    /// 2. `expected_generation` (strict CAS) → [`code::GENERATION`]
+    /// 3. revision/generation overflow (`u64::MAX`) → [`code::REVISION_OVERFLOW`]
+    /// 4. ops (first failing op sets `op_index`)
+    /// 5. final-state scene validation → [`code::VALIDATION`], attributed to
+    ///    the op that introduced the failing state when possible
+    ///
+    /// A successful `apply` is a commit even when it changes no content
+    /// (empty `ops` or a no-op batch): the revision advances by one, a new undo
+    /// entry is recorded and redo is cleared. `changed` then reports only the
+    /// revision move. Use `dry_run` to validate without committing.
     pub fn apply(&mut self, batch: &CommandBatch) -> Result<ApplyOutcome, CommandError> {
         if let Some(expected) = batch.expected_revision {
             if expected != self.current.revision {
@@ -507,22 +1110,58 @@ impl SceneStore {
                 .with_hint("re-read the scene, re-plan the change, and retry with the current revision"));
             }
         }
+        if let Some(expected) = batch.expected_generation {
+            if expected != self.generation {
+                return Err(CommandError::new(
+                    code::GENERATION,
+                    format!(
+                        "expected generation {expected}, but the store is at generation {}",
+                        self.generation
+                    ),
+                )
+                .with_path("expected_generation")
+                .with_hint(
+                    "re-read the store state (the generation advances on apply, restore, undo and redo) and retry with the current generation",
+                ));
+            }
+        }
+        let next_revision = self.current.revision.checked_add(1).ok_or_else(|| {
+            revision_overflow_error(
+                "revision",
+                self.current.revision,
+                "the scene revision cannot advance past u64::MAX; start from a scene with a lower revision and retry",
+            )
+        })?;
+        let next_generation = self.generation.checked_add(1).ok_or_else(|| {
+            revision_overflow_error(
+                "generation",
+                self.generation,
+                "the store generation counter cannot advance past u64::MAX; recreate the store and retry",
+            )
+        })?;
 
         let mut working = self.current.clone();
         for (index, command) in batch.ops.iter().enumerate() {
             apply_op(&mut working, command).map_err(|error| error.with_op_index(index))?;
         }
-        working.version = nx_scene::SCENE_SCHEMA_VERSION;
-        working.revision = self.current.revision.saturating_add(1);
+        // The revision is owned by the transaction system; `version` is not
+        // touched (it is validated as part of the final state).
+        working.revision = next_revision;
 
         let errors = working.validate();
         if !errors.is_empty() {
-            return Err(CommandError::from_scene_errors(&errors));
+            let attribution = attribute_validation_errors(&self.current, &batch.ops, &errors);
+            let mut error = CommandError::from_scene_errors(&errors);
+            if let Some(Some(index)) = attribution.first() {
+                error = error.with_op_index(*index);
+            }
+            return Err(error);
         }
 
         let changed = self.current.diff(&working);
         let outcome = ApplyOutcome {
-            revision: working.revision,
+            revision: next_revision,
+            generation: next_generation,
             dry_run: batch.dry_run,
             applied_ops: batch.ops.len(),
             changed,
@@ -535,43 +1174,93 @@ impl SceneStore {
                 self.undo_stack.remove(0);
             }
             self.redo_stack.clear();
+            self.generation = next_generation;
         }
         Ok(outcome)
     }
 
     /// Reverts the last committed batch. Nothing is pushed to undo if empty.
+    ///
+    /// Undo is explicit history navigation: it restores the previous snapshot,
+    /// including the revision number that snapshot recorded. The generation
+    /// still advances, so a client holding a pre-undo generation is rejected by
+    /// `expected_generation`.
     pub fn undo(&mut self) -> Result<SceneDiff, CommandError> {
-        let Some(previous) = self.undo_stack.pop() else {
+        if self.undo_stack.is_empty() {
             return Err(CommandError::new(code::NO_UNDO, "nothing to undo"));
-        };
+        }
+        let next_generation = self.generation.checked_add(1).ok_or_else(|| {
+            revision_overflow_error(
+                "generation",
+                self.generation,
+                "the store generation counter cannot advance past u64::MAX; recreate the store and retry",
+            )
+        })?;
+        let previous = self.undo_stack.pop().expect("checked non-empty");
         let diff = self.current.diff(&previous);
         self.redo_stack.push(std::mem::replace(&mut self.current, previous));
+        self.generation = next_generation;
         Ok(diff)
     }
 
     /// Re-applies the last undone batch.
+    ///
+    /// Redo restores the snapshot that was undone, including its revision
+    /// number; the generation advances (never reused).
     pub fn redo(&mut self) -> Result<SceneDiff, CommandError> {
-        let Some(next) = self.redo_stack.pop() else {
+        if self.redo_stack.is_empty() {
             return Err(CommandError::new(code::NO_REDO, "nothing to redo"));
-        };
+        }
+        let next_generation = self.generation.checked_add(1).ok_or_else(|| {
+            revision_overflow_error(
+                "generation",
+                self.generation,
+                "the store generation counter cannot advance past u64::MAX; recreate the store and retry",
+            )
+        })?;
+        let next = self.redo_stack.pop().expect("checked non-empty");
         let diff = self.current.diff(&next);
         self.undo_stack.push(std::mem::replace(&mut self.current, next));
+        self.generation = next_generation;
         Ok(diff)
     }
 
     /// Replaces the current scene with a validated snapshot (e.g. from a
     /// checkpoint restore), recording the previous state on the undo stack.
+    ///
+    /// The snapshot's content is adopted, but its revision is **not**: the
+    /// restored scene gets `current.revision + 1`, so a restore never moves the
+    /// revision backwards or reuses a revision number. The generation advances
+    /// and the redo branch is cleared. On failure nothing changes (including
+    /// the redo branch).
     pub fn restore(&mut self, snapshot: Scene) -> Result<(), CommandError> {
         let errors = snapshot.validate();
         if !errors.is_empty() {
             return Err(CommandError::from_scene_errors(&errors));
         }
-        let previous = std::mem::replace(&mut self.current, snapshot);
+        let next_revision = self.current.revision.checked_add(1).ok_or_else(|| {
+            revision_overflow_error(
+                "revision",
+                self.current.revision,
+                "the scene revision cannot advance past u64::MAX; start from a scene with a lower revision and retry",
+            )
+        })?;
+        let next_generation = self.generation.checked_add(1).ok_or_else(|| {
+            revision_overflow_error(
+                "generation",
+                self.generation,
+                "the store generation counter cannot advance past u64::MAX; recreate the store and retry",
+            )
+        })?;
+        let mut restored = snapshot;
+        restored.revision = next_revision;
+        let previous = std::mem::replace(&mut self.current, restored);
         self.undo_stack.push(previous);
         while self.undo_stack.len() > self.undo_limit {
             self.undo_stack.remove(0);
         }
         self.redo_stack.clear();
+        self.generation = next_generation;
         Ok(())
     }
 }
