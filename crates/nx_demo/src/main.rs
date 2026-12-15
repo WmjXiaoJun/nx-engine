@@ -48,7 +48,7 @@ Minimal LLM tool loop over the nx engine:
 
 defaults: --scene examples/nx/minimal_scene.json, --out-dir out/demo
 env:      DEEPSEEK_API_KEY (enables the real provider; unset/empty -> MockProvider)
-          NX_DEEPSEEK_MODEL (default: deepseek-chat)";
+NX_DEEPSEEK_MODEL (default: deepseek-flash; list current models with GET /models)";
 
 struct Cli {
     scene: String,

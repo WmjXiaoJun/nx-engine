@@ -1298,81 +1298,66 @@ fn tool_call_and_spec_roundtrip() {
 }
 
 #[test]
-fn unknown_fields_are_silently_ignored() {
-    // OBSERVATION: unlike `nx_scene`/`nx_commands` (which use
-    // `deny_unknown_fields`), the LLM API types accept and ignore unknown
-    // fields. A typo in a hand-written request is silently dropped, which is
-    // especially risky for config-like structures such as `sampling`.
-    let part: ContentPart =
-        serde_json::from_str(r#"{"type":"text","text":"a","typo":1}"#).unwrap();
-    assert_eq!(part, ContentPart::text("a"));
-
-    let event: StreamEvent =
-        serde_json::from_str(r#"{"event":"text_delta","text":"a","typo":1}"#).unwrap();
-    assert_eq!(event, StreamEvent::TextDelta { text: "a".into() });
-
-    let format: ResponseFormat = serde_json::from_str(
-        r#"{"type":"json_schema","name":"n","schema":{},"typo":1}"#,
+fn unknown_fields_are_rejected() {
+    // API types use deny_unknown_fields so typos fail fast instead of silently
+    // falling back to defaults.
+    assert!(serde_json::from_str::<ContentPart>(
+        r#"{"type":"text","text":"a","typo":1}"#
     )
-    .unwrap();
-    assert_eq!(
-        format,
-        ResponseFormat::JsonSchema {
-            name: "n".into(),
-            schema: json!({}),
-            strict: None
-        }
-    );
-
-    let message: Message =
-        serde_json::from_str(r#"{"role":"user","content":[],"typo":1}"#).unwrap();
-    assert_eq!(message.role, Role::User);
-
-    let call: ToolCall =
-        serde_json::from_str(r#"{"id":"c","name":"n","arguments":"{}","typo":1}"#).unwrap();
-    assert_eq!(call.id, "c");
-
-    let spec: ToolSpec =
-        serde_json::from_str(r#"{"name":"f","parameters":{},"typo":1}"#).unwrap();
-    assert_eq!(spec.description, "");
-
-    let error: LlmError =
-        serde_json::from_str(r#"{"code":"other","message":"x","severity":"fatal"}"#).unwrap();
-    assert_eq!(error.code, ErrorCode::Other);
-    assert_eq!(error.retryable, false);
-
-    let capabilities: ModelCapabilities =
-        serde_json::from_str(r#"{"vision":true,"typo":1}"#).unwrap();
-    assert!(capabilities.vision);
-
-    let info: ModelInfo =
-        serde_json::from_str(r#"{"id":"m","provider":"p","typo":1}"#).unwrap();
-    assert_eq!(info.provider, "p");
-
-    let usage: Usage = serde_json::from_str(r#"{"input_tokens":1,"typo":1}"#).unwrap();
-    assert_eq!(usage.input_tokens, Some(1));
-
-    let response: ChatResponse =
-        serde_json::from_str(r#"{"content":"hi","typo":1}"#).unwrap();
-    assert_eq!(response.content, "hi");
-
-    // The dangerous case: a misspelled `sampling` key is dropped and the request
-    // silently falls back to default sampling.
-    let request: ChatRequest = serde_json::from_str(
-        r#"{"model":"m","messages":[],"samplng":{"temperature":0.0,"max_tokens":7}}"#,
+    .is_err());
+    assert!(serde_json::from_str::<StreamEvent>(
+        r#"{"event":"text_delta","text":"a","typo":1}"#
     )
-    .unwrap();
-    assert_eq!(request.sampling, Sampling::default());
-    assert_eq!(request.sampling.temperature, None);
-    assert_eq!(request.sampling.max_tokens, None);
-
-    // Unknown fields inside `sampling` are dropped while known ones survive.
-    let sampling: Sampling = serde_json::from_str(
-        r#"{"temperature":0.5,"temprature":0.9,"max_token":7}"#,
+    .is_err());
+    assert!(serde_json::from_str::<ResponseFormat>(
+        r#"{"type":"json_schema","name":"n","schema":{},"typo":1}"#
     )
-    .unwrap();
+    .is_err());
+    assert!(serde_json::from_str::<Message>(
+        r#"{"role":"user","content":[],"typo":1}"#
+    )
+    .is_err());
+    assert!(serde_json::from_str::<ToolCall>(
+        r#"{"id":"c","name":"n","arguments":"{}","typo":1}"#
+    )
+    .is_err());
+    assert!(serde_json::from_str::<ToolSpec>(
+        r#"{"name":"f","parameters":{},"typo":1}"#
+    )
+    .is_err());
+    assert!(serde_json::from_str::<LlmError>(
+        r#"{"code":"other","message":"x","severity":"fatal"}"#
+    )
+    .is_err());
+    assert!(serde_json::from_str::<ModelCapabilities>(r#"{"vision":true,"typo":1}"#).is_err());
+    assert!(serde_json::from_str::<ModelInfo>(
+        r#"{"id":"m","provider":"p","typo":1}"#
+    )
+    .is_err());
+    assert!(serde_json::from_str::<Usage>(r#"{"input_tokens":1,"typo":1}"#).is_err());
+    assert!(serde_json::from_str::<ChatResponse>(r#"{"content":"hi","typo":1}"#).is_err());
+    assert!(serde_json::from_str::<ChatRequest>(
+        r#"{"model":"m","messages":[],"samplng":{"temperature":0.0,"max_tokens":7}}"#
+    )
+    .is_err());
+    assert!(serde_json::from_str::<Sampling>(
+        r#"{"temperature":0.5,"temprature":0.9,"max_token":7}"#
+    )
+    .is_err());
+    assert!(serde_json::from_str::<ReasoningConfig>(
+        r#"{"effort":"low","budgett":5}"#
+    )
+    .is_err());
+    assert!(serde_json::from_str::<Pricing>(
+        r#"{"input_per_million":1.0,"typo":1}"#
+    )
+    .is_err());
+
+    // Valid objects still parse.
+    let sampling: Sampling =
+        serde_json::from_str(r#"{"temperature":0.5,"max_tokens":7}"#).unwrap();
     assert_eq!(sampling.temperature, Some(0.5));
-    assert_eq!(sampling.max_tokens, None);
+    assert_eq!(sampling.max_tokens, Some(7));
 }
 
 // ---------------------------------------------------------------------------

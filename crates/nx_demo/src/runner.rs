@@ -47,7 +47,7 @@ pub struct ActiveProvider {
 /// Selects the provider from explicit inputs.
 ///
 /// A non-empty `api_key` selects the real DeepSeek endpoint
-/// (`OpenAiCompatProvider::deepseek`, model `deepseek-chat` unless overridden);
+/// (`OpenAiCompatProvider::deepseek`, model `deepseek-flash` unless overridden);
 /// otherwise the offline [`MockProvider`] is used. Taking the key and model as
 /// arguments (instead of reading the environment here) keeps the selection
 /// testable without mutating process-wide environment variables.
@@ -65,7 +65,7 @@ pub fn resolve_provider(
                 .as_deref()
                 .map(str::trim)
                 .filter(|model| !model.is_empty())
-                .unwrap_or("deepseek-chat")
+                .unwrap_or("deepseek-flash")
                 .to_string();
             let adapter = OpenAiCompatProvider::deepseek(key)
                 .map_err(|error| format!("failed to initialise the DeepSeek provider: {error}"))?;
@@ -702,7 +702,7 @@ mod tests {
             .block_on(async { resolve_provider(Some("sk-test-key".to_string()), None) })
             .expect("deepseek provider constructs offline");
         assert_eq!(deepseek.label, "deepseek");
-        assert_eq!(deepseek.model, "deepseek-chat");
+        assert_eq!(deepseek.model, "deepseek-flash");
         assert_eq!(deepseek.adapter.id(), "deepseek");
 
         let custom = runtime

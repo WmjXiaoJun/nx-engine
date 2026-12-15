@@ -32,7 +32,7 @@ pub enum Role {
 
 /// A piece of message content.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-#[serde(tag = "type", rename_all = "snake_case")]
+#[serde(tag = "type", rename_all = "snake_case", deny_unknown_fields)]
 pub enum ContentPart {
     Text { text: String },
     ImageUrl {
@@ -51,6 +51,7 @@ impl ContentPart {
 /// A model-produced call to a tool/function. `arguments` is the raw JSON text
 /// produced by the model; callers must validate it before use.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct ToolCall {
     pub id: String,
     pub name: String,
@@ -59,6 +60,7 @@ pub struct ToolCall {
 
 /// A message in a chat request.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct Message {
     pub role: Role,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -120,6 +122,7 @@ impl Message {
 
 /// JSON Schema based tool definition.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct ToolSpec {
     pub name: String,
     #[serde(default)]
@@ -138,7 +141,7 @@ pub enum ToolChoice {
 
 /// Requested structured output.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-#[serde(tag = "type", rename_all = "snake_case")]
+#[serde(tag = "type", rename_all = "snake_case", deny_unknown_fields)]
 pub enum ResponseFormat {
     Text,
     JsonObject,
@@ -171,6 +174,7 @@ impl ReasoningEffort {
 /// Provider-independent reasoning controls. Providers that do not expose these
 /// knobs must reject the request rather than silently ignoring them.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct ReasoningConfig {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub effort: Option<ReasoningEffort>,
@@ -179,6 +183,7 @@ pub struct ReasoningConfig {
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct Sampling {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub temperature: Option<f32>,
@@ -199,6 +204,7 @@ pub struct Sampling {
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct ChatRequest {
     pub model: String,
     pub messages: Vec<Message>,
@@ -219,6 +225,7 @@ pub struct ChatRequest {
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct Usage {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub input_tokens: Option<u32>,
@@ -242,7 +249,7 @@ pub enum FinishReason {
 
 /// Normalized streaming events.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-#[serde(tag = "event", rename_all = "snake_case")]
+#[serde(tag = "event", rename_all = "snake_case", deny_unknown_fields)]
 pub enum StreamEvent {
     TextDelta { text: String },
     /// Reasoning / thinking content, kept separate from the final answer.
@@ -284,6 +291,7 @@ pub enum ErrorCode {
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct LlmError {
     pub code: ErrorCode,
     pub message: String,
@@ -399,6 +407,7 @@ pub enum ReasoningSupport {
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct Pricing {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub input_per_million: Option<f64>,
@@ -426,6 +435,7 @@ fn default_currency() -> String {
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct ModelCapabilities {
     #[serde(default)]
     pub context_window: Option<u32>,
@@ -458,6 +468,7 @@ pub struct ModelCapabilities {
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct ModelInfo {
     pub id: String,
     pub provider: String,
@@ -473,6 +484,7 @@ pub struct ModelInfo {
 
 /// Aggregated non-streaming result.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct ChatResponse {
     #[serde(default)]
     pub content: String,

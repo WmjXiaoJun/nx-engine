@@ -8,6 +8,7 @@
 
 use std::collections::VecDeque;
 use std::pin::Pin;
+use std::time::Duration;
 
 use async_trait::async_trait;
 use bytes::{Bytes, BytesMut};
@@ -52,6 +53,10 @@ pub struct OpenAiCompatConfig {
     /// Request field used for the output token limit (`max_tokens` or
     /// `max_completion_tokens`).
     pub max_tokens_field: String,
+    /// Overall request timeout (including streaming). `None` disables it.
+    pub request_timeout_ms: Option<u64>,
+    /// Connect timeout. `None` disables it.
+    pub connect_timeout_ms: Option<u64>,
 }
 
 impl Default for OpenAiCompatConfig {
@@ -69,6 +74,8 @@ impl Default for OpenAiCompatConfig {
             supports_seed: true,
             include_usage_in_stream: false,
             max_tokens_field: "max_tokens".to_string(),
+            request_timeout_ms: Some(300_000),
+            connect_timeout_ms: Some(15_000),
         }
     }
 }
@@ -81,7 +88,14 @@ pub struct OpenAiCompatProvider {
 impl OpenAiCompatProvider {
     pub fn new(config: OpenAiCompatConfig) -> Result<Self, LlmError> {
         let id = config.id.clone();
-        let client = reqwest::Client::builder().build().map_err(|e| {
+        let mut builder = reqwest::Client::builder();
+        if let Some(ms) = config.request_timeout_ms {
+            builder = builder.timeout(Duration::from_millis(ms));
+        }
+        if let Some(ms) = config.connect_timeout_ms {
+            builder = builder.connect_timeout(Duration::from_millis(ms));
+        }
+        let client = builder.build().map_err(|e| {
             LlmError::new(
                 ErrorCode::ProviderUnavailable,
                 format!("failed to build HTTP client for provider '{id}': {e}"),

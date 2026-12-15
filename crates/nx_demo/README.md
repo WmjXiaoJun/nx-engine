@@ -44,16 +44,19 @@ cube rename), renders both scenes, and then undoes back to revision `0`.
 
 ```powershell
 $env:DEEPSEEK_API_KEY = "sk-..."
-$env:NX_DEEPSEEK_MODEL = "deepseek-chat"   # optional; default is deepseek-chat
+$env:NX_DEEPSEEK_MODEL = "deepseek-flash"  # optional; default is deepseek-flash
 cargo run -q -p nx_demo --bin nx_llm_loop_demo
 ```
 
 This uses `OpenAiCompatProvider::deepseek(key)` from `nx_llm_provider_openai`
 and sends the system prompt + `apply` tool via the OpenAI-compatible
 chat-completions endpoint. The real path is wired but was **not live-tested**
-in this environment (no key available); only the offline mock path is exercised
-by the acceptance run. The model may choose any valid batch for the request;
-the loop validates and applies whatever it returns.
+in the original P0 environment (no key available). On 2026-12-15 the real path
+was verified with the DSH `DEEPSEEK_API_KEY` against the official API: current
+model ids returned by `GET /models` were `deepseek-flash` and `deepseek-v4-pro`;
+the default was updated to `deepseek-flash` (use `NX_DEEPSEEK_MODEL` to pick
+another). The model may choose any valid batch for the request; the loop
+validates and applies whatever it returns.
 
 ## CLI
 
