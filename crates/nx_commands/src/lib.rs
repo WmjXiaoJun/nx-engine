@@ -171,9 +171,12 @@ impl CommandError {
             .unwrap_or_else(|| "scene validation failed".to_string());
         let mut command_error = Self::new(code::VALIDATION, message);
         if let Some(first) = first {
-            command_error = command_error
-                .with_path(first.path.clone().unwrap_or_default())
-                .with_hint(first.hint.clone().unwrap_or_default());
+            if let Some(path) = &first.path {
+                command_error = command_error.with_path(path.clone());
+            }
+            if let Some(hint) = &first.hint {
+                command_error = command_error.with_hint(hint.clone());
+            }
         }
         command_error = command_error.with_details(
             serde_json::to_value(errors).unwrap_or_else(|_| Value::Array(Vec::new())),
@@ -452,7 +455,12 @@ impl SceneStore {
     pub fn from_json_str(input: &str) -> Result<Self, CommandError> {
         let scene = Scene::from_json_str(input).map_err(|errors| {
             let list: Vec<SceneError> = errors.0.clone();
-            CommandError::from_scene_errors(&list)
+            let mut error = CommandError::from_scene_errors(&list);
+            // Malformed JSON (E000) is a parse error, not a scene validation error.
+            if list.len() == 1 && list[0].code == nx_scene::error_code::PARSE {
+                error.code = code::PARSE.to_string();
+            }
+            error
         })?;
         Ok(Self::new(scene))
     }

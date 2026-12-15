@@ -8,7 +8,7 @@
 //! The API deliberately keeps streaming streams local (`!Send`) so the same
 //! trait can be used from browser/WASM and native hosts.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 
 use async_trait::async_trait;
@@ -398,7 +398,7 @@ pub enum ReasoningSupport {
     Budget,
 }
 
-#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Pricing {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub input_per_million: Option<f64>,
@@ -408,6 +408,17 @@ pub struct Pricing {
     pub cached_input_per_million: Option<f64>,
     #[serde(default = "default_currency")]
     pub currency: String,
+}
+
+impl Default for Pricing {
+    fn default() -> Self {
+        Self {
+            input_per_million: None,
+            output_per_million: None,
+            cached_input_per_million: None,
+            currency: default_currency(),
+        }
+    }
 }
 
 fn default_currency() -> String {
@@ -511,6 +522,7 @@ pub async fn collect_chat(mut stream: ChatStream) -> Result<ChatResponse, LlmErr
     let mut content = String::new();
     let mut reasoning = String::new();
     let mut tool_calls: BTreeMap<u32, PartialToolCall> = BTreeMap::new();
+    let mut finalized: BTreeSet<u32> = BTreeSet::new();
     let mut finish_reason = None;
     let mut usage = None;
 
@@ -524,6 +536,10 @@ pub async fn collect_chat(mut stream: ChatStream) -> Result<ChatResponse, LlmErr
                 name,
                 arguments_delta,
             } => {
+                // A finalized (ToolCallDone) call is immutable; late deltas are ignored.
+                if finalized.contains(&index) {
+                    continue;
+                }
                 let entry = tool_calls.entry(index).or_default();
                 if let Some(id) = id {
                     entry.id = id;
@@ -534,6 +550,10 @@ pub async fn collect_chat(mut stream: ChatStream) -> Result<ChatResponse, LlmErr
                 entry.arguments.push_str(&arguments_delta);
             }
             StreamEvent::ToolCallDone { index, call } => {
+                if finalized.contains(&index) {
+                    continue;
+                }
+                finalized.insert(index);
                 tool_calls.insert(
                     index,
                     PartialToolCall {
@@ -570,7 +590,9 @@ pub async fn collect_chat(mut stream: ChatStream) -> Result<ChatResponse, LlmErr
     })
 }
 
-/// Appends the streamed reasoning/text content to the assistant history. The
+/// Builds an assistant history message from the final answer text and tool
+/// calls. Reasoning content is intentionally not included: providers such as
+/// DeepSeek reject prior `reasoning_content` being sent back in history. The
 /// caller is responsible for tool execution / validation.
 pub fn assistant_message_from(response: &ChatResponse) -> Message {
     Message {
