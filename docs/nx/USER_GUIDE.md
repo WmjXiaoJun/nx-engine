@@ -115,7 +115,7 @@ cd D:\BaiduSyncdisk\wmj_work\XJ\Wgpu\engine
 - 没有实时 3D / 游戏运行循环：`播放` 只是 before/after 静态图对比；没有 PIE、暂停/单步、输入、物理、脚本、动画、音频、运行时 UI、网络。
 - 没有资产管线（glTF/贴图/字体/音频）、没有 2D/VFX/粒子/地形/后处理/IBL；渲染仅 cube/sphere/plane + 标准材质 + 方向/点光 + 透视相机。
 - 持久化是**部分**：只保存当前场景、检查点快照、最近日志、usage、选中的模型；**undo/redo 栈、generation（恢复后从 0）、待审核批、计时/错误统计不保存**（重启后 generation 变化，旧待审核批会 409）；没有多存档槽/项目切换/页面内 load/检查点删除或重命名、无备份/迁移；损坏文件会被启动时回退并覆盖。多用户/鉴权/公网 Gateway 仍没有。
-- 没有流式输出（prompt 等整段返回）；没有本地 LLM 推理（`nx_llm_local` 仅接口占位，`local/*` 不可选；按你的要求本轮不测试本地）；没有 wasm 实测；CI 尚未在 GitHub 真跑。
+- 没有流式输出（prompt 等整段返回）；没有本地 LLM 推理（`nx_llm_local` 仅接口占位，`local/*` 不可选；按你的要求本轮不测试本地）；没有 Bevy 引擎 wasm 实测（只通过核心 crate 的 wasm32 编译检查）；GitHub Actions 的 `nx-ci` 已真跑通过（5/5）。
 - 模型 readiness 在服务启动时确定：先启动再设置 key 不会生效，需 `-Stop` 后重新 `.\start-studio.ps1`。新增 key 不会在页面输入（避免浏览器侧存密钥）。
 
 ## 5. 故障排查

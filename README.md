@@ -107,7 +107,7 @@ Latest verification (2026-12-17, Windows 11, Rust 1.97.1, RTX 3080 Ti / Vulkan):
 real server `smoke.ps1` **228/228** (incl. restart-resume / corruption / no-persist); real backend × Studio headless Chrome E2E **58/58**;
 Node mock smoke **144/144**; demo gallery acceptance **42/42**; real DeepSeek Studio live script **38/38** (teammate-run, DSH key; `out/studio/verify/` evidence not committed).
 Two real DeepSeek demo runs (Lead-run: `deepseek-flash` warm, `deepseek-v4-pro` cool; one paid request each) are in `demos/live-warm` and `demos/live-cool`.
-CI workflow exists at `.github/workflows/nx.yml` but has **not been run on GitHub yet**; wasm build is **not verified**.
+**GitHub Actions is now real:** `.github/workflows/nx.yml` ran on GitHub and passed all 5 jobs — Studio mock smoke, nx core tests (Ubuntu + Windows), nx Bevy integration tests (no GPU), and wasm32 check of the core/model crates (run `50054228554`). Upstream Bevy CI workflows were moved to `.github/bevy-workflows/` (inactive) so only NX CI runs. Bevy-engine wasm build + browser verification is still **not verified**.
 
 ---
 

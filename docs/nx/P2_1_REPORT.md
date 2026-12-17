@@ -73,7 +73,8 @@ CLI 新增：`--state-file <path>`（默认 engine 根 `out/studio/project_state
 - `nx_studio_server`：lib 111；隔离 smoke **228/228**；浏览器 E2E **58/58**；持久化重启闭环（见 §1）。
 - Node mock：`node smoke-test.mjs` **144/144**；mock Chrome 28/28（teammate）。
 - Demo：`node demos/verify/check.mjs` **42/42**；真实 DeepSeek demo 2 次（flash + v4-pro，各 attempts=1，见 §3）。
-- 未由 Lead 本轮重跑：Studio live DeepSeek 38 条（P2-0 时 teammate 跑过）、mock Chrome 28、demo 可复现命令（teammate 验过 before/after 逐字节一致）、GitHub Actions CI（仍未在 GitHub 真跑）、wasm（未验证）。
+- **GitHub Actions 真跑成功**：推送后 `.github/workflows/nx.yml` 在 GitHub 上运行（run 50054228554，commit 03e2116）：5 个 job 全部 success —— Studio mock smoke、nx core tests（Ubuntu + Windows）、nx Bevy integration crates（无 GPU 测试）、wasm32 check（core + model API）。**上游 Bevy 的 CI/自动化 workflow 已移到 `.github/bevy-workflows/`（不激活）**，只保留 NX 的 `nx.yml`；已取消本次触发的上游 Bevy runs。
+- 未由 Lead 本轮重跑：Studio live DeepSeek 38 条（P2-0 时 teammate 跑过）、mock Chrome 28、demo 可复现命令（teammate 验过 before/after 逐字节一致）；Bevy 引擎本体 wasm 构建/浏览器验证仍未做。
 
 ## 6. 已知限制 / 未完成
 
