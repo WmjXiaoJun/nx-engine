@@ -1,7 +1,8 @@
 # DESIGN_V4 — 完整且可执行的 LLM-native 引擎（P2 起点）
 
 - 日期：2026-12-17
-- 状态：**P2 起点设计基线**。§1 是"现在到底有什么"的唯一口径；`engine/docs/rfcs/0004-studio-operable-api.md` 与 `0005-local-llm-interface.md` 是本文的契约附件。
+- 状态：**P2 起点设计基线**。§1 是"现在到底有什么"的唯一口径；`engine/docs/rfcs/0004-studio-operable-api.md`、`0005-local-llm-interface.md` 与 `0006-runtime-preview.md` 是本文的契约附件。
+- **P2-1 进展（2026-12-17 晚）**：持久化/诊断（`P2_1_REPORT.md`）与**烘焙运行时预览**（`RFC-0006` / `P2_1_RUNTIME_REPORT.md`：`runtime` + `motion` 数据、单 App 序列帧烘焙、Studio Play/Pause/Step、Motion/Runtime 编辑）已落地；§3.1 的“运行时循环”当前为 baked frames，**不是**实时固定步长模拟/60fps；其余 planned 项不变。
 - 继承：`DESIGN_V3.md`（产品定位：LLM 就是编辑器）、`DESIGN_V2.md` §4（完整运行时能力愿景）、`MODEL_LAYER.md`（模型接入层）、`DECISIONS.md`、`engine/docs/rfcs/0001..0003`。
 - 证据来源：`engine/docs/nx/P0_REPORT.md`、`P1_REPORT.md`、`KNOWN_ISSUES.md`、`crates/nx_*`、`apps/studio` 的实际代码与测试；测试数字取自 P1 报告与本轮代码基线，**本轮未在文档写作中重跑全部测试**（以 P2 报告的复跑结果为准）。
 - 用户最新要求（2026-12-17）："**本地的先不用测试，接口留好了就行；我需要的是全部的功能、我能操作看效果的功能；设计如果不完善请完善。**"
@@ -730,4 +731,3 @@ Studio 是**极薄的"可操作控制台"**：四区、固定布局、无停靠/
 | `engine/docs/nx/P0_REPORT.md` / `P1_REPORT.md` / `KNOWN_ISSUES.md` / 后续 `P2_REPORT.md` | 阶段证据与遗留；测试数字以报告为准 |
 
 **维护规则**：实现状态变化时先改 §1（与对应报告）；能力/接口变化同步改 §3 与 RFC；任何"planned"在落地前不得写成 implemented；RFC-0004/0005 的字段变更必须兼容已有客户端或升 API 版本（`server.api_version`）。
-

@@ -10,7 +10,7 @@ Built on a fork of **Bevy 0.20.1 / wgpu 30** (Rust 1.97.1), with every engine ca
 
 **Online demos (no install):** https://wmjxiaojun.github.io/nx-engine/  ·  [local demo gallery](demos/index.html)  ·  **Repo:** https://github.com/WmjXiaoJun/nx-engine
 
-> Current phase: **P2-0 complete; P2-1 in progress** — auto-saved/resumable Studio project state + diagnostics + a public demo gallery are in; the runtime loop, richer rendering and content systems are next. Local LLM is interface-only and is **not** claimed as working. This is an early, honest foundation — not yet a full game engine. See [DESIGN_V4.md](docs/design/DESIGN_V4.md) for the capability map and P2/P3 roadmap.
+> Current phase: **P2-1 in progress** — auto-saved/resumable project state + diagnostics, a public demo gallery, and a **baked runtime preview** (Play / Pause / Step over deterministic motion frames, with motion/runtime editing) are in. Live fixed-step 60 fps rendering, richer content systems and playback remain next. Local LLM is interface-only and is **not** claimed as working. This is an early, honest foundation — not yet a full game engine. See [DESIGN_V4.md](docs/design/DESIGN_V4.md) for the capability map and P2/P3 roadmap.
 
 ---
 
@@ -36,6 +36,9 @@ Start the live, interactive version locally with one command:
 #    -NoKey forces the offline mock; -Stop stops; -Port 4181 picks another port.
 #    By default the last saved project resumes after a restart; -Fresh resets it,
 #    -Scene demos\scenes\neon-tidal.json opens a demo scene, -NoPersist disables saving.
+#
+# Runtime preview demo (Play / Pause / Step with a baked 16-frame orbit animation):
+.\start-studio.ps1 -Scene demos\scenes\orbit-showcase.json
 ```
 
 Walkthrough: [docs/nx/USER_GUIDE.md](docs/nx/USER_GUIDE.md).
@@ -51,11 +54,12 @@ Walkthrough: [docs/nx/USER_GUIDE.md](docs/nx/USER_GUIDE.md).
 - **Render feedback** — headless Bevy renderer for JSON scenes → PNG (cube/sphere/plane, standard PBR-ish material, directional + point lights, perspective camera), plus an image diff (changed pixels/ratio, mean/max error, bbox, highlight PNG).
 - **Studio v2 (operable console)** — four panes: Viewport + Scene panel, Prompt/Console, Review & History, Status. Direct entity/material/light/camera/resolution edits, LLM prompts with human review, undo/redo, checkpoints, model picker, usage counters, conflict handling; real backend `nx-studio-server` (SceneStore + DeepSeek/mock + render + diff).
 - **Project persistence & diagnostics (P2-1 start)** — Studio auto-saves the current scene, checkpoints, recent audit log, usage counters and selected model to `out/studio/project_state.json` and resumes them on restart; `GET /api/persistence` and `GET /api/diagnostics` expose state, timings and error counters. **Not restored:** undo/redo stacks and `generation` (they reset; the UI shows a resume notice). `--fresh` / `-Fresh`, `--no-persist` / `-NoPersist`, `--state-file` are available. See [P2_1_REPORT](docs/nx/P2_1_REPORT.md).
+- **Runtime preview (P2-1, baked frames)** — optional `runtime {fps, duration_s, loop}` + per-entity `motion {spin_deg_per_s, orbit}`; deterministic transform math; `nx_bevy_render` bakes a frame sequence in one Bevy app (`nx_render_sequence`); Studio adds **Play / Pause / Step / Reset** over `/api/runtime` + `/api/runtime/preview` (16 frames ≈ 4.3–4.7 s for the 640×360 demo) and Motion/Runtime editors (`set entities.<id>.motion`, `set runtime`). It is a **baked preview, not a real-time 60 fps loop**: no physics/input/animation clips yet. See [RFC-0006](docs/rfcs/0006-runtime-preview.md) and [P2_1_RUNTIME_REPORT](docs/nx/P2_1_RUNTIME_REPORT.md).
 - **LLM tool-loop demo** — `nx_llm_loop_demo`: prompt → `apply` tool → validate → render before/after → image diff → undo.
 - **GGUF foundation** — zero-dependency GGUF v2/v3 reader (`nx_gguf`): metadata, tensor directory, on-demand dequantization F32/F16/Q4_0/Q8_0, architecture/tokenizer helpers, real-model smoke; **Q4_K/Q5_0/Q6_K dequantization, tokenizer, KV cache, sampler and kernels are not implemented**.
 - **Local LLM interface (interface-only)** — `nx_llm_local` reserves the `ProviderAdapter` surface and model catalogue (`local/*` is marked `interface_only` and cannot be selected). No local inference is claimed or tested this phase. See [RFC-0005](docs/rfcs/0005-local-llm-interface.md).
 
-**Not yet implemented** (design in [DESIGN_V4.md](docs/design/DESIGN_V4.md)): runtime loop (Play/Pause/Step), asset pipeline (glTF/textures/audio/fonts), animation, physics, audio, runtime UI, networking, scripting VM, replay beyond the minimal diagnostics endpoint, build tooling, Bevy wasm build + browser verification, Gateway/multi-user, full undo-history persistence / project files. No textures, IBL, post-processing, 2D, particles, terrain or custom shaders yet. The Studio "Play" button is only a before/after still comparison.
+**Not yet implemented** (design in [DESIGN_V4.md](docs/design/DESIGN_V4.md)): a live fixed-step runtime loop / real-time 60 fps viewport (Play/Pause/Step today plays **baked** motion frames; motion-less scenes still use the before/after still comparison), asset pipeline (glTF/textures/audio/fonts), animation clips, physics, audio, runtime UI, networking, scripting VM, replay beyond the minimal diagnostics endpoint, build tooling, Bevy wasm build + browser verification, Gateway/multi-user, full undo-history persistence / project files. No textures, IBL, post-processing, 2D, particles, terrain or custom shaders yet.
 
 ---
 
@@ -103,9 +107,9 @@ cd apps\studio; node smoke-test.mjs
 ```
 
 Latest verification (2026-12-17, Windows 11, Rust 1.97.1, RTX 3080 Ti / Vulkan):
-**367 Rust tests passed / 1 ignored** (111 in `nx_studio_server`, 107+1 in `nx_gguf`, etc.);
-real server `smoke.ps1` **228/228** (incl. restart-resume / corruption / no-persist); real backend × Studio headless Chrome E2E **58/58**;
-Node mock smoke **144/144**; demo gallery acceptance **42/42**; real DeepSeek Studio live script **38/38** (teammate-run, DSH key; `out/studio/verify/` evidence not committed).
+**396 Rust tests passed / 2 ignored** (118 in `nx_studio_server`, 5+1 GPU-ignored in `nx_bevy_render`, 107+1 ignored in `nx_gguf`, etc.);
+real server `smoke.ps1` **247/247**; real-GPU runtime preview `runtime-smoke.ps1` **62/62**; real backend × Studio headless Chrome E2E **58/58**;
+Node mock smoke **158/158**; runtime UI walkthrough **35/35** (teammate-run); demo gallery acceptance **42/42**; earlier real DeepSeek Studio live script **38/38** (teammate-run, DSH key; evidence under `out/studio/verify/`, not committed).
 Two real DeepSeek demo runs (Lead-run: `deepseek-flash` warm, `deepseek-v4-pro` cool; one paid request each) are in `demos/live-warm` and `demos/live-cool`.
 **GitHub Actions is now real:** `.github/workflows/nx.yml` ran on GitHub and passed all 5 jobs — Studio mock smoke, nx core tests (Ubuntu + Windows), nx Bevy integration tests (no GPU), and wasm32 check of the core/model crates (run `50054228554`). Upstream Bevy CI workflows were moved to `.github/bevy-workflows/` (inactive) so only NX CI runs. Bevy-engine wasm build + browser verification is still **not verified**.
 
@@ -114,11 +118,11 @@ Two real DeepSeek demo runs (Lead-run: `deepseek-flash` warm, `deepseek-v4-pro` 
 ## Documentation
 
 - [USER_GUIDE](docs/nx/USER_GUIDE.md) — how to run and operate Studio v2
-- [P2_1_REPORT](docs/nx/P2_1_REPORT.md) (persistence/diagnostics + public demos + GitHub publication), [P2_REPORT](docs/nx/P2_REPORT.md), [P1_REPORT](docs/nx/P1_REPORT.md), [P0_REPORT](docs/nx/P0_REPORT.md) — phase reports
+- [P2_1_RUNTIME_REPORT](docs/nx/P2_1_RUNTIME_REPORT.md) (baked runtime preview + motion/runtime editing), [P2_1_REPORT](docs/nx/P2_1_REPORT.md) (persistence/diagnostics + public demos + GitHub publication), [P2_REPORT](docs/nx/P2_REPORT.md), [P1_REPORT](docs/nx/P1_REPORT.md), [P0_REPORT](docs/nx/P0_REPORT.md) — phase reports
 - [KNOWN_ISSUES](docs/nx/KNOWN_ISSUES.md) — open issues and limitations
 - [DESIGN_V4](docs/design/DESIGN_V4.md) — **current full design baseline** (capability map for 13 subsystems, local-LLM interface, model layer/Gateway, Studio v2, roadmap)
 - Design history: [DESIGN_V3](docs/design/DESIGN_V3.md) (editor-less product), [V2](docs/design/DESIGN_V2.md), [V1](docs/design/DESIGN_V1.md), [MODEL_LAYER](docs/design/MODEL_LAYER.md), [DECISIONS](docs/design/DECISIONS.md) — older docs are historical where V4 corrects them
-- RFCs: [0001 architecture](docs/rfcs/0001-engine-architecture.md) · [0002 commands](docs/rfcs/0002-command-transactions.md) · [0003 model layer](docs/rfcs/0003-llm-model-layer.md) · [0004 Studio v2 API](docs/rfcs/0004-studio-operable-api.md) · [0005 local LLM interface](docs/rfcs/0005-local-llm-interface.md)
+- RFCs: [0001 architecture](docs/rfcs/0001-engine-architecture.md) · [0002 commands](docs/rfcs/0002-command-transactions.md) · [0003 model layer](docs/rfcs/0003-llm-model-layer.md) · [0004 Studio v2 API](docs/rfcs/0004-studio-operable-api.md) · [0005 local LLM interface](docs/rfcs/0005-local-llm-interface.md) · [0006 runtime preview](docs/rfcs/0006-runtime-preview.md)
 - [Studio backend README](crates/nx_studio_server/README.md) · [Studio frontend README](apps/studio/README.md) · [nx_llm_local README](crates/nx_llm_local/README.md) · [nx_gguf README](crates/nx_gguf/README.md)
 - [Demo gallery README](demos/README.md) — per-demo data, provenance and reproduction commands
 

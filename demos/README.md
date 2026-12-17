@@ -21,8 +21,14 @@
 | 04D | **Daylight → Dusk** 灯光研究 | 手写 6 ops 批，无 LLM | `nx apply`，expected_revision 0 | 518,070 / 518,400 px（99.94%），MAE 116.83，全画面 | `daylight-to-dusk/`、`batches/daylight-to-dusk-batch.json` |
 | 05 | **History Story** 一次改动的完整寿命 | Studio e2e，mock planner + 真实后端 | headless Chrome，5 张分镜 | rev 0 → 1 → … → 0，gen 0 → 10，applies 2 / undos 5 / redos 2 / restores 1 | `history/` |
 | 06 | **Reproduce & data notes** | 页面附录 | 全部可重跑 | 命令入口、数据口径与档案链接 | 本 README |
+| 07 | **Orbit Showcase**（Studio 交互式运行时预览） | 不在此静态页内；用 Studio 播放 | `.\start-studio.ps1 -Scene demos\scenes\orbit-showcase.json` | 640×360，fps 8 / 2s → **16 帧**；orbit 相机 + 自转 cube + 绕场 sphere/ice/lantern；烘焙 ~4.3–4.7s | `scenes/orbit-showcase.json` |
 
 页面顺序：Hero → 数字一览 → `01 + 02` Live edits → `03` Direct edit → `04` Original scenes（含 04D）→ `05` History story → `06` Reproduce & data notes → Footer。
+
+> **运行时 demo（交互式）**：`scenes/orbit-showcase.json` 带可选的 `runtime` 与实体 `motion`（spin / orbit）。
+> 运行 `.\start-studio.ps1 -Scene demos\scenes\orbit-showcase.json` 后点 **播放 / 暂停 / 单步 / 重置**；
+> 这是 P2-1 的**烘焙帧运行时预览**（16 帧 640×360，约 4.3–4.7s 预渲染，不是实时 60fps 模拟）。
+> 详见 `docs/nx/P2_1_RUNTIME_REPORT.md`、`docs/rfcs/0006-runtime-preview.md` 与截图 `docs/nx/screenshots/studio-runtime-orbit.png`。
 
 ---
 
