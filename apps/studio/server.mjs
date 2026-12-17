@@ -39,9 +39,11 @@ const SCENE_VERSION = 1;
 const BODY_LIMIT = 64 * 1024;
 const MAX_PROMPT_CHARS = 2000;
 const MAX_OPS = 256;
-const UNDO_LIMIT = 32;
+const UNDO_LIMIT = 128;
+const CHECKPOINT_LIMIT = 64;
+const MAX_CHECKPOINT_LABEL = 80;
 const LOG_LIMIT = 200;
-const SERVER_VERSION = '0.1.0';
+const SERVER_VERSION = '0.2.0';
 
 const SCENE_LABEL = 'examples/nx/minimal_scene.json';
 const SCENE_FILE = path.join(ENGINE_DIR, 'examples', 'nx', 'minimal_scene.json');
@@ -72,13 +74,65 @@ const MEDIA_SETS = [
   },
 ];
 
-const MODEL_INFO = {
-  provider: 'mock',
-  model: 'nx-mock-planner',
-  mode: 'mock',
-  label: 'Mock Planner',
-  note: '离线 mock 规划器：不调用真实 LLM，固定返回 warm_light 演示批。',
-};
+const MOCK_MODEL_NOTE = '离线 mock 规划器：不调用真实 LLM，固定返回 warm_light 演示批。';
+const DEEPSEEK_REASON = 'mock server 不调用真实 provider；真实 nx-studio-server 在配置 DEEPSEEK_API_KEY 后可用';
+const LOCAL_REASON = '本地推理运行时仅接口占位，尚未实现 / 未测试';
+
+/**
+ * v2 model catalog (same ids/shapes as the real nx-studio-server).
+ * The mock server never performs network inference: only `mock` is ready here.
+ * DeepSeek / local entries exist so the UI can show status/reason and disable
+ * non-ready options; the real backend reports `ready` / `not_configured` based
+ * on its own environment.
+ */
+const MODEL_CATALOG = [
+  {
+    id: 'mock',
+    provider: 'mock',
+    model: 'nx-studio-mock',
+    display_name: 'Offline Mock Planner',
+    status: 'ready',
+    capabilities: { streaming: true, tools: true, structured_output: false, reasoning: false },
+  },
+  {
+    id: 'deepseek/deepseek-flash',
+    provider: 'deepseek',
+    model: 'deepseek-flash',
+    display_name: 'DeepSeek Flash',
+    status: 'not_configured',
+    reason: DEEPSEEK_REASON,
+    capabilities: { streaming: true, tools: true, structured_output: false, reasoning: false },
+  },
+  {
+    id: 'deepseek/deepseek-v4-pro',
+    provider: 'deepseek',
+    model: 'deepseek-v4-pro',
+    display_name: 'DeepSeek V4 Pro',
+    status: 'not_configured',
+    reason: DEEPSEEK_REASON,
+    capabilities: { streaming: true, tools: true, structured_output: false, reasoning: true },
+  },
+  {
+    id: 'local/qwen2.5-0.5b-instruct',
+    provider: 'local-wgpu',
+    model: 'qwen2.5-0.5b-instruct',
+    display_name: 'Qwen2.5 0.5B Instruct (local)',
+    status: 'interface_only',
+    reason: LOCAL_REASON,
+    capabilities: { streaming: false, tools: false, structured_output: false, reasoning: false },
+  },
+  {
+    id: 'local/deepseek-r1-distill-qwen-1.5b',
+    provider: 'local-wgpu',
+    model: 'deepseek-r1-distill-qwen-1.5b',
+    display_name: 'DeepSeek-R1 Distill Qwen 1.5B (local)',
+    status: 'interface_only',
+    reason: LOCAL_REASON,
+    capabilities: { streaming: false, tools: false, structured_output: false, reasoning: true },
+  },
+];
+
+const DEFAULT_MODEL_ID = 'mock';
 
 const STATIC_ROUTES = new Map([
   ['/', { file: 'index.html', type: 'text/html; charset=utf-8' }],
@@ -89,9 +143,16 @@ const STATIC_ROUTES = new Map([
 
 const API_ENDPOINTS = [
   'GET /api/state',
+  'GET /api/scene',
   'POST /api/prompt',
   'POST /api/apply',
   'POST /api/undo',
+  'POST /api/redo',
+  'POST /api/checkpoint',
+  'POST /api/restore',
+  'GET /api/models',
+  'POST /api/model',
+  'GET /api/usage',
 ];
 
 // ---------------------------------------------------------------------------
@@ -430,6 +491,7 @@ function diffScenes(before, after) {
   const diff = {
     revision_before: Number.isSafeInteger(before.revision) ? before.revision : 0,
     revision_after: Number.isSafeInteger(after.revision) ? after.revision : 0,
+    version_changed: !deepEqual(before.version ?? SCENE_VERSION, after.version ?? SCENE_VERSION),
     settings_changed: !deepEqual(before.settings ?? {}, after.settings ?? {}),
     added_entities: [],
     removed_entities: [],
@@ -556,15 +618,15 @@ function normalizeOp(raw, index) {
  * or throws a StudioError (400 for shape/parse errors).
  */
 function validateBatchShape(rawBatch) {
-  if (!isPlainObject(rawBatch)) throw new StudioError(400, 'C_PARSE', 'batch 必须是 JSON 对象', { hint: 'expected {"expected_revision": <n?>, "dry_run": <bool?>, "ops": [{"op": "..."}]}' });
-  const allowed = new Set(['expected_revision', 'dry_run', 'ops']);
+  if (!isPlainObject(rawBatch)) throw new StudioError(400, 'C_PARSE', 'batch 必须是 JSON 对象', { hint: 'expected {"expected_revision": <n?>, "expected_generation": <n?>, "dry_run": <bool?>, "ops": [{"op": "..."}]}' });
+  const allowed = new Set(['expected_revision', 'expected_generation', 'dry_run', 'ops']);
   for (const key of Object.keys(rawBatch)) {
     if (!allowed.has(key)) {
-      throw new StudioError(400, 'C_PARSE', `批次包含未知字段 '${key}'`, { hint: '批次字段：expected_revision / dry_run / ops' });
+      throw new StudioError(400, 'C_PARSE', `批次包含未知字段 '${key}'`, { hint: '批次字段：expected_revision / expected_generation / dry_run / ops' });
     }
   }
   if (!Array.isArray(rawBatch.ops)) {
-    throw new StudioError(400, 'C_PARSE', 'ops 必须是数组', { hint: 'expected {"expected_revision": <n?>, "dry_run": <bool?>, "ops": [{"op": "..."}]}' });
+    throw new StudioError(400, 'C_PARSE', 'ops 必须是数组', { hint: 'expected {"expected_revision": <n?>, "expected_generation": <n?>, "dry_run": <bool?>, "ops": [{"op": "..."}]}' });
   }
   if (rawBatch.ops.length > MAX_OPS) {
     throw new StudioError(400, 'C_PARSE', `ops 数量 ${rawBatch.ops.length} 超过上限 ${MAX_OPS}`);
@@ -576,6 +638,13 @@ function validateBatchShape(rawBatch) {
     }
     expectedRevision = rawBatch.expected_revision;
   }
+  let expectedGeneration;
+  if (rawBatch.expected_generation !== undefined && rawBatch.expected_generation !== null) {
+    if (!Number.isSafeInteger(rawBatch.expected_generation) || rawBatch.expected_generation < 0) {
+      throw new StudioError(400, 'C_PARSE', 'expected_generation 必须是非负整数', { path: 'expected_generation' });
+    }
+    expectedGeneration = rawBatch.expected_generation;
+  }
   let dryRun = false;
   if (rawBatch.dry_run !== undefined) {
     if (typeof rawBatch.dry_run !== 'boolean') {
@@ -584,7 +653,7 @@ function validateBatchShape(rawBatch) {
     dryRun = rawBatch.dry_run;
   }
   const ops = rawBatch.ops.map((op, index) => normalizeOp(op, index));
-  return { expected_revision: expectedRevision, dry_run: dryRun, ops };
+  return { expected_revision: expectedRevision, expected_generation: expectedGeneration, dry_run: dryRun, ops };
 }
 
 // ---------------------------------------------------------------------------
@@ -948,24 +1017,34 @@ function initStore() {
   store = {
     scene: sceneFixture.scene,
     revision: Number.isSafeInteger(sceneFixture.scene.revision) ? sceneFixture.scene.revision : 0,
+    generation: 0,
     undoStack: [],
+    redoStack: [],
+    checkpoints: [],
+    checkpointSeq: 0,
     log: [],
     logSeq: 0,
     startedAt: Date.now(),
-    counters: { applies: 0, undos: 0 },
+    counters: { applies: 0, undos: 0, redos: 0, restores: 0, checkpoints: 0 },
     lastApplyMs: null,
     lastUndoMs: null,
+    lastRedoMs: null,
+    lastRestoreMs: null,
+    currentModelId: DEFAULT_MODEL_ID,
+    usage: { requests: 0, attempts: 0, prompt_tokens: 0, completion_tokens: 0, reasoning_tokens: 0, cached_tokens: 0 },
     demoBatch: batchFixture.batch,
-    fixtures: { scene: sceneFixture.source, batch: batchFixture.source },
+    fixtures: { scene: sceneFixture.source, batch: batchFixture.source, provider: 'mock' },
   };
   const entityCount = Object.keys(store.scene.entities ?? {}).length;
   const materialCount = Object.keys(store.scene.materials ?? {}).length;
   addLog('info', 'studio.start', `NX Studio mock server 启动：已加载 ${sceneFixture.source}（revision ${store.revision}，${entityCount} 实体 / ${materialCount} 材质）。`, {
     revision: store.revision,
+    generation: 0,
     fixture: sceneFixture.source,
   });
-  addLog('info', 'studio.mode', '运行模式：mock — 规划器、事务与渲染资产均为本地演示数据；真实引擎接入契约见 README.md。', {
+  addLog('info', 'studio.mode', '运行模式：mock v2 — 直接编辑 / 历史 / 检查点 / 模型 / 用量均在内存模拟；真实引擎对接契约见 README.md。', {
     revision: store.revision,
+    generation: 0,
     mock: true,
   });
   if (sceneFixture.warning) addLog('warn', 'fixture.fallback', sceneFixture.warning, {});
@@ -1014,38 +1093,102 @@ function summarizeScene(scene, revision) {
   };
 }
 
+function modelEntry(id) {
+  return MODEL_CATALOG.find((model) => model.id === id) ?? MODEL_CATALOG[0];
+}
+
+function currentModel() {
+  return clone(modelEntry(store.currentModelId));
+}
+
 function modelInfo() {
-  return clone(MODEL_INFO);
+  const model = currentModel();
+  return {
+    id: model.id,
+    provider: model.provider,
+    model: model.model,
+    mode: model.provider === 'mock' ? 'mock' : 'live',
+    label: model.display_name,
+    note: model.provider === 'mock' ? MOCK_MODEL_NOTE : (model.reason ?? ''),
+    model_id: model.id,
+    status: model.status,
+  };
+}
+
+function modelsPayload() {
+  return { current: currentModel(), models: MODEL_CATALOG.map((model) => clone(model)) };
+}
+
+function usagePayload() {
+  return clone(store.usage);
+}
+
+function scenePayload() {
+  return {
+    revision: store.revision,
+    generation: store.generation,
+    scene: clone(store.scene),
+    history: {
+      can_undo: store.undoStack.length > 0,
+      can_redo: store.redoStack.length > 0,
+      undo_depth: store.undoStack.length,
+    },
+    checkpoints: store.checkpoints.map((cp) => ({
+      id: cp.id,
+      label: cp.label,
+      revision: cp.revision,
+      generation: cp.generation,
+    })),
+  };
 }
 
 function publicState() {
   return {
     revision: store.revision,
+    generation: store.generation,
     scene_summary: summarizeScene(store.scene, store.revision),
     files: filesInfo(),
     media: mediaInfo(),
     log: clone(store.log),
     model: modelInfo(),
     can_undo: store.undoStack.length > 0,
+    can_redo: store.redoStack.length > 0,
     undo_depth: store.undoStack.length,
+    redo_depth: store.redoStack.length,
     undo_limit: UNDO_LIMIT,
     metrics: {
       applies: store.counters.applies,
       undos: store.counters.undos,
+      redos: store.counters.redos,
+      restores: store.counters.restores,
+      checkpoints: store.counters.checkpoints,
       last_apply_ms: store.lastApplyMs,
       last_undo_ms: store.lastUndoMs,
+      last_redo_ms: store.lastRedoMs,
+      last_restore_ms: store.lastRestoreMs,
       undo_depth: store.undoStack.length,
+      redo_depth: store.redoStack.length,
       uptime_s: Math.round((Date.now() - store.startedAt) / 1000),
       started_at: new Date(store.startedAt).toISOString(),
     },
+    // v2 state parity with nx-studio-server: checkpoint metadata + usage snapshot.
+    checkpoints: store.checkpoints.map((cp) => ({
+      id: cp.id,
+      label: cp.label,
+      revision: cp.revision,
+      generation: cp.generation,
+    })),
+    usage: usagePayload(),
     fixtures: clone(store.fixtures),
     server: {
       mode: 'mock',
       version: SERVER_VERSION,
-      contract: 'studio-v0',
+      contract: 'studio-v2',
       host: HOST,
       port: PORT,
       engine_root: 'engine/',
+      render: 'demo/out renders (read-only; mock 不因编辑重渲染)',
+      out_dir: 'out/demo（只读）',
     },
   };
 }
@@ -1085,6 +1228,7 @@ function runBatch(ops) {
 function buildDemoBatch() {
   return {
     expected_revision: store.revision,
+    expected_generation: store.generation,
     dry_run: false,
     ops: store.demoBatch.ops.map((op) => clone(op)),
   };
@@ -1096,15 +1240,17 @@ function buildPromptResponse(text) {
   const working = runBatch(batch.ops);
   const diff = diffScenes(store.scene, working);
   const sceneSummary = summarizeScene(store.scene, store.revision);
+  const model = currentModel();
+  const planner = model.provider === 'mock' ? 'mock 规划器' : model.display_name;
   const planMs = roundMs(performance.now() - startedAt);
   const opSummaries = batch.ops.map((op, index) => ({ index, op: op.op, summary: describeOp(op) }));
   const opsLabel = batch.ops.map(shortOpLabel).join('、');
 
   const plan = [
     `读取场景 ${SCENE_LABEL}：revision ${store.revision}，${sceneSummary.entities} 实体 / ${sceneSummary.materials} 材质。`,
-    `mock 规划器收到提示「${truncate(text, 48)}」→ 映射到内置 warm_light 演示批（${batch.ops.length} 个操作：${opsLabel}）。`,
-    `dry-run 预检通过：${diffBrief(diff)}；目标 revision ${store.revision} → ${store.revision + 1}。`,
-    `调用 apply 工具（expected_revision=${store.revision}，dry_run=false）并等待人工审核；接受后提交，可随时撤销。`,
+    `${planner}收到提示「${truncate(text, 48)}」→ 映射到内置 warm_light 演示批（${batch.ops.length} 个操作：${opsLabel}）。`,
+    `dry-run 预检通过：${diffBrief(diff)}；目标 revision ${store.revision} → ${store.revision + 1}，generation ${store.generation} → ${store.generation + 1}。`,
+    `调用 apply 工具（expected_revision=${store.revision}，expected_generation=${store.generation}，dry_run=false）并等待人工审核；接受后提交，可随时撤销。`,
   ];
 
   return {
@@ -1125,7 +1271,10 @@ function buildPromptResponse(text) {
       media: mediaInfo(),
     },
     model: modelInfo(),
-    note: 'mock：提示不会真正驱动 LLM；无论输入什么，都返回同一组暖光演示批（examples/nx/warm_light_batch.json）。',
+    note:
+      model.provider === 'mock'
+        ? 'mock：提示不会真正驱动 LLM；无论输入什么，都返回同一组暖光演示批（examples/nx/warm_light_batch.json）。'
+        : `模型 ${model.id}：由真实 provider 生成计划与工具调用；提交前仍需人工审核。`,
     timing: { plan_ms: planMs },
   };
 }
@@ -1134,21 +1283,37 @@ function applyBatch(body) {
   const startedAt = performance.now();
   const parsed = parseApplyBody(body);
   const { batch, prompt } = parsed;
+
+  // Compare-and-swap: revision first, then the monotonic generation.
   if (batch.expected_revision !== undefined && batch.expected_revision !== store.revision) {
     throw new StudioError(409, 'C_REVISION', `expected revision ${batch.expected_revision}, but the scene is at revision ${store.revision}`, {
       path: 'expected_revision',
       hint: '重新读取场景、重新规划变更，并用当前 revision 重试',
+      current_revision: store.revision,
+      current_generation: store.generation,
     });
   }
+  if (batch.expected_generation !== undefined && batch.expected_generation !== store.generation) {
+    throw new StudioError(409, 'C_GENERATION', `expected generation ${batch.expected_generation}, but the store is at generation ${store.generation}`, {
+      path: 'expected_generation',
+      hint: '重新读取 /api/scene 并用当前 generation 重试（undo / redo / restore 也会推进 generation）',
+      current_revision: store.revision,
+      current_generation: store.generation,
+    });
+  }
+
   const working = runBatch(batch.ops);
   const revisionBefore = store.revision;
+  const generationBefore = store.generation;
   const diff = diffScenes(store.scene, working);
 
-  // Commit: snapshot the previous state for undo, then swap atomically.
+  // Commit: snapshot the previous state for undo, clear the redo branch, swap atomically.
   store.undoStack.push({ scene: clone(store.scene), revision: store.revision });
   while (store.undoStack.length > UNDO_LIMIT) store.undoStack.shift();
+  store.redoStack = [];
   store.scene = working;
   store.revision = working.revision;
+  store.generation = generationBefore + 1;
   store.counters.applies += 1;
   const applyMs = roundMs(performance.now() - startedAt);
   store.lastApplyMs = applyMs;
@@ -1157,9 +1322,12 @@ function applyBatch(body) {
   const opsPart = labels.length > 0 ? `（${labels.join(' · ')}）` : '';
   addLog('success', 'apply', `已应用 ${batch.ops.length} 个操作${opsPart}；revision ${revisionBefore} → ${store.revision}。`, {
     revision: store.revision,
+    generation: store.generation,
     ops: batch.ops.length,
     revision_before: revisionBefore,
     revision_after: store.revision,
+    generation_before: generationBefore,
+    generation_after: store.generation,
     apply_ms: applyMs,
     ...(prompt ? { prompt: truncate(prompt, 160) } : {}),
   });
@@ -1172,8 +1340,13 @@ function applyBatch(body) {
       applied_ops: batch.ops.length,
       revision_before: revisionBefore,
       revision_after: store.revision,
+      generation_before: generationBefore,
+      generation_after: store.generation,
       diff,
       apply_ms: applyMs,
+      // The Node mock keeps the demo render pair read-only and does not run
+      // nx_image_diff; the real backend fills this with ImageDiff metrics.
+      image_diff: null,
     },
   };
 }
@@ -1181,21 +1354,27 @@ function applyBatch(body) {
 function undoLast() {
   const startedAt = performance.now();
   if (store.undoStack.length === 0) {
-    throw new StudioError(409, 'C_NO_UNDO', 'nothing to undo', { hint: '先接受一个变更批，再执行撤销。' });
+    throw new StudioError(409, 'C_NO_UNDO', 'nothing to undo', { hint: '先接受一个变更批或执行一次直接编辑，再执行撤销。' });
   }
   const snapshot = store.undoStack.pop();
   const previousScene = store.scene;
   const previousRevision = store.revision;
+  const generationBefore = store.generation;
+  store.redoStack.push({ scene: clone(store.scene), revision: store.revision });
   store.scene = snapshot.scene;
   store.revision = snapshot.revision;
+  store.generation = generationBefore + 1;
   store.counters.undos += 1;
   const undoMs = roundMs(performance.now() - startedAt);
   store.lastUndoMs = undoMs;
   const diff = diffScenes(previousScene, store.scene);
   addLog('warn', 'undo', `已撤销上一变更：revision ${previousRevision} → ${store.revision}；剩余撤销快照 ${store.undoStack.length}。`, {
     revision: store.revision,
+    generation: store.generation,
     revision_before: previousRevision,
     revision_after: store.revision,
+    generation_before: generationBefore,
+    generation_after: store.generation,
     undo_ms: undoMs,
     undo_depth: store.undoStack.length,
   });
@@ -1205,32 +1384,251 @@ function undoLast() {
       kind: 'undo',
       revision_before: previousRevision,
       revision_after: store.revision,
+      generation_before: generationBefore,
+      generation_after: store.generation,
       diff,
       undo_ms: undoMs,
+      image_diff: null,
     },
   };
+}
+
+function redoLast() {
+  const startedAt = performance.now();
+  if (store.redoStack.length === 0) {
+    throw new StudioError(409, 'C_NO_REDO', 'nothing to redo', { hint: '先撤销一个变更，再执行重做。' });
+  }
+  const snapshot = store.redoStack.pop();
+  const previousScene = store.scene;
+  const previousRevision = store.revision;
+  const generationBefore = store.generation;
+  store.undoStack.push({ scene: clone(store.scene), revision: store.revision });
+  while (store.undoStack.length > UNDO_LIMIT) store.undoStack.shift();
+  store.scene = snapshot.scene;
+  store.revision = snapshot.revision;
+  store.generation = generationBefore + 1;
+  store.counters.redos += 1;
+  const redoMs = roundMs(performance.now() - startedAt);
+  store.lastRedoMs = redoMs;
+  const diff = diffScenes(previousScene, store.scene);
+  addLog('info', 'redo', `已重做上一变更：revision ${previousRevision} → ${store.revision}；剩余重做快照 ${store.redoStack.length}。`, {
+    revision: store.revision,
+    generation: store.generation,
+    revision_before: previousRevision,
+    revision_after: store.revision,
+    generation_before: generationBefore,
+    generation_after: store.generation,
+    redo_ms: redoMs,
+    undo_depth: store.undoStack.length,
+  });
+  return {
+    ...publicState(),
+    outcome: {
+      kind: 'redo',
+      revision_before: previousRevision,
+      revision_after: store.revision,
+      generation_before: generationBefore,
+      generation_after: store.generation,
+      diff,
+      redo_ms: redoMs,
+      image_diff: null,
+    },
+  };
+}
+
+function parseCheckpointBody(body) {
+  if (body === null || body === undefined) return { label: undefined };
+  if (!isPlainObject(body)) {
+    throw new StudioError(400, 'E_BAD_REQUEST', '请求体必须是 JSON 对象（可为空）', { hint: '{"label": "可选标签"}' });
+  }
+  for (const key of Object.keys(body)) {
+    if (key !== 'label') throw new StudioError(400, 'E_BAD_REQUEST', `未知字段 '${key}'`, { hint: '只接受 {"label": "可选标签"} 或空对象' });
+  }
+  let label;
+  if (body.label !== undefined && body.label !== null) {
+    if (typeof body.label !== 'string') throw new StudioError(400, 'E_BAD_REQUEST', 'label 必须是字符串');
+    label = body.label.trim();
+    if (label.length > MAX_CHECKPOINT_LABEL) {
+      throw new StudioError(400, 'E_BAD_REQUEST', `label 过长：${label.length} > ${MAX_CHECKPOINT_LABEL} 字符`);
+    }
+  }
+  return { label: label && label.length > 0 ? label : undefined };
+}
+
+function createCheckpoint(body) {
+  const startedAt = performance.now();
+  const { label } = parseCheckpointBody(body);
+  const seq = store.checkpointSeq + 1;
+  store.checkpointSeq = seq;
+  const checkpoint = {
+    id: `cp-${seq}`,
+    label: label ?? `检查点 rev ${store.revision}`,
+    revision: store.revision,
+    generation: store.generation,
+    at: nowIso(),
+    scene: clone(store.scene),
+  };
+  store.checkpoints.push(checkpoint);
+  while (store.checkpoints.length > CHECKPOINT_LIMIT) store.checkpoints.shift();
+  store.counters.checkpoints += 1;
+  const elapsed = roundMs(performance.now() - startedAt);
+  addLog('info', 'checkpoint', `已创建检查点 ${checkpoint.label}（${checkpoint.id}；rev ${checkpoint.revision} / gen ${checkpoint.generation}）。`, {
+    revision: store.revision,
+    generation: store.generation,
+    checkpoint_id: checkpoint.id,
+    checkpoint_label: checkpoint.label,
+    checkpoint_ms: elapsed,
+  });
+  return {
+    state: publicState(),
+    checkpoint: {
+      id: checkpoint.id,
+      label: checkpoint.label,
+      revision: checkpoint.revision,
+      generation: checkpoint.generation,
+    },
+  };
+}
+
+function parseRestoreBody(body) {
+  if (!isPlainObject(body)) {
+    throw new StudioError(400, 'E_BAD_REQUEST', '请求体必须是 JSON 对象', { hint: '{"id": "cp-1"}' });
+  }
+  for (const key of Object.keys(body)) {
+    if (key !== 'id') throw new StudioError(400, 'E_BAD_REQUEST', `未知字段 '${key}'`, { hint: '只接受 {"id": "cp-1"}' });
+  }
+  if (typeof body.id !== 'string' || body.id.trim().length === 0) {
+    throw new StudioError(400, 'E_BAD_REQUEST', 'id 必须是非空字符串', { hint: '{"id": "cp-1"}' });
+  }
+  return body.id.trim();
+}
+
+function restoreCheckpoint(body) {
+  const startedAt = performance.now();
+  const id = parseRestoreBody(body);
+  const checkpoint = store.checkpoints.find((cp) => cp.id === id);
+  if (!checkpoint) {
+    throw new StudioError(404, 'E_CHECKPOINT_NOT_FOUND', `checkpoint '${id}' does not exist`, {
+      hint: store.checkpoints.length > 0 ? `可用检查点：${store.checkpoints.map((cp) => cp.id).join(', ')}` : '当前没有检查点；先用 POST /api/checkpoint 创建。',
+      checkpoint_id: id,
+    });
+  }
+
+  // Restore adopts the snapshot content but never rewinds/reuses the revision:
+  // the restored scene becomes current.revision + 1 (nx_commands::SceneStore::restore).
+  const previousScene = store.scene;
+  const previousRevision = store.revision;
+  const generationBefore = store.generation;
+  const working = clone(checkpoint.scene);
+  working.version = SCENE_VERSION;
+  working.revision = previousRevision + 1;
+  const errors = validateScene(working);
+  if (errors.length > 0) {
+    const first = errors[0];
+    throw new StudioError(422, 'C_VALIDATION', first.message, { path: first.path, hint: first.hint, details: errors });
+  }
+
+  store.undoStack.push({ scene: clone(store.scene), revision: store.revision });
+  while (store.undoStack.length > UNDO_LIMIT) store.undoStack.shift();
+  store.redoStack = [];
+  store.scene = working;
+  store.revision = working.revision;
+  store.generation = generationBefore + 1;
+  store.counters.restores += 1;
+  const restoreMs = roundMs(performance.now() - startedAt);
+  store.lastRestoreMs = restoreMs;
+  const diff = diffScenes(previousScene, store.scene);
+  addLog('success', 'restore', `已恢复到检查点 ${checkpoint.label}（${checkpoint.id}）：revision ${previousRevision} → ${store.revision}。`, {
+    revision: store.revision,
+    generation: store.generation,
+    revision_before: previousRevision,
+    revision_after: store.revision,
+    generation_before: generationBefore,
+    generation_after: store.generation,
+    checkpoint_id: checkpoint.id,
+    checkpoint_label: checkpoint.label,
+    restore_ms: restoreMs,
+  });
+  return {
+    state: publicState(),
+    outcome: {
+      kind: 'restore',
+      checkpoint_id: checkpoint.id,
+      checkpoint_label: checkpoint.label,
+      revision_before: previousRevision,
+      revision_after: store.revision,
+      generation_before: generationBefore,
+      generation_after: store.generation,
+      diff,
+      restore_ms: restoreMs,
+      image_diff: null,
+    },
+  };
+}
+
+function parseModelBody(body) {
+  if (!isPlainObject(body)) {
+    throw new StudioError(400, 'E_BAD_REQUEST', '请求体必须是 JSON 对象', { hint: '{"id": "mock"}' });
+  }
+  for (const key of Object.keys(body)) {
+    if (key !== 'id') throw new StudioError(400, 'E_BAD_REQUEST', `未知字段 '${key}'`, { hint: '只接受 {"id": "<model id>"}' });
+  }
+  if (typeof body.id !== 'string' || body.id.trim().length === 0) {
+    throw new StudioError(400, 'E_BAD_REQUEST', 'id 必须是非空字符串', { hint: '{"id": "mock"}' });
+  }
+  return body.id.trim();
+}
+
+function setModel(body) {
+  const id = parseModelBody(body);
+  const model = MODEL_CATALOG.find((entry) => entry.id === id);
+  if (!model) {
+    throw new StudioError(404, 'E_MODEL_NOT_FOUND', `model '${id}' does not exist`, {
+      hint: `可用模型：${MODEL_CATALOG.map((entry) => entry.id).join(' · ')}`,
+      model_id: id,
+    });
+  }
+  if (model.status !== 'ready') {
+    throw new StudioError(409, 'E_MODEL_NOT_READY', `model '${id}' is not ready (status: ${model.status})`, {
+      hint: model.reason ?? '该模型当前不可用；请选择 status=ready 的模型',
+      model: clone(model),
+      model_id: model.id,
+      status: model.status,
+      reason: model.reason,
+    });
+  }
+  store.currentModelId = model.id;
+  // Switching the model never touches scene / revision / generation / history.
+  addLog('info', 'model', `已切换模型：${model.display_name}（${model.id}）。`, {
+    revision: store.revision,
+    generation: store.generation,
+    model: model.id,
+    provider: model.provider,
+    model_name: model.model,
+  });
+  return modelsPayload();
 }
 
 // ---------------------------------------------------------------------------
 // Request body parsing / validation
 // ---------------------------------------------------------------------------
 
-const APPLY_KEYS = new Set(['batch', 'ops', 'expected_revision', 'dry_run', 'prompt']);
+const APPLY_KEYS = new Set(['batch', 'ops', 'expected_revision', 'expected_generation', 'dry_run', 'prompt']);
 
 function parseApplyBody(body) {
   if (!isPlainObject(body)) {
-    throw new StudioError(400, 'E_BAD_REQUEST', '请求体必须是 JSON 对象', { hint: '{"batch": {"expected_revision": 0, "dry_run": false, "ops": [...]}} 或 {"ops": [...]}' });
+    throw new StudioError(400, 'E_BAD_REQUEST', '请求体必须是 JSON 对象', { hint: '{"ops": [...], "expected_revision": 0, "expected_generation": 0} 或 {"batch": {...}}' });
   }
   for (const key of Object.keys(body)) {
     if (!APPLY_KEYS.has(key)) {
-      throw new StudioError(400, 'C_PARSE', `未知字段 '${key}'`, { hint: '允许的顶层字段：batch / ops / expected_revision / dry_run / prompt' });
+      throw new StudioError(400, 'C_PARSE', `未知字段 '${key}'`, { hint: '允许的顶层字段：batch / ops / expected_revision / expected_generation / dry_run / prompt' });
     }
   }
   let rawBatch;
   if (Object.hasOwn(body, 'batch')) {
-    if (Object.hasOwn(body, 'ops') || Object.hasOwn(body, 'expected_revision') || Object.hasOwn(body, 'dry_run')) {
-      throw new StudioError(400, 'E_BAD_REQUEST', '不能同时提供 batch 与 ops / expected_revision / dry_run', {
-        hint: '二选一：{"batch": {...}} 或 {"ops": [...], "expected_revision": 0}',
+    if (Object.hasOwn(body, 'ops') || Object.hasOwn(body, 'expected_revision') || Object.hasOwn(body, 'expected_generation') || Object.hasOwn(body, 'dry_run')) {
+      throw new StudioError(400, 'E_BAD_REQUEST', '不能同时提供 batch 与 ops / expected_revision / expected_generation / dry_run', {
+        hint: '二选一：{"batch": {...}} 或 {"ops": [...], "expected_revision": 0, "expected_generation": 0}',
       });
     }
     rawBatch = body.batch;
@@ -1238,6 +1636,7 @@ function parseApplyBody(body) {
     rawBatch = {};
     if (Object.hasOwn(body, 'ops')) rawBatch.ops = body.ops;
     if (Object.hasOwn(body, 'expected_revision')) rawBatch.expected_revision = body.expected_revision;
+    if (Object.hasOwn(body, 'expected_generation')) rawBatch.expected_generation = body.expected_generation;
     if (Object.hasOwn(body, 'dry_run')) rawBatch.dry_run = body.dry_run;
   }
   const batch = validateBatchShape(rawBatch);
@@ -1361,12 +1760,19 @@ async function handleApi(req, res, method, pathname) {
     if (method !== 'GET') return methodNotAllowed(res, ['GET']);
     return sendJson(res, 200, publicState());
   }
+  if (pathname === '/api/scene') {
+    if (method !== 'GET') return methodNotAllowed(res, ['GET']);
+    return sendJson(res, 200, scenePayload());
+  }
   if (pathname === '/api/prompt') {
     if (method !== 'POST') return methodNotAllowed(res, ['POST']);
     const { empty, value } = await readJsonBody(req);
     if (empty) throw new StudioError(400, 'E_BAD_REQUEST', '缺少请求体；期望 {"text": "..."}', { hint: '{"text": "把主光调暖一点"}' });
     const text = parsePromptBody(value);
-    return sendJson(res, 200, buildPromptResponse(text));
+    store.usage.attempts += 1;
+    const response = buildPromptResponse(text);
+    store.usage.requests += 1;
+    return sendJson(res, 200, response);
   }
   if (pathname === '/api/apply') {
     if (method !== 'POST') return methodNotAllowed(res, ['POST']);
@@ -1378,6 +1784,36 @@ async function handleApi(req, res, method, pathname) {
     if (method !== 'POST') return methodNotAllowed(res, ['POST']);
     await readBody(req); // body is optional and ignored
     return sendJson(res, 200, undoLast());
+  }
+  if (pathname === '/api/redo') {
+    if (method !== 'POST') return methodNotAllowed(res, ['POST']);
+    await readBody(req); // body is optional and ignored
+    return sendJson(res, 200, redoLast());
+  }
+  if (pathname === '/api/checkpoint') {
+    if (method !== 'POST') return methodNotAllowed(res, ['POST']);
+    const { empty, value } = await readJsonBody(req);
+    return sendJson(res, 200, createCheckpoint(empty ? null : value));
+  }
+  if (pathname === '/api/restore') {
+    if (method !== 'POST') return methodNotAllowed(res, ['POST']);
+    const { empty, value } = await readJsonBody(req);
+    if (empty) throw new StudioError(400, 'E_BAD_REQUEST', '缺少请求体；期望 {"id": "cp-1"}', { hint: '{"id": "cp-1"}' });
+    return sendJson(res, 200, restoreCheckpoint(value));
+  }
+  if (pathname === '/api/models') {
+    if (method !== 'GET') return methodNotAllowed(res, ['GET']);
+    return sendJson(res, 200, modelsPayload());
+  }
+  if (pathname === '/api/model') {
+    if (method !== 'POST') return methodNotAllowed(res, ['POST']);
+    const { empty, value } = await readJsonBody(req);
+    if (empty) throw new StudioError(400, 'E_BAD_REQUEST', '缺少请求体；期望 {"id": "mock"}', { hint: '{"id": "mock"}' });
+    return sendJson(res, 200, setModel(value));
+  }
+  if (pathname === '/api/usage') {
+    if (method !== 'GET') return methodNotAllowed(res, ['GET']);
+    return sendJson(res, 200, usagePayload());
   }
   throw new StudioError(404, 'E_NOT_FOUND', `未知 API 路由：${method} ${pathname}`, {
     hint: `可用端点：${API_ENDPOINTS.join(' · ')}`,
@@ -1480,18 +1916,22 @@ async function handleConnection(req, res) {
 function printBanner(media) {
   const mediaLine = `demo=${media.before.source === 'demo' ? 'out/demo' : media.before.source === 'out-fallback' ? 'out/ 回退' : '占位 SVG'} · fallback=engine/out · placeholder=内置 SVG`;
   console.log('');
-  console.log('  NX Studio · mock server');
+  console.log('  NX Studio · mock server (v2 contract)');
   console.log('  ────────────────────────────────────────────────────────────');
   console.log(`  URL      http://${HOST}:${PORT}`);
-  console.log(`  Mode     mock（本地演示数据；未连接真实引擎 / LLM / 渲染）`);
-  console.log(`  State    ${SCENE_LABEL}（revision ${store.revision}）`);
+  console.log(`  Mode     mock v2（直接编辑/历史/检查点/模型/用量均内存模拟；不调用真实 LLM / 渲染）`);
+  console.log(`  State    ${SCENE_LABEL}（revision ${store.revision} · generation ${store.generation}）`);
   console.log(`  Fixtures scene=${store.fixtures.scene} · batch=${store.fixtures.batch}`);
   console.log(`  Media    ${mediaLine}`);
   console.log('  Routes   GET  /            Studio 四区页面');
-  console.log('           GET  /api/state   当前状态（revision/scene_summary/files/log/model）');
-  console.log('           POST /api/prompt  生成 mock 计划 + apply batch（不改状态）');
-  console.log('           POST /api/apply   校验并应用 batch（revision +1，原子提交）');
-  console.log('           POST /api/undo    撤销到上一内存快照');
+  console.log('           GET  /api/state   当前状态（revision/generation/scene_summary/files/log/model）');
+  console.log('           GET  /api/scene   完整场景 + history(can_undo/can_redo) + checkpoints');
+  console.log('           POST /api/prompt  生成 mock 计划 + apply batch（不改场景）');
+  console.log('           POST /api/apply   校验并应用 ops/batch（expected_revision + expected_generation CAS）');
+  console.log('           POST /api/undo    /api/redo   撤销 / 重做（回退 revision，推进 generation）');
+  console.log('           POST /api/checkpoint {label?} · /api/restore {id}   检查点快照与恢复');
+  console.log('           GET  /api/models  · POST /api/model {id}            模型列表与切换（仅 ready）');
+  console.log('           GET  /api/usage   requests / attempts / tokens 计数');
   console.log('  Stop     Ctrl+C');
   console.log('');
 }

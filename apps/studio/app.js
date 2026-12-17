@@ -1,8 +1,9 @@
 /* ==========================================================================
-   NX Studio v0 — four-zone thin control surface (vanilla JS, no build step)
-   Zones: 01 Viewport · 02 Prompt/Console · 03 Change Review · 04 Status
-   Data comes from the mock server (see server.mjs / README.md). All dynamic
-   text is inserted with textContent — never innerHTML — except fixed icon SVG.
+   NX Studio v2 — operable four-zone control surface (vanilla JS, no build)
+   Zones: 01 Viewport + Scene ops · 02 Prompt/Model · 03 Review & History · 04 Status
+   Works against both the Node mock server (server.mjs) and the real
+   nx-studio-server v2 API (same contract, see README.md). All dynamic text is
+   inserted with textContent — never innerHTML — except fixed icon SVG.
    ========================================================================== */
 
 (() => {
@@ -11,6 +12,11 @@
   const PROMPT_MAX = 2000;
   const EXAMPLE_PROMPT = '把主光调暖一点，地面也跟着偏暖；把红方块改名为 Ember Cube。';
   const VIEW_KEYS = ['before', 'after', 'diff'];
+  const SCENE_TABS = ['entities', 'materials', 'settings'];
+  const ENTITY_TYPES = ['mesh', 'light', 'camera'];
+  const PRIMITIVES = ['cube', 'sphere', 'plane'];
+  const ID_RE = /^[A-Za-z_][A-Za-z0-9_-]{0,63}$/;
+  const MATERIAL_ID_RE = /^[A-Za-z_][A-Za-z0-9_-]{0,63}$/;
 
   const ICONS = {
     play: '<svg viewBox="0 0 24 24" width="13" height="13" fill="currentColor" aria-hidden="true"><path d="M8 5.2v13.6L19 12 8 5.2z"/></svg>',
@@ -40,9 +46,11 @@
     connLabel: $('#conn-label'),
     refreshBtn: $('#refresh-btn'),
     refreshLabel: $('#refresh-label'),
+    modelBadge: $('#model-badge'),
 
     viewportRevChip: $('#viewport-rev-chip'),
     viewportMediaChip: $('#viewport-media-chip'),
+    viewportModelChip: $('#viewport-model-chip'),
     viewportImage: $('#viewport-image'),
     viewportFallback: $('#viewport-fallback'),
     viewportFallbackTitle: $('#viewport-fallback-title'),
@@ -58,6 +66,10 @@
     transportNote: $('#transport-note'),
     sceneMeta: $('#scene-meta'),
     mediaNote: $('#media-note'),
+    scenePanel: $('#scene-panel'),
+    sceneBody: $('#scene-body'),
+    sceneLockNote: $('#scene-lock-note'),
+    sceneTabs: $$('.scene-tabs [data-scene-tab]'),
 
     transcript: $('#transcript'),
     promptInput: $('#prompt-input'),
@@ -68,6 +80,8 @@
     sendBtn: $('#send-btn'),
     sendIcon: $('#send-icon'),
     sendLabel: $('#send-label'),
+    modelSelect: $('#model-select'),
+    promptModelChip: $('#prompt-model-chip'),
 
     reviewBody: $('#review-body'),
     reviewStatusChip: $('#review-status-chip'),
@@ -76,6 +90,8 @@
     rejectBtn: $('#reject-btn'),
     undoBtn: $('#undo-btn'),
     undoLabel: $('#undo-label'),
+    redoBtn: $('#redo-btn'),
+    redoLabel: $('#redo-label'),
 
     statusBody: $('#status-body'),
     statusModeChip: $('#status-mode-chip'),
@@ -87,18 +103,30 @@
     server: null,
     connected: false,
     loading: true,
-    busy: null, // null | 'prompt' | 'apply' | 'undo' | 'refresh'
-    pending: null, // { promptText, plan, toolCall, batch, preview, receivedAt }
+    busy: null, // null | 'prompt' | 'apply' | 'edit' | 'undo' | 'redo' | 'restore' | 'checkpoint' | 'model' | 'refresh'
+    pending: null, // { promptText, batch, preview, receivedAt, ... }
     pendingAssistant: null, // { statusEl, toolWaitEl }
     appliedAssistant: null,
     viewMode: 'before',
     playing: false,
     lastError: null, // { source, message, code, hint, status, at }
     lastResolution: null, // { kind, revision, at, meta }
+    lastOutcome: null, // { kind, revision_before, revision_after, generation_before, generation_after, diff, image_diff, at }
     mediaNonce: 0,
     imageFailed: false,
     replayToken: 0,
     session: { prompts: 0, lastPlanMs: null },
+    // v2 data
+    sceneInfo: null, // { revision, generation, scene, history, checkpoints }
+    modelsData: null, // { current, models }
+    usage: null, // { requests, attempts, prompt_tokens, ... }
+    aux: { scene: 'pending', models: 'pending', usage: 'pending' }, // pending | ready | unavailable
+    sceneTab: 'entities',
+    sceneSelection: { entityId: null, materialId: null },
+    sceneFilter: { query: '', type: 'all' },
+    sceneFormDirty: false,
+    sceneError: null, // { message, code, hint } | null
+    sceneConfirmDelete: null,
   };
 
   // ── tiny DOM helpers (text-safe) ───────────────────────────────────────────
@@ -274,18 +302,62 @@
     }
     return {
       revision: payload.revision,
+      generation: Number.isSafeInteger(payload.generation) ? payload.generation : 0,
       scene_summary: isPlainObject(payload.scene_summary) ? payload.scene_summary : {},
       files: payload.files,
       media: isPlainObject(payload.media) ? payload.media : {},
       log: Array.isArray(payload.log) ? payload.log : [],
       model: isPlainObject(payload.model) ? payload.model : {},
       can_undo: Boolean(payload.can_undo),
+      can_redo: Boolean(payload.can_redo),
       undo_depth: Number.isSafeInteger(payload.undo_depth) ? payload.undo_depth : 0,
+      redo_depth: Number.isSafeInteger(payload.redo_depth) ? payload.redo_depth : 0,
       undo_limit: Number.isSafeInteger(payload.undo_limit) ? payload.undo_limit : null,
       metrics: isPlainObject(payload.metrics) ? payload.metrics : {},
       server: isPlainObject(payload.server) ? payload.server : {},
       fixtures: isPlainObject(payload.fixtures) ? payload.fixtures : {},
     };
+  }
+
+  function normalizeScenePayload(payload) {
+    if (!isPlainObject(payload) || !isPlainObject(payload.scene)) {
+      throw new ApiError('/api/scene 响应缺少 scene', { code: 'E_BAD_RESPONSE' });
+    }
+    if (!Number.isSafeInteger(payload.revision) || !Number.isSafeInteger(payload.generation)) {
+      throw new ApiError('/api/scene 响应缺少 revision/generation', { code: 'E_BAD_RESPONSE' });
+    }
+    const history = isPlainObject(payload.history) ? payload.history : {};
+    return {
+      revision: payload.revision,
+      generation: payload.generation,
+      scene: payload.scene,
+      history: {
+        can_undo: Boolean(history.can_undo),
+        can_redo: Boolean(history.can_redo),
+        undo_depth: Number.isSafeInteger(history.undo_depth) ? history.undo_depth : 0,
+      },
+      checkpoints: Array.isArray(payload.checkpoints)
+        ? payload.checkpoints.filter((cp) => isPlainObject(cp) && typeof cp.id === 'string')
+        : [],
+    };
+  }
+
+  function normalizeModelsPayload(payload) {
+    if (!isPlainObject(payload) || !Array.isArray(payload.models) || !isPlainObject(payload.current)) {
+      throw new ApiError('/api/models 响应缺少 current/models', { code: 'E_BAD_RESPONSE' });
+    }
+    return {
+      current: payload.current,
+      models: payload.models.filter((model) => isPlainObject(model) && typeof model.id === 'string'),
+    };
+  }
+
+  function normalizeUsagePayload(payload) {
+    const keys = ['requests', 'attempts', 'prompt_tokens', 'completion_tokens', 'reasoning_tokens', 'cached_tokens'];
+    if (!isPlainObject(payload)) throw new ApiError('/api/usage 响应不是对象', { code: 'E_BAD_RESPONSE' });
+    const out = {};
+    for (const key of keys) out[key] = Number.isFinite(payload[key]) ? payload[key] : 0;
+    return out;
   }
 
   function normalizePromptResponse(payload) {
@@ -408,6 +480,144 @@
     state.loading = false;
   }
 
+  // ── v2 helpers: current model, scene, history ──────────────────────────────
+
+  function currentModel() {
+    if (isPlainObject(state.modelsData?.current)) return state.modelsData.current;
+    const m = state.server?.model ?? {};
+    const provider = m.provider ?? '—';
+    return {
+      id: m.model_id ?? m.model ?? provider,
+      provider,
+      model: m.model ?? '—',
+      display_name: m.label ?? m.model ?? provider,
+      status: m.status ?? (provider === 'mock' ? 'ready' : 'unknown'),
+      reason: m.note ?? '',
+    };
+  }
+
+  function modelShort() {
+    const m = currentModel();
+    return `${m.provider ?? '—'}/${m.model ?? '—'}`;
+  }
+
+  function modelStatusTone(status) {
+    if (status === 'ready') return 'ok';
+    if (status === 'not_configured') return 'warn';
+    if (status === 'interface_only') return 'info';
+    return 'idle';
+  }
+
+  function modelBadgeInfo() {
+    const m = currentModel();
+    const status = m.status ?? 'unknown';
+    const title = `${m.display_name ?? m.id ?? 'model'} · ${m.provider}/${m.model} · ${status}${m.reason ? ` — ${m.reason}` : ''}`;
+    if (status === 'ready') {
+      return { text: m.provider === 'mock' ? 'MOCK' : 'LIVE', tone: m.provider === 'mock' ? 'warn' : 'ok', title };
+    }
+    if (status === 'not_configured') return { text: 'NOT CONFIGURED', tone: 'bad', title };
+    if (status === 'interface_only') return { text: 'INTERFACE ONLY', tone: 'info', title };
+    return { text: String(status).toUpperCase(), tone: 'idle', title };
+  }
+
+  function sceneData() {
+    return state.sceneInfo?.scene ?? null;
+  }
+
+  function sceneHistory() {
+    if (state.sceneInfo?.history) return state.sceneInfo.history;
+    return {
+      can_undo: Boolean(state.server?.can_undo),
+      can_redo: Boolean(state.server?.can_redo),
+      undo_depth: state.server?.undo_depth ?? 0,
+    };
+  }
+
+  function sceneReady() {
+    return Boolean(state.connected && state.server && state.sceneInfo?.scene && state.aux.scene === 'ready');
+  }
+
+  /** Direct scene edits are locked while offline, busy or while a prompt batch awaits review. */
+  function sceneLocked() {
+    return !(state.connected && state.server) || state.busy !== null || !!state.pending;
+  }
+
+  function entityType(entity) {
+    if (!isPlainObject(entity)) return 'empty';
+    if (isPlainObject(entity.light)) return 'light';
+    if (isPlainObject(entity.camera)) return 'camera';
+    if (isPlainObject(entity.mesh)) return 'mesh';
+    return 'empty';
+  }
+
+  function entityTypeLabel(entity) {
+    const type = entityType(entity);
+    if (type === 'light') return entity.light?.type === 'point' ? 'point' : 'light';
+    if (type === 'camera') return 'camera';
+    if (type === 'mesh') return entity.mesh?.primitive ?? 'mesh';
+    return 'entity';
+  }
+
+  function recordOutcome(kind, outcome, previous = null) {
+    const o = isPlainObject(outcome) ? outcome : {};
+    // The real backend reports generation_before/after in outcome; older/mock
+    // variants may not, so fall back to the state captured before the request.
+    const revisionBefore = Number.isSafeInteger(o.revision_before)
+      ? o.revision_before
+      : (Number.isSafeInteger(previous?.revision) ? previous.revision : null);
+    const generationBefore = Number.isSafeInteger(o.generation_before)
+      ? o.generation_before
+      : (Number.isSafeInteger(previous?.generation) ? previous.generation : null);
+    const revisionAfter = Number.isSafeInteger(o.revision_after)
+      ? o.revision_after
+      : (Number.isSafeInteger(state.server?.revision) ? state.server.revision : null);
+    const generationAfter = Number.isSafeInteger(o.generation_after)
+      ? o.generation_after
+      : (Number.isSafeInteger(state.server?.generation) ? state.server.generation : null);
+    state.lastOutcome = {
+      // Direct edits are "apply" transactions too; keep the UI label as edited.
+      kind: kind === 'edited' ? 'edited' : (typeof o.kind === 'string' ? o.kind : kind),
+      revision_before: revisionBefore,
+      revision_after: revisionAfter,
+      generation_before: generationBefore,
+      generation_after: generationAfter,
+      diff: isPlainObject(o.diff) ? o.diff : null,
+      image_diff: isPlainObject(o.image_diff) ? o.image_diff : null,
+      apply_ms: typeof o.apply_ms === 'number' ? o.apply_ms : null,
+      render_ms: typeof o.render_ms === 'number' ? o.render_ms : null,
+      restore_ms: typeof o.restore_ms === 'number' ? o.restore_ms : null,
+      at: new Date().toISOString(),
+    };
+  }
+
+  function outcomeKindLabel(kind) {
+    switch (kind) {
+      case 'apply':
+        return '已应用变更批';
+      case 'edited':
+        return '已应用场景编辑';
+      case 'undo':
+        return '已撤销';
+      case 'redo':
+        return '已重做';
+      case 'restore':
+        return '已恢复检查点';
+      default:
+        return '最近变更';
+    }
+  }
+
+  function diffCounts(diff) {
+    if (!isPlainObject(diff)) return { entities: 0, materials: 0, settings: false };
+    return {
+      entities:
+        (diff.added_entities?.length ?? 0) + (diff.removed_entities?.length ?? 0) + (diff.changed_entities?.length ?? 0),
+      materials:
+        (diff.added_materials?.length ?? 0) + (diff.removed_materials?.length ?? 0) + (diff.changed_materials?.length ?? 0),
+      settings: Boolean(diff.settings_changed),
+    };
+  }
+
   function markAssistantStatus(kind) {
     const target = kind === 'applied' || kind === 'rejected' ? state.pendingAssistant : state.appliedAssistant;
     if (!target) return;
@@ -451,20 +661,23 @@
         'div',
         { class: 'intro-head' },
         el('span', { class: 'intro-spark', 'aria-hidden': 'true', html: ICONS.spark }),
-        el('span', { class: 'intro-title', text: 'Studio v0 · mock 原型' }),
-        el('span', { class: 'chip chip-soft', text: '四区薄壳' }),
+        el('span', { class: 'intro-title', text: 'Studio v2 · 可操作控制台' }),
+        el('span', { class: 'chip chip-soft', text: '直接编辑 + 提示 + 审核' }),
       ),
       el(
         'p',
         { class: 'intro-text' },
-        '提交提示 → mock 规划器返回计划与 ',
+        '两种改法：在 Viewport 右侧「Scene」直接编辑实体 / 材质 / 设置并应用；或提交提示，由当前模型返回计划与 ',
         el('code', { text: 'apply' }),
-        ' 工具调用 → 在「变更审核」核对 diff 与画面后接受 / 拒绝；接受后可撤销。',
+        ' 工具调用，在「变更审核」核对 diff 与画面后接受 / 拒绝。每次提交都带 expected_revision + expected_generation。',
       ),
-      el('p', {
-        class: 'intro-note',
-        text: '提示不会真正驱动 LLM：无论输入什么，都会返回同一组暖光演示批（examples/nx/warm_light_batch.json）。',
-      }),
+      el(
+        'p',
+        { class: 'intro-note' },
+        '当前模型：',
+        el('span', { class: 'mono', dataset: { introModel: '' }, text: modelShort() }),
+        '。计划与工具调用由当前模型生成；mock 模型返回固定演示批，真实后端可切换 DeepSeek（需配置 provider key），local 模型目前仅接口占位。',
+      ),
     );
   }
 
@@ -490,7 +703,7 @@
       'div',
       { class: 'msg msg-typing', role: 'status' },
       el('span', { class: 'spinner', 'aria-hidden': 'true' }),
-      el('span', { class: 'typing-text', text: 'mock 规划器正在生成计划' }),
+      el('span', { class: 'typing-text', text: '正在生成计划与工具调用' }),
       el('span', { class: 'typing-dots', 'aria-hidden': 'true' }, el('span'), el('span'), el('span')),
     );
     els.transcript.append(node);
@@ -524,8 +737,8 @@
         'div',
         { class: 'msg-head' },
         el('span', { class: 'msg-avatar', 'aria-hidden': 'true', html: ICONS.spark }),
-        el('span', { class: 'msg-role', text: 'mock planner' }),
-        el('span', { class: 'msg-model mono', text: 'mock / nx-mock-planner' }),
+        el('span', { class: 'msg-role', text: currentModel().display_name || 'planner' }),
+        el('span', { class: 'msg-model mono', text: modelShort() }),
         el('span', { class: 'msg-head-spacer' }),
         statusEl,
         timeEl,
@@ -541,17 +754,26 @@
   function buildToolCall(tool, batch) {
     const ops = Array.isArray(batch?.ops) ? batch.ops : [];
     const expected = batch?.expected_revision;
+    const expectedGen = batch?.expected_generation;
     const dryRun = batch?.dry_run === true;
     const waitEl = el('span', { class: 'tool-wait', text: '等待审核' });
-    const line = el(
-      'div',
-      { class: 'tool-line' },
+    const lineParts = [
       el('span', { class: 'tok-fn', text: String(tool?.name ?? 'apply') }),
-      el('span', { class: 'tok-punct', text: '({' }),
+      el('span', { class: 'tok-punct', text: '({ ' }),
       el('span', { class: 'tok-key', text: 'expected_revision' }),
       el('span', { class: 'tok-punct', text: ': ' }),
       el('span', { class: 'tok-num', text: expected === undefined ? 'undefined' : String(expected) }),
       el('span', { class: 'tok-punct', text: ', ' }),
+    ];
+    if (expectedGen !== undefined) {
+      lineParts.push(
+        el('span', { class: 'tok-key', text: 'expected_generation' }),
+        el('span', { class: 'tok-punct', text: ': ' }),
+        el('span', { class: 'tok-num', text: String(expectedGen) }),
+        el('span', { class: 'tok-punct', text: ', ' }),
+      );
+    }
+    lineParts.push(
       el('span', { class: 'tok-key', text: 'dry_run' }),
       el('span', { class: 'tok-punct', text: ': ' }),
       el('span', { class: 'tok-num', text: String(dryRun) }),
@@ -561,6 +783,7 @@
       el('span', { class: 'tok-num', text: String(ops.length) }),
       el('span', { class: 'tok-punct', text: ' })' }),
     );
+    const line = el('div', { class: 'tool-line' }, lineParts);
     const node = el(
       'div',
       { class: 'tool-call' },
@@ -586,8 +809,15 @@
   /** Append the assistant message and reveal plan → tool call step by step. */
   async function presentAssistant(response, token) {
     const message = createAssistantMessage();
-    const modelLabel = [response.model?.provider, response.model?.model].filter(Boolean).join(' / ');
-    if (modelLabel) message.node.querySelector('.msg-model').textContent = modelLabel;
+    const respModel = isPlainObject(response.model) ? response.model : null;
+    if (respModel) {
+      const roleLabel = respModel.label ?? respModel.display_name;
+      if (typeof roleLabel === 'string' && roleLabel.length > 0) {
+        message.node.querySelector('.msg-role').textContent = roleLabel;
+      }
+      const modelLabel = [respModel.provider, respModel.model].filter(Boolean).join(' / ');
+      if (modelLabel) message.node.querySelector('.msg-model').textContent = modelLabel;
+    }
     if (response.assistant_message) {
       message.textEl.hidden = false;
       message.textEl.textContent = response.assistant_message;
@@ -631,7 +861,7 @@
     els.connLabel.textContent = connState === 'connecting' ? '连接中…' : connState === 'online' ? '服务在线' : '服务离线';
     els.connStatus.title =
       connState === 'online'
-        ? 'mock server 在线（本地）'
+        ? 'Studio 服务在线（本地）'
         : connState === 'connecting'
           ? '正在读取 /api/state…'
           : '无法连接 /api/state；点击刷新重试';
@@ -640,7 +870,63 @@
     els.refreshBtn.dataset.busy = refreshBusy ? 'true' : 'false';
     els.refreshBtn.disabled = state.busy !== null;
     els.refreshLabel.textContent = refreshBusy ? (state.server ? '刷新中…' : '连接中…') : '刷新';
-    els.statusModeChip.textContent = state.server?.model?.mode ?? 'mock';
+
+    const model = currentModel();
+    const modelMode = model.provider === 'mock' ? 'mock' : (state.server?.model?.mode ?? model.provider ?? '—');
+    els.statusModeChip.textContent = modelMode;
+    els.statusModeChip.title = `${model.provider ?? '—'}/${model.model ?? '—'} · ${model.status ?? 'unknown'}`;
+    els.viewportModelChip.textContent = `模型: ${model.provider === 'mock' ? 'mock' : `${model.provider}/${model.model}`}`;
+    els.viewportModelChip.title = `${model.display_name ?? model.id} · ${model.status ?? 'unknown'}`;
+
+    const badge = modelBadgeInfo();
+    els.modelBadge.textContent = badge.text;
+    els.modelBadge.dataset.tone = badge.tone;
+    els.modelBadge.title = badge.title;
+
+    const introModel = els.transcript.querySelector('[data-intro-model]');
+    if (introModel) introModel.textContent = modelShort();
+  }
+
+  function renderModelSelector() {
+    const select = els.modelSelect;
+    if (!select) return;
+    const data = state.modelsData;
+    const current = currentModel();
+    const models = Array.isArray(data?.models) && data.models.length > 0 ? data.models : [current];
+    const available = state.aux.models === 'ready';
+    const signature = `${current.id}|${models.map((model) => `${model.id}:${model.status ?? 'unknown'}`).join(',')}|${available}`;
+    if (select.dataset.sig !== signature) {
+      select.dataset.sig = signature;
+      select.replaceChildren();
+      for (const model of models) {
+        const ready = model.status === 'ready';
+        const status = model.status ?? 'unknown';
+        const name = model.display_name || model.id;
+        const suffix = ready ? '' : ` · ${status}${model.reason ? `（${truncate(model.reason, 24)}）` : ''}`;
+        const option = el('option', {
+          value: String(model.id),
+          text: `${name}${suffix}`,
+          disabled: !ready,
+          title: `${model.id} · ${model.provider}/${model.model} · ${status}${model.reason ? ` — ${model.reason}` : ''}`,
+        });
+        if (model.id === current.id) option.selected = true;
+        select.append(option);
+      }
+    }
+    const onlyCurrentFallback = !available && models.length <= 1;
+    select.value = String(current.id);
+    select.disabled = !state.connected || state.busy !== null || onlyCurrentFallback;
+    select.title = available
+      ? '切换模型（仅 status=ready 可选；非 ready 显示 status/reason 且禁用）'
+      : '当前后端未提供 /api/models；显示 state.model（只读）';
+
+    const chip = els.promptModelChip;
+    if (chip) {
+      const status = current.status ?? 'unknown';
+      chip.textContent = status;
+      chip.dataset.tone = modelStatusTone(status);
+      chip.title = `${current.display_name ?? current.id} · ${current.provider}/${current.model} · ${status}${current.reason ? ` — ${current.reason}` : ''}`;
+    }
   }
 
   // ── rendering: viewport ────────────────────────────────────────────────────
@@ -684,13 +970,13 @@
       image.hidden = true;
       els.viewportFallback.hidden = false;
       els.viewportFallbackTitle.textContent = '无法连接 Studio 服务';
-      els.viewportFallbackText.textContent = '请启动 node server.mjs（默认 127.0.0.1:4173），然后点击右上角「刷新」重试。';
+      els.viewportFallbackText.textContent = '请启动 Studio 服务（Node mock: node server.mjs；真实后端: nx-studio-server），然后点击右上角「刷新」重试。';
     } else if (state.imageFailed) {
       els.viewportSourceLabel.textContent = mediaPathLabel(mode);
       image.hidden = true;
       els.viewportFallback.hidden = false;
       els.viewportFallbackTitle.textContent = '图像加载失败';
-      els.viewportFallbackText.textContent = '无法读取渲染图（/files/…）。确认 mock server 仍在运行，或点击「刷新」重试。';
+      els.viewportFallbackText.textContent = '无法读取渲染图（/files/…）。确认 Studio 服务仍在运行，或点击「刷新」重试。';
     } else {
       els.viewportSourceLabel.textContent = mediaPathLabel(mode);
       els.viewportSourceLabel.title = hasMediaMeta()
@@ -735,7 +1021,12 @@
     els.playLabel.textContent = playing ? '暂停' : '播放';
     els.playBtn.disabled = !online;
     els.playingChip.hidden = !playing;
-    els.transportNote.textContent = playing ? '运行中 · 演示占位（未连接运行时）' : '演示占位 · 未连接运行时';
+    els.playBtn.title = '播放 / 暂停（在 before / after 静态图对之间切换）';
+    els.transportNote.textContent = !online
+      ? '离线 · 无法播放'
+      : playing
+        ? '播放演示中 · before / after 静态图对'
+        : '播放演示：before / after 静态图对';
     els.app.dataset.playing = String(playing);
   }
 
@@ -820,6 +1111,141 @@
     );
   }
 
+  function buildLastChange() {
+    const outcome = state.lastOutcome;
+    if (!outcome) return null;
+    const bits = [];
+    if (outcome.revision_before !== null && outcome.revision_after !== null) {
+      bits.push(`rev ${outcome.revision_before} → ${outcome.revision_after}`);
+    }
+    if (outcome.generation_before !== null && outcome.generation_after !== null) {
+      bits.push(`gen ${outcome.generation_before} → ${outcome.generation_after}`);
+    }
+    const meta = [];
+    if (typeof outcome.apply_ms === 'number') meta.push(`apply ${outcome.apply_ms} ms`);
+    if (typeof outcome.render_ms === 'number') meta.push(`render ${outcome.render_ms} ms`);
+    if (typeof outcome.restore_ms === 'number') meta.push(`restore ${outcome.restore_ms} ms`);
+    const idf = isPlainObject(outcome.image_diff) ? outcome.image_diff : null;
+    if (idf) {
+      if (typeof idf.changed_ratio === 'number') meta.push(`像素变化 ${(idf.changed_ratio * 100).toFixed(2)}%`);
+      else meta.push('像素变化');
+      if (typeof idf.changed_pixels === 'number' && typeof idf.total_pixels === 'number') {
+        meta.push(`${idf.changed_pixels}/${idf.total_pixels} px`);
+      }
+      if (typeof idf.mean_abs_error === 'number') meta.push(`MAE ${Number(idf.mean_abs_error).toFixed(4)}`);
+    }
+    const iconName = outcome.kind === 'undo' ? 'undo' : 'check';
+    return el(
+      'div',
+      { class: 'last-change', id: 'last-change' },
+      el(
+        'div',
+        { class: 'last-change-head' },
+        el('span', { class: 'last-change-title' }, icon(iconName), outcomeKindLabel(outcome.kind)),
+        el('span', { class: 'rsec-count mono', text: bits.join(' · ') }),
+      ),
+      outcome.diff
+        ? buildDiffBlock(outcome.diff)
+        : el('p', { class: 'empty-hint-inline', text: '该操作没有场景 diff（例如空 ops 批）。' }),
+      meta.length > 0 ? el('div', { class: 'img-diff-meta' }, meta.map((text) => el('span', { text }))) : null,
+    );
+  }
+
+  function buildHistorySection() {
+    const connected = state.connected && !!state.server;
+    const busy = state.busy !== null;
+    const pending = !!state.pending;
+    const history = sceneHistory();
+    const sceneAvailable = state.aux.scene === 'ready' && !!state.sceneInfo;
+    const checkpoints = Array.isArray(state.sceneInfo?.checkpoints) ? state.sceneInfo.checkpoints : [];
+    const lockedForRestore = !connected || busy || pending || !sceneAvailable;
+
+    const labelInput = el('input', {
+      id: 'checkpoint-label',
+      type: 'text',
+      maxlength: '80',
+      placeholder: '检查点标签（可选，最多 80 字）',
+      autocomplete: 'off',
+      spellcheck: 'false',
+      'aria-label': '检查点标签',
+      onkeydown: (event) => {
+        if (event.key === 'Enter' && !event.isComposing) {
+          event.preventDefault();
+          if (!event.target.disabled) createCheckpoint();
+        }
+      },
+    });
+    const createBtn = el('button', {
+      type: 'button',
+      class: 'btn btn-primary',
+      id: 'checkpoint-create-btn',
+      title: '将当前场景快照保存为检查点（不改变 revision/generation/undo）',
+      text: state.busy === 'checkpoint' ? '保存中…' : '创建检查点',
+      disabled: !connected || busy || !sceneAvailable,
+      onclick: () => createCheckpoint(),
+    });
+
+    const list =
+      checkpoints.length > 0
+        ? el(
+            'ul',
+            { class: 'checkpoint-list', id: 'checkpoint-list' },
+            checkpoints
+              .slice()
+              .reverse()
+              .map((cp) =>
+                el(
+                  'li',
+                  { class: 'checkpoint-row' },
+                  el(
+                    'div',
+                    { class: 'checkpoint-main' },
+                    el('span', { class: 'checkpoint-label', text: cp.label || cp.id }),
+                    el('span', {
+                      class: 'checkpoint-meta mono',
+                      text: `${cp.id} · rev ${cp.revision} · gen ${cp.generation}`,
+                    }),
+                  ),
+                  el('button', {
+                    type: 'button',
+                    class: 'btn btn-xs btn-ghost',
+                    'data-restore-id': cp.id,
+                    text: state.busy === 'restore' ? '恢复中…' : '恢复',
+                    title: pending
+                      ? '有待审核变更时不可恢复；先接受或拒绝'
+                      : '恢复到该检查点（revision 前进 +1、可继续 undo；不是回退 revision）',
+                    disabled: lockedForRestore,
+                    onclick: () => restoreCheckpoint(cp.id),
+                  }),
+                ),
+              ),
+          )
+        : el('p', {
+            class: 'empty-hint-inline',
+            text: sceneAvailable
+              ? '暂无检查点。点击「创建检查点」保存当前场景快照（不改变 revision / 不进入 undo 栈）。'
+              : '当前后端未提供 /api/scene：检查点与恢复不可用。',
+          });
+
+    const section = el(
+      'div',
+      { class: 'rsec history-sec', id: 'history-section' },
+      el(
+        'div',
+        { class: 'rsec-head' },
+        el('span', { class: 'rsec-title', text: 'HISTORY / 历史与检查点' }),
+        el('span', {
+          class: 'rsec-count mono',
+          text: `undo ${history.undo_depth ?? 0} · redo ${history.can_redo ? '可重做' : '无'} · checkpoint ${checkpoints.length}`,
+        }),
+      ),
+      buildLastChange(),
+      el('div', { class: 'checkpoint-form' }, labelInput, createBtn),
+      list,
+    );
+    return section;
+  }
+
   function buildShot(key, label) {
     const mediaMeta = state.server?.media?.[key];
     const sourceText = sourceShort(key);
@@ -866,13 +1292,13 @@
   }
 
   function buildReviewEmpty() {
-    const wrapper = el('div', { class: 'empty' });
+    const wrapper = el('div', { class: 'empty compact' });
     wrapper.append(el('span', { class: 'empty-icon', 'aria-hidden': 'true', html: ICONS.image }));
 
     if (state.loading && !state.server) {
       wrapper.append(
         el('p', { class: 'empty-title', text: '正在读取 Studio 状态…' }),
-        el('p', { class: 'empty-text', text: '等待 mock server 返回 /api/state。' }),
+        el('p', { class: 'empty-text', text: '等待 Studio 服务返回 /api/state。' }),
       );
       return wrapper;
     }
@@ -880,7 +1306,7 @@
     if (!state.connected) {
       wrapper.append(
         el('p', { class: 'empty-title', text: '无法连接 Studio 服务' }),
-        el('p', { class: 'empty-text', text: '当前没有待审核变更。请先启动 mock server（node server.mjs），然后重试。' }),
+        el('p', { class: 'empty-text', text: '当前没有待审核变更。请先启动 Studio 服务（node server.mjs 或 nx-studio-server），然后重试。' }),
         el(
           'div',
           { class: 'empty-actions' },
@@ -894,20 +1320,20 @@
       el('p', { class: 'empty-title', text: '当前没有待审核变更' }),
       el('p', {
         class: 'empty-text',
-        text: '在「提示 / 控制台」提交一条提示；mock 规划器会返回计划与 apply 工具调用，diff 摘要与 before / after / diff 画面会显示在这里。',
+        text: '直接编辑：在 Viewport 右侧「Scene」面板改实体 / 材质 / 设置并应用；或提交提示，由当前模型返回计划与 apply 工具调用。待审核的 diff、画面与操作会显示在这里。',
       }),
     );
 
     if (state.lastResolution) {
       const resolution = state.lastResolution;
       const kind = resolution.kind;
-      const iconName = kind === 'applied' ? 'check' : kind === 'undone' ? 'undo' : 'x';
-      const title =
-        kind === 'applied'
-          ? `已接受并应用 · revision ${resolution.revision}`
-          : kind === 'undone'
-            ? `已撤销 · 当前 revision ${resolution.revision}`
-            : '已拒绝待审核变更';
+      const iconName = kind === 'rejected' ? 'x' : kind === 'applied' || kind === 'edited' ? 'check' : 'undo';
+      let title = '已拒绝待审核变更';
+      if (kind === 'applied') title = `已接受并应用 · revision ${resolution.revision}`;
+      else if (kind === 'edited') title = `已应用场景编辑 · revision ${resolution.revision}`;
+      else if (kind === 'undone') title = `已撤销 · 当前 revision ${resolution.revision}`;
+      else if (kind === 'redone') title = `已重做 · 当前 revision ${resolution.revision}`;
+      else if (kind === 'restored') title = `已恢复检查点 · revision ${resolution.revision}`;
       wrapper.append(
         el(
           'div',
@@ -923,7 +1349,20 @@
       );
     }
 
-    wrapper.append(el('p', { class: 'empty-hint', text: '流程：提示 → 计划与工具调用 → 审核 diff → 接受 / 拒绝；接受后可撤销。' }));
+    wrapper.append(
+      el('p', {
+        class: 'empty-hint',
+        text: '流程：提示 → 计划与工具调用 → 审核 diff → 接受 / 拒绝；或直接编辑场景。撤销 / 重做 / 检查点在下方历史区。',
+      }),
+    );
+    if (state.server?.server?.mode === 'mock') {
+      wrapper.append(
+        el('p', {
+          class: 'empty-hint',
+          text: 'mock 提示：渲染图来自 nx_demo 演示对，不会因直接编辑重新渲染；真实后端会按 revision 重新渲染 before / after / diff。',
+        }),
+      );
+    }
     return wrapper;
   }
 
@@ -934,8 +1373,20 @@
     if (state.busy === 'apply') {
       text = '应用中…';
       tone = 'warn';
+    } else if (state.busy === 'edit') {
+      text = '编辑应用中…';
+      tone = 'warn';
     } else if (state.busy === 'undo') {
       text = '撤销中…';
+      tone = 'warn';
+    } else if (state.busy === 'redo') {
+      text = '重做中…';
+      tone = 'warn';
+    } else if (state.busy === 'restore') {
+      text = '恢复中…';
+      tone = 'warn';
+    } else if (state.busy === 'checkpoint') {
+      text = '保存检查点…';
       tone = 'warn';
     } else if (state.pending) {
       text = '待审核';
@@ -947,11 +1398,21 @@
       text = '离线';
       tone = 'bad';
     } else if (state.lastResolution) {
-      if (state.lastResolution.kind === 'applied') {
+      const kind = state.lastResolution.kind;
+      if (kind === 'applied') {
         text = '已接受';
         tone = 'ok';
-      } else if (state.lastResolution.kind === 'undone') {
+      } else if (kind === 'edited') {
+        text = '已编辑';
+        tone = 'ok';
+      } else if (kind === 'undone') {
         text = '已撤销';
+        tone = 'info';
+      } else if (kind === 'redone') {
+        text = '已重做';
+        tone = 'info';
+      } else if (kind === 'restored') {
+        text = '已恢复';
         tone = 'info';
       } else {
         text = '已拒绝';
@@ -966,18 +1427,29 @@
     const body = els.reviewBody;
     const pending = state.pending;
     const revision = state.server?.revision ?? null;
+    const generation = state.server?.generation ?? null;
     const expected = pending?.batch?.expected_revision;
-    const stale =
-      !!pending && Number.isSafeInteger(expected) && revision !== null && expected !== revision;
+    const expectedGen = pending?.batch?.expected_generation;
+    const staleRev = !!pending && Number.isSafeInteger(expected) && revision !== null && expected !== revision;
+    const staleGen = !!pending && Number.isSafeInteger(expectedGen) && generation !== null && expectedGen !== generation;
+    const stale = staleRev || staleGen;
 
     body.replaceChildren();
 
-    // Inline error from an apply / undo attempt (prompt errors live in the console).
-    if (state.lastError && (state.lastError.source === 'apply' || state.lastError.source === 'undo')) {
+    // Inline error from a review/history action (prompt/model/scene-edit errors live elsewhere).
+    const reviewErrorSources = ['apply', 'undo', 'redo', 'restore', 'checkpoint'];
+    if (state.lastError && reviewErrorSources.includes(state.lastError.source)) {
+      const errorTitles = {
+        apply: '应用失败',
+        undo: '撤销失败',
+        redo: '重做失败',
+        restore: '恢复失败',
+        checkpoint: '创建检查点失败',
+      };
       body.append(
         buildAlert({
           tone: 'error',
-          title: state.lastError.source === 'apply' ? '应用失败' : '撤销失败',
+          title: errorTitles[state.lastError.source] ?? '操作失败',
           text: state.lastError.message,
           hint: state.lastError.hint,
           code: state.lastError.code,
@@ -988,6 +1460,7 @@
 
     if (!pending) {
       body.append(buildReviewEmpty());
+      body.append(buildHistorySection());
       renderReviewChip();
       renderActions();
       return;
@@ -1044,9 +1517,9 @@
       body.append(
         buildAlert({
           tone: 'warn',
-          title: 'revision 已变化',
-          text: `当前场景为 rev ${revision}，而待审核批期望 rev ${expected}；现在接受会被引擎以 C_REVISION 拒绝。`,
-          hint: '请先拒绝该批，再重新提交提示；或刷新状态确认最新 revision。',
+          title: staleRev ? 'revision 已变化' : 'generation 已变化',
+          text: `当前场景为 rev ${revision} / generation ${generation}，而待审核批期望 rev ${expected ?? '—'} / generation ${expectedGen ?? '—'}；现在接受会被引擎以 ${staleRev ? 'C_REVISION' : 'C_GENERATION'} 拒绝。`,
+          hint: '请先拒绝该批，再重新提交提示；或刷新状态确认最新 revision / generation。',
         }),
       );
     }
@@ -1089,7 +1562,10 @@
         ),
         el('p', {
           class: 'shots-note',
-          text: '演示渲染对：before = rev 0，after = rev 1；mock 不按每次 revision 重新渲染。',
+          text:
+            state.server?.server?.mode === 'mock'
+              ? 'mock：渲染图来自 nx_demo 演示对（before=rev 0 / after=rev 1），不随每次编辑重渲染；真实后端会按 revision 重新渲染。'
+              : '真实渲染：每次 apply / undo / redo / restore 后重新渲染 before / after / diff；提交前渲染失败不会改变状态。',
         }),
       ),
     );
@@ -1113,8 +1589,13 @@
               'li',
               { class: 'op-item' },
               el('span', { class: 'op-num mono', text: String(index + 1).padStart(2, '0') }),
-              el('span', { class: 'op-tag mono', text: String(op.op ?? 'op') }),
-              el('span', { class: 'op-desc', text: summaries[index]?.summary ?? describeOp(op) }),
+              el(
+                'span',
+                { class: 'op-main' },
+                el('span', { class: 'op-tag mono', text: String(op.op ?? 'op') }),
+                ' ',
+                el('span', { class: 'op-desc', text: summaries[index]?.summary ?? describeOp(op) }),
+              ),
             ),
           ),
         ),
@@ -1127,6 +1608,8 @@
       ),
     );
 
+    body.append(buildHistorySection());
+
     renderReviewChip();
     renderActions();
   }
@@ -1135,15 +1618,18 @@
     const connected = state.connected && !!state.server;
     const busy = state.busy !== null;
     const pending = state.pending;
+    const history = sceneHistory();
     const expected = pending?.batch?.expected_revision;
-    const stale =
-      !!pending && Number.isSafeInteger(expected) && !!state.server && expected !== state.server.revision;
+    const expectedGen = pending?.batch?.expected_generation;
+    const staleRev = !!pending && Number.isSafeInteger(expected) && !!state.server && expected !== state.server.revision;
+    const staleGen = !!pending && Number.isSafeInteger(expectedGen) && !!state.server && expectedGen !== state.server.generation;
+    const stale = staleRev || staleGen;
 
     els.acceptBtn.disabled = !connected || !pending || busy || stale;
     els.acceptBtn.dataset.busy = state.busy === 'apply' ? 'true' : 'false';
     els.acceptLabel.textContent = state.busy === 'apply' ? '应用中…' : '接受并应用';
     els.acceptBtn.title = stale
-      ? 'revision 已变化：请拒绝后重新提交提示'
+      ? (staleRev ? 'revision 已变化：请拒绝后重新提交提示' : 'generation 已变化：请拒绝后重新提交提示')
       : !pending
         ? '当前没有待审核批次'
         : '将待审核批次提交到 /api/apply（revision +1）';
@@ -1151,7 +1637,7 @@
     els.rejectBtn.disabled = !pending || busy;
     els.rejectBtn.title = pending ? '丢弃待审核批次，不修改场景' : '当前没有待审核批次';
 
-    const canUndo = connected && !!state.server?.can_undo && !pending && !busy;
+    const canUndo = connected && !!history.can_undo && !pending && !busy;
     els.undoBtn.disabled = !canUndo;
     els.undoBtn.dataset.busy = state.busy === 'undo' ? 'true' : 'false';
     els.undoLabel.textContent = state.busy === 'undo' ? '撤销中…' : '撤销上一变更';
@@ -1159,9 +1645,21 @@
       ? '有待审核变更时不可撤销；请先接受或拒绝'
       : !connected
         ? '服务离线，无法撤销'
-        : state.server?.can_undo
+        : history.can_undo
           ? '撤销上一次已应用的变更（POST /api/undo）'
           : '暂无可撤销的快照';
+
+    const canRedo = connected && !!history.can_redo && !pending && !busy;
+    els.redoBtn.disabled = !canRedo;
+    els.redoBtn.dataset.busy = state.busy === 'redo' ? 'true' : 'false';
+    els.redoLabel.textContent = state.busy === 'redo' ? '重做中…' : '重做';
+    els.redoBtn.title = pending
+      ? '有待审核变更时不可重做；请先接受或拒绝'
+      : !connected
+        ? '服务离线，无法重做'
+        : history.can_redo
+          ? '重做上一次撤销（POST /api/redo）'
+          : '暂无可重做的变更';
   }
 
   // ── rendering: status ──────────────────────────────────────────────────────
@@ -1189,9 +1687,12 @@
     const level = ['info', 'success', 'warn', 'error'].includes(entry.level) ? entry.level : 'info';
     const tags = [];
     if (Number.isInteger(entry.revision)) tags.push(`rev ${entry.revision}`);
+    if (Number.isInteger(entry.generation)) tags.push(`gen ${entry.generation}`);
     if (Number.isInteger(entry.ops)) tags.push(`${entry.ops} ops`);
     if (typeof entry.apply_ms === 'number') tags.push(`${entry.apply_ms} ms`);
     if (typeof entry.undo_ms === 'number') tags.push(`${entry.undo_ms} ms`);
+    if (typeof entry.redo_ms === 'number') tags.push(`${entry.redo_ms} ms`);
+    if (typeof entry.restore_ms === 'number') tags.push(`${entry.restore_ms} ms`);
     return el(
       'li',
       { class: `log-item log-${level}` },
@@ -1208,6 +1709,44 @@
         ),
         el('p', { class: 'log-msg', text: String(entry.message ?? '') }),
       ),
+    );
+  }
+
+  function usageCell(label, value, hint = '') {
+    return el(
+      'div',
+      { class: 'usage-cell', title: hint || `${label}: ${value}` },
+      el('span', { class: 'usage-k', text: label }),
+      el('span', { class: 'usage-v', text: value }),
+    );
+  }
+
+  function buildModelList(models) {
+    if (!Array.isArray(models) || models.length === 0) {
+      return el('p', { class: 'empty-hint-inline', text: '模型目录不可用（后端未提供 /api/models）。' });
+    }
+    const currentId = currentModel().id;
+    return el(
+      'div',
+      { class: 'model-list', id: 'model-list' },
+      models.map((model) => {
+        const status = model.status ?? 'unknown';
+        const caps = isPlainObject(model.capabilities) ? model.capabilities : {};
+        const capBits = [];
+        if (caps.streaming) capBits.push('streaming');
+        if (caps.tools) capBits.push('tools');
+        if (caps.structured_output) capBits.push('structured');
+        if (caps.reasoning) capBits.push('reasoning');
+        return el(
+          'div',
+          { class: `model-item${model.id === currentId ? ' is-current' : ''}`, 'data-model-id': model.id },
+          el('span', { class: 'model-item-id', text: model.id }),
+          model.id === currentId ? el('span', { class: 'model-item-current', text: 'current' }) : null,
+          el('span', { class: 'model-item-status mono', dataset: { status }, text: status }),
+          capBits.length > 0 ? el('span', { class: 'model-item-caps', text: capBits.join(' · ') }) : null,
+          model.reason ? el('span', { class: 'model-item-reason', text: model.reason }) : null,
+        );
+      }),
     );
   }
 
@@ -1234,7 +1773,7 @@
           tone: 'error',
           title: '无法连接 Studio 服务',
           text: error?.message ?? '尚未读取到 /api/state。',
-          hint: error?.hint || '运行 node server.mjs 后点击重试。',
+          hint: error?.hint || '运行 node server.mjs 或 nx-studio-server 后点击重试。',
           code: error?.code,
         }),
       );
@@ -1249,16 +1788,26 @@
     }
 
     const server = state.server;
-    const model = server.model ?? {};
+    const stateModel = server.model ?? {};
+    const model = currentModel();
     const metrics = server.metrics ?? {};
-    const undoDepth = Number.isInteger(server.undo_depth) ? server.undo_depth : 0;
+    const history = sceneHistory();
+    const undoDepth = Number.isInteger(server.undo_depth) ? server.undo_depth : (history.undo_depth ?? 0);
+    const redoDepth = Number.isInteger(server.redo_depth) ? server.redo_depth : (history.can_redo ? 1 : 0);
     const undoLimit = Number.isInteger(server.undo_limit) ? server.undo_limit : null;
+    const generation = Number.isSafeInteger(server.generation) ? server.generation : (state.sceneInfo?.generation ?? 0);
     const log = Array.isArray(server.log) ? server.log : [];
     const connected = state.connected;
     const rendering = connected
       ? mediaSummary()
       : { text: '渲染资产：服务离线（等待连接）', short: '离线', tone: 'bad' };
     const lastPlan = state.session.lastPlanMs;
+    const serverMode = server.server?.mode ?? 'unknown';
+    const isMockServer = serverMode === 'mock';
+    const modelStatus = model.status ?? 'unknown';
+    const modelReason = model.reason ?? stateModel.note ?? '';
+    const provider = stateModel.provider ?? model.provider ?? '—';
+    const modelName = stateModel.model ?? model.model ?? '—';
 
     // Latest error first, so it is visible without scrolling.
     if (state.lastError) {
@@ -1274,7 +1823,7 @@
       );
     }
 
-    // Revision hero
+    // Revision + generation hero
     body.append(
       el(
         'div',
@@ -1282,12 +1831,15 @@
         el(
           'div',
           { class: 'rev-block' },
-          el('span', { class: 'eyebrow', text: 'CURRENT REVISION' }),
+          el('span', { class: 'eyebrow', text: 'REVISION / GENERATION' }),
           el(
             'div',
             { class: 'rev-line' },
             el('span', { class: 'rev-num', text: String(server.revision) }),
-            el('span', { class: 'rev-sub', text: undoDepth > 0 ? `${undoDepth} 个快照可撤销` : '无快照可撤销' }),
+            el('span', {
+              class: 'rev-sub',
+              text: `generation ${generation} · ${undoDepth > 0 ? `${undoDepth} 个快照可撤销` : '无快照可撤销'}`,
+            }),
           ),
         ),
         el(
@@ -1299,19 +1851,20 @@
             { class: 'chip', dataset: { tone: undoDepth > 0 ? 'info' : 'idle' } },
             `撤销栈 ${undoDepth}${undoLimit ? ` / ${undoLimit}` : ''}`,
           ),
+          el('span', { class: 'chip', dataset: { tone: redoDepth > 0 ? 'info' : 'idle' } }, `重做栈 ${redoDepth}`),
         ),
       ),
     );
 
-    // Self-check + mock metrics
+    // Dynamic self-check
     body.append(
       el(
         'div',
         { class: 'check-grid' },
         checkItem('API', connected ? '在线' : '离线', connected ? 'ok' : 'bad'),
         checkItem('渲染', rendering.short, rendering.tone === 'ok' ? 'ok' : rendering.tone === 'bad' ? 'bad' : 'warn'),
-        checkItem('校验', '形状校验', 'mock'),
-        checkItem('引擎测试', '未接入', 'idle'),
+        checkItem('校验', isMockServer ? 'mock 形状校验' : 'nx_scene 校验', isMockServer ? 'mock' : 'ok'),
+        checkItem('服务端', isMockServer ? 'mock · Node' : serverMode === 'engine' ? 'engine · Rust' : serverMode, isMockServer ? 'mock' : 'ok'),
       ),
     );
 
@@ -1319,35 +1872,80 @@
       el(
         'div',
         { class: 'metric-grid' },
-        metricItem('applies', String(metrics.applies ?? 0), '已应用的命令批数量（自 mock server 启动）'),
+        metricItem('applies', String(metrics.applies ?? 0), '已应用的命令批数量（自服务启动）'),
         metricItem('undos', String(metrics.undos ?? 0), '已执行的撤销次数'),
+        metricItem('redos', String(metrics.redos ?? 0), '已执行的重做次数'),
+        metricItem('restores', String(metrics.restores ?? 0), '已执行的检查点恢复次数'),
         metricItem(
           'apply ms',
           typeof metrics.last_apply_ms === 'number' ? `${metrics.last_apply_ms} ms` : '—',
-          '最近一次 apply 的耗时（mock，仅含内存事务）',
+          isMockServer ? '最近一次 apply 耗时（mock：仅内存事务）' : '最近一次 apply 耗时（真实后端：事务 + 渲染 + diff）',
         ),
-        metricItem('plan ms', typeof lastPlan === 'number' ? `${lastPlan} ms` : '—', '最近一次 /api/prompt 的 mock 规划耗时'),
+        metricItem('plan ms', typeof lastPlan === 'number' ? `${lastPlan} ms` : '—', '最近一次 /api/prompt 的规划耗时（来自 prompt 响应 timing.plan_ms）'),
       ),
     );
 
-    // Model / provider
+    // Usage (requests / attempts / tokens)
+    if (isPlainObject(state.usage)) {
+      const u = state.usage;
+      body.append(
+        el(
+          'div',
+          { class: 'status-block', id: 'usage-block' },
+          el(
+            'div',
+            { class: 'block-head' },
+            el('span', { class: 'eyebrow', text: 'USAGE / 用量' }),
+            el('span', { class: 'log-event mono', text: `requests ${u.requests} · attempts ${u.attempts}` }),
+          ),
+          el(
+            'div',
+            { class: 'usage-grid' },
+            usageCell('requests', String(u.requests), '已成功完成的 provider 请求数（会话累计）'),
+            usageCell('attempts', String(u.attempts), 'provider 尝试次数（含重试）；mock 每次 prompt 计 1 次'),
+            usageCell('prompt tokens', String(u.prompt_tokens), '输入 token 累计'),
+            usageCell('completion tokens', String(u.completion_tokens), '输出 token 累计'),
+            usageCell('reasoning tokens', String(u.reasoning_tokens), '推理 token 累计（若 provider 上报）'),
+            usageCell('cached tokens', String(u.cached_tokens), '缓存命中 token 累计（若 provider 上报）'),
+          ),
+        ),
+      );
+    } else {
+      body.append(
+        el(
+          'div',
+          { class: 'status-block', id: 'usage-block' },
+          el('div', { class: 'block-head' }, el('span', { class: 'eyebrow', text: 'USAGE / 用量' })),
+          el('p', {
+            class: 'empty-hint-inline',
+            text: state.aux.usage === 'unavailable' ? 'usage 不可用：当前后端未提供 /api/usage。' : 'usage 读取中…',
+          }),
+        ),
+      );
+    }
+
+    // Model / provider + catalog status/reason
     body.append(
       el(
         'div',
-        { class: 'status-block' },
+        { class: 'status-block', id: 'model-block' },
         el(
           'div',
           { class: 'block-head' },
           el('span', { class: 'eyebrow', text: 'MODEL / PROVIDER' }),
-          el(
-            'span',
-            { class: 'model-line' },
-            el('span', { class: 'model-provider', text: model.provider ?? '—' }),
-            el('span', { class: 'model-sep', text: '/' }),
-            el('span', { class: 'model-name', text: model.model ?? '—' }),
-          ),
+          el('span', { class: 'chip', dataset: { tone: modelStatusTone(modelStatus) } }, modelStatus),
         ),
-        model.note ? el('p', { class: 'model-note', text: model.note }) : null,
+        el(
+          'div',
+          { class: 'model-line' },
+          el('span', { class: 'model-provider', text: provider }),
+          el('span', { class: 'model-sep', text: '/' }),
+          el('span', { class: 'model-name', text: modelName }),
+          el('span', { class: 'model-sep', text: '·' }),
+          el('span', { class: 'model-name', text: model.id ?? '—' }),
+        ),
+        modelReason ? el('p', { class: 'model-note', text: modelReason }) : null,
+        buildModelList(state.modelsData?.models),
       ),
     );
 
@@ -1385,14 +1983,14 @@
     els.composerBox.classList.toggle('is-disabled', disabled);
 
     let hint;
-    if (!connected) hint = '服务离线 · 启动 server.mjs 后刷新';
+    if (!connected) hint = '服务离线 · 启动 Studio 服务后刷新';
     else if (pending) hint = '待审核 · 接受或拒绝后可继续';
-    else if (state.busy === 'prompt') hint = 'mock 规划器正在生成计划…';
+    else if (state.busy === 'prompt') hint = `${currentModel().display_name || '模型'} 正在生成计划…`;
     else hint = 'Enter 发送 · Shift+Enter 换行';
     els.inputHint.textContent = hint;
 
     let placeholder;
-    if (!connected) placeholder = '服务离线：启动 mock server 后点击「刷新」重试';
+    if (!connected) placeholder = '服务离线：启动 Studio 服务后点击「刷新」重试';
     else if (pending) placeholder = '有待审核变更：请先在「变更审核」接受或拒绝，再提交下一条提示';
     else placeholder = '描述你想改的场景，例如：把主光调暖一点，地面也跟着偏暖，红方块改名为 Ember Cube。';
     if (els.promptInput.placeholder !== placeholder) els.promptInput.placeholder = placeholder;
@@ -1404,11 +2002,14 @@
     els.app.dataset.playing = String(state.playing && state.connected && !!state.server);
     els.app.dataset.view = state.viewMode;
     renderTopbar();
+    renderModelSelector();
     renderViewport();
     renderReview();
     renderStatus();
     syncComposer();
     renderActions();
+    renderScenePanel(false);
+    syncSceneControls();
   }
 
   // ── actions ────────────────────────────────────────────────────────────────
@@ -1424,14 +2025,92 @@
     }
   }
 
+  // ── v2 auxiliary data: scene / models / usage (optional endpoints degrade) ──
+
+  async function refreshSceneQuiet() {
+    try {
+      const payload = await api('GET', '/api/scene');
+      state.sceneInfo = normalizeScenePayload(payload);
+      state.aux.scene = 'ready';
+      ensureSceneSelection();
+      return true;
+    } catch (error) {
+      if (error instanceof ApiError && error.status === 0) {
+        state.connected = false;
+        return false;
+      }
+      state.sceneInfo = null;
+      state.aux.scene = 'unavailable';
+      return false;
+    }
+  }
+
+  async function refreshModelsQuiet() {
+    try {
+      const payload = await api('GET', '/api/models');
+      state.modelsData = normalizeModelsPayload(payload);
+      state.aux.models = 'ready';
+      return true;
+    } catch (error) {
+      if (error instanceof ApiError && error.status === 0) {
+        state.connected = false;
+        return false;
+      }
+      state.modelsData = null;
+      state.aux.models = 'unavailable';
+      return false;
+    }
+  }
+
+  async function refreshUsageQuiet() {
+    try {
+      const payload = await api('GET', '/api/usage');
+      state.usage = normalizeUsagePayload(payload);
+      state.aux.usage = 'ready';
+      return true;
+    } catch (error) {
+      if (error instanceof ApiError && error.status === 0) {
+        state.connected = false;
+        return false;
+      }
+      state.usage = null;
+      state.aux.usage = 'unavailable';
+      return false;
+    }
+  }
+
+  async function loadAuxQuiet() {
+    state.aux = { scene: 'pending', models: 'pending', usage: 'pending' };
+    await Promise.all([refreshSceneQuiet(), refreshModelsQuiet(), refreshUsageQuiet()]);
+    ensureSceneSelection();
+  }
+
+  function ensureSceneSelection() {
+    const scene = sceneData();
+    if (!scene) return;
+    const entityIds = Object.keys(scene.entities ?? {}).sort();
+    if (!state.sceneSelection.entityId || !entityIds.includes(state.sceneSelection.entityId)) {
+      state.sceneSelection.entityId = entityIds.includes('hero_cube') ? 'hero_cube' : (entityIds[0] ?? null);
+    }
+    const materialIds = Object.keys(scene.materials ?? {}).sort();
+    if (!state.sceneSelection.materialId || !materialIds.includes(state.sceneSelection.materialId)) {
+      state.sceneSelection.materialId = materialIds[0] ?? null;
+    }
+  }
+
+  // ── load / refresh ─────────────────────────────────────────────────────────
+
   async function loadInitial() {
     state.busy = 'refresh';
     state.loading = true;
+    state.aux = { scene: 'pending', models: 'pending', usage: 'pending' };
     renderAll();
     try {
       const payload = await api('GET', '/api/state');
       applyServerState(payload);
       state.lastError = null;
+      // v2 endpoints are optional against older backends: failures degrade quietly.
+      await loadAuxQuiet();
     } catch (error) {
       handleError(error, 'state');
       state.connected = false;
@@ -1446,18 +2125,35 @@
 
   async function manualRefresh() {
     if (state.busy) return;
+    const previous = { revision: state.server?.revision ?? null, generation: state.server?.generation ?? null };
     state.busy = 'refresh';
     state.mediaNonce = Date.now();
     state.imageFailed = false;
+    state.sceneError = null;
     if (!state.server) state.loading = true;
     renderAll();
     try {
       const payload = await api('GET', '/api/state');
       applyServerState(payload);
+      await loadAuxQuiet();
       if (state.lastError && (state.lastError.source === 'state' || state.lastError.source === 'refresh')) {
         state.lastError = null;
       }
-      appendSystem('info', `已刷新状态：revision ${state.server.revision}，${mediaSummary().text.replace('渲染资产：', '渲染资产 ')}。`);
+      state.sceneFormDirty = false;
+      const externalChange =
+        previous.revision !== state.server.revision || previous.generation !== state.server.generation;
+      // If the server state moved underneath us (e.g. external undo back to the
+      // baseline), show Before again and drop stale "last action" cards.
+      if (state.server.revision === 0) state.viewMode = 'before';
+      if (externalChange) {
+        state.lastResolution = null;
+        state.lastOutcome = null;
+        state.sceneConfirmDelete = null;
+      }
+      appendSystem(
+        'info',
+        `已刷新：revision ${state.server.revision} / generation ${state.server.generation}，${mediaSummary().text.replace('渲染资产：', '渲染资产 ')}。`,
+      );
     } catch (error) {
       handleError(error, state.server ? 'refresh' : 'state');
       state.loading = false;
@@ -1468,6 +2164,8 @@
     }
   }
 
+  // ── prompt flow (review gated) ─────────────────────────────────────────────
+
   async function sendPrompt() {
     if (state.busy || state.pending) return;
     const input = els.promptInput;
@@ -1477,7 +2175,7 @@
       return;
     }
     if (!(state.connected && state.server)) {
-      appendSystem('error', '服务离线，无法发送提示；请先启动 mock server 并点击「刷新」。', { code: 'E_OFFLINE' });
+      appendSystem('error', '服务离线，无法发送提示；请先启动 Studio 服务并点击「刷新」。', { code: 'E_OFFLINE' });
       return;
     }
 
@@ -1530,6 +2228,7 @@
       }
     } finally {
       if (token === state.replayToken) {
+        await refreshUsageQuiet();
         state.busy = null;
         renderAll();
         focusComposer();
@@ -1545,11 +2244,16 @@
       return;
     }
     const expected = pending.batch?.expected_revision;
-    if (Number.isSafeInteger(expected) && expected !== state.server.revision) {
+    const expectedGen = pending.batch?.expected_generation;
+    const staleRev = Number.isSafeInteger(expected) && expected !== state.server.revision;
+    const staleGen = Number.isSafeInteger(expectedGen) && expectedGen !== state.server.generation;
+    if (staleRev || staleGen) {
       state.lastError = {
         source: 'apply',
-        message: `revision 已过期：批次期望 rev ${expected}，当前 rev ${state.server.revision}。`,
-        code: 'C_REVISION',
+        message: staleRev
+          ? `revision 已过期：批次期望 rev ${expected}，当前 rev ${state.server.revision}。`
+          : `generation 已过期：批次期望 gen ${expectedGen}，当前 gen ${state.server.generation}。`,
+        code: staleRev ? 'C_REVISION' : 'C_GENERATION',
         hint: '请拒绝该批后重新提交提示。',
         status: 409,
         at: new Date().toISOString(),
@@ -1560,11 +2264,14 @@
 
     state.busy = 'apply';
     state.lastError = null;
+    state.sceneError = null;
     renderAll();
+    const previous = { revision: state.server.revision, generation: state.server.generation };
     try {
       const payload = await api('POST', '/api/apply', { batch: pending.batch, prompt: pending.promptText });
       const outcome = isPlainObject(payload.outcome) ? payload.outcome : {};
       applyServerState(payload);
+      recordOutcome('apply', outcome, previous);
       const newRevision = state.server.revision;
       const opsCount = pending.batch.ops.length;
       state.pending = null;
@@ -1575,8 +2282,13 @@
         meta: `${opsCount} 个操作 · ${typeof outcome.apply_ms === 'number' ? `apply ${outcome.apply_ms} ms · ` : ''}可撤销`,
       };
       markAssistantStatus('applied');
+      state.sceneFormDirty = false;
+      state.sceneConfirmDelete = null;
+      await refreshSceneQuiet();
+      ensureSceneSelection();
       state.viewMode = 'after';
       state.imageFailed = false;
+      state.mediaNonce = Date.now();
       appendSystem(
         'success',
         `已接受并应用：${opsCount} 个操作，revision ${outcome.revision_before ?? '?'} → ${newRevision}。`,
@@ -1584,7 +2296,12 @@
     } catch (error) {
       const info = handleError(error, 'apply');
       appendSystem('error', `应用失败：${info.message}`, { code: info.code });
-      if (info.status === 409) await refreshStateQuiet();
+      if (info.status === 409) {
+        await refreshStateQuiet();
+        await refreshSceneQuiet();
+        state.imageFailed = false;
+        state.mediaNonce = Date.now();
+      }
     } finally {
       state.busy = null;
       renderAll();
@@ -1612,36 +2329,1641 @@
     focusComposer();
   }
 
+  // ── history: undo / redo / checkpoint / restore ────────────────────────────
+
   async function undoLast() {
     if (state.busy || state.pending) return;
-    if (!(state.connected && state.server?.can_undo)) return;
+    if (!(state.connected && state.server)) return;
+    if (!sceneHistory().can_undo) return;
     state.busy = 'undo';
     state.lastError = null;
+    state.sceneError = null;
     renderAll();
+    const previous = { revision: state.server.revision, generation: state.server.generation };
     try {
       const payload = await api('POST', '/api/undo', {});
       const outcome = isPlainObject(payload.outcome) ? payload.outcome : {};
       applyServerState(payload);
+      recordOutcome('undo', outcome, previous);
       const newRevision = state.server.revision;
       state.lastResolution = {
         kind: 'undone',
         revision: newRevision,
         at: new Date().toISOString(),
-        meta: `revision ${outcome.revision_before ?? '?'} → ${newRevision} · 剩余快照 ${state.server.undo_depth ?? 0}`,
+        meta: `revision ${outcome.revision_before ?? '?'} → ${newRevision} · generation ${outcome.generation_before ?? '?'} → ${outcome.generation_after ?? state.server.generation ?? '?'} · 剩余快照 ${state.server.undo_depth ?? 0}`,
       };
       markAssistantStatus('undone');
-      state.viewMode = newRevision === 0 ? 'before' : 'after';
-      state.imageFailed = false;
+      state.sceneFormDirty = false;
+      state.sceneConfirmDelete = null;
+      await refreshSceneQuiet();
+      ensureSceneSelection();
+      if (state.server?.server?.mode !== 'mock') {
+        state.viewMode = newRevision === 0 ? 'before' : 'after';
+        state.imageFailed = false;
+        state.mediaNonce = Date.now();
+      } else if (newRevision === 0 && state.viewMode === 'after') {
+        // The mock's before/after pair is the nx_demo warm-light pair; only
+        // snap back to Before when undo really returns to the baseline.
+        state.viewMode = 'before';
+        state.imageFailed = false;
+        state.mediaNonce = Date.now();
+      }
       appendSystem('warn', `已撤销上一变更：revision ${outcome.revision_before ?? '?'} → ${newRevision}。`);
     } catch (error) {
       const info = handleError(error, 'undo');
       appendSystem('error', `撤销失败：${info.message}`, { code: info.code });
-      if (info.status === 409) await refreshStateQuiet();
+      if (info.status === 409) {
+        await refreshStateQuiet();
+        await refreshSceneQuiet();
+        state.imageFailed = false;
+        state.mediaNonce = Date.now();
+      }
     } finally {
       state.busy = null;
       renderAll();
       focusComposer();
     }
+  }
+
+  async function redoLast() {
+    if (state.busy || state.pending) return;
+    if (!(state.connected && state.server)) return;
+    if (!sceneHistory().can_redo) return;
+    state.busy = 'redo';
+    state.lastError = null;
+    state.sceneError = null;
+    renderAll();
+    const previous = { revision: state.server.revision, generation: state.server.generation };
+    try {
+      const payload = await api('POST', '/api/redo', {});
+      const outcome = isPlainObject(payload.outcome) ? payload.outcome : {};
+      applyServerState(payload);
+      recordOutcome('redo', outcome, previous);
+      const newRevision = state.server.revision;
+      state.lastResolution = {
+        kind: 'redone',
+        revision: newRevision,
+        at: new Date().toISOString(),
+        meta: `revision ${outcome.revision_before ?? '?'} → ${newRevision} · generation ${outcome.generation_before ?? '?'} → ${outcome.generation_after ?? state.server.generation ?? '?'} · 剩余撤销快照 ${state.server.undo_depth ?? 0}`,
+      };
+      state.sceneFormDirty = false;
+      state.sceneConfirmDelete = null;
+      await refreshSceneQuiet();
+      ensureSceneSelection();
+      if (state.server?.server?.mode !== 'mock') {
+        state.viewMode = 'after';
+        state.imageFailed = false;
+        state.mediaNonce = Date.now();
+      }
+      appendSystem('info', `已重做上一变更：revision ${outcome.revision_before ?? '?'} → ${newRevision}。`);
+    } catch (error) {
+      const info = handleError(error, 'redo');
+      appendSystem('error', `重做失败：${info.message}`, { code: info.code });
+      if (info.status === 409) {
+        await refreshStateQuiet();
+        await refreshSceneQuiet();
+        state.imageFailed = false;
+        state.mediaNonce = Date.now();
+      }
+    } finally {
+      state.busy = null;
+      renderAll();
+      focusComposer();
+    }
+  }
+
+  async function createCheckpoint() {
+    if (state.busy) return;
+    if (!(state.connected && state.server)) return;
+    if (state.aux.scene !== 'ready' || !state.sceneInfo) return;
+    const input = document.querySelector('#checkpoint-label');
+    const label = input ? input.value.trim() : '';
+    state.busy = 'checkpoint';
+    state.lastError = null;
+    state.sceneError = null;
+    renderAll();
+    try {
+      const body = label.length > 0 ? { label } : {};
+      const payload = await api('POST', '/api/checkpoint', body);
+      const cp = isPlainObject(payload.checkpoint) ? payload.checkpoint : null;
+      if (isPlainObject(payload.state)) applyServerState(payload.state);
+      await refreshSceneQuiet();
+      // Keep unsaved scene form edits: only the history list changes.
+      appendSystem(
+        'info',
+        `已创建检查点 ${cp?.label ?? label}（${cp?.id ?? '?'} · rev ${cp?.revision ?? '?'} / gen ${cp?.generation ?? '?'}）。`,
+      );
+    } catch (error) {
+      const info = handleError(error, 'checkpoint');
+      appendSystem('error', `创建检查点失败：${info.message}`, { code: info.code });
+      if (info.status === 409) {
+        await refreshStateQuiet();
+        await refreshSceneQuiet();
+        state.imageFailed = false;
+        state.mediaNonce = Date.now();
+      }
+    } finally {
+      state.busy = null;
+      renderAll();
+    }
+  }
+
+  async function restoreCheckpoint(id) {
+    if (state.busy || state.pending) return;
+    if (!(state.connected && state.server)) return;
+    if (typeof id !== 'string' || id.length === 0) return;
+    state.busy = 'restore';
+    state.lastError = null;
+    state.sceneError = null;
+    state.sceneConfirmDelete = null;
+    const previous = { revision: state.server.revision, generation: state.server.generation };
+    const checkpointLabel =
+      state.sceneInfo?.checkpoints?.find((cp) => cp.id === id)?.label ??
+      id;
+    renderAll();
+    try {
+      const payload = await api('POST', '/api/restore', { id });
+      const outcome = isPlainObject(payload.outcome) ? payload.outcome : {};
+      const nextState = isPlainObject(payload.state) ? payload.state : payload;
+      applyServerState(nextState);
+      recordOutcome('restore', outcome, previous);
+      const newRevision = state.server.revision;
+      const resolvedLabel = outcome.checkpoint_label ?? checkpointLabel;
+      state.lastResolution = {
+        kind: 'restored',
+        revision: newRevision,
+        at: new Date().toISOString(),
+        meta: `检查点 ${resolvedLabel} · revision ${previous.revision} → ${newRevision} · generation ${previous.generation} → ${state.server.generation ?? '?'} · replay 可 undo`,
+      };
+      state.sceneFormDirty = false;
+      await refreshSceneQuiet();
+      ensureSceneSelection();
+      if (state.server?.server?.mode !== 'mock') {
+        state.viewMode = 'after';
+        state.imageFailed = false;
+        state.mediaNonce = Date.now();
+      }
+      appendSystem(
+        'warn',
+        `已恢复到检查点 ${resolvedLabel}（${id}）：revision ${previous.revision} → ${newRevision}（revision 前进，不倒退）。`,
+      );
+    } catch (error) {
+      const info = handleError(error, 'restore');
+      appendSystem('error', `恢复检查点失败：${info.message}`, { code: info.code });
+      if (info.status === 409) {
+        await refreshStateQuiet();
+        await refreshSceneQuiet();
+        state.imageFailed = false;
+        state.mediaNonce = Date.now();
+      }
+    } finally {
+      state.busy = null;
+      renderAll();
+      focusComposer();
+    }
+  }
+
+  // ── model switching ────────────────────────────────────────────────────────
+
+  async function switchModel(id) {
+    if (state.busy) return;
+    const target = String(id ?? '').trim();
+    if (!target) return;
+    if (state.aux.models !== 'ready') {
+      renderModelSelector();
+      return;
+    }
+    if (currentModel().id === target) {
+      renderModelSelector();
+      return;
+    }
+    state.busy = 'model';
+    state.lastError = null;
+    renderAll();
+    try {
+      const payload = await api('POST', '/api/model', { id: target });
+      state.modelsData = normalizeModelsPayload(payload);
+      state.aux.models = 'ready';
+      await refreshStateQuiet();
+      await refreshUsageQuiet();
+      const model = currentModel();
+      appendSystem('info', `已切换模型：${model.display_name ?? model.id}（${model.provider}/${model.model} · ${model.status}）。`);
+    } catch (error) {
+      const info = handleError(error, 'model');
+      appendSystem('error', `切换模型失败：${info.message}`, { code: info.code });
+      await refreshModelsQuiet();
+      await refreshStateQuiet();
+    } finally {
+      state.busy = null;
+      renderAll();
+    }
+  }
+
+  // ── direct scene edits: always via POST /api/apply with revision + generation CAS ──
+
+  async function applySceneOps(ops, options = {}) {
+    const {
+      source = 'edit',
+      outcomeKind = 'edited',
+      selectTab = undefined,
+      selectEntityId = undefined,
+      selectMaterialId = undefined,
+      successMessage = '',
+      viewAfter = true,
+    } = options;
+    if (!Array.isArray(ops) || ops.length === 0) return false;
+    if (state.busy) return false;
+    if (state.pending) {
+      state.sceneError = { message: '有待审核变更：请先接受或拒绝，再应用直接编辑。', code: 'E_PENDING' };
+      syncSceneControls();
+      return false;
+    }
+    if (!sceneReady()) {
+      state.sceneError = { message: '场景尚未就绪：/api/scene 不可用或服务离线。', code: 'E_SCENE' };
+      syncSceneControls();
+      return false;
+    }
+
+    state.busy = source;
+    state.lastError = null;
+    state.sceneError = null;
+    state.sceneConfirmDelete = null;
+    const previous = { revision: state.server.revision, generation: state.server.generation };
+    renderAll();
+    try {
+      const payload = await api('POST', '/api/apply', {
+        ops,
+        expected_revision: state.sceneInfo.revision,
+        expected_generation: state.sceneInfo.generation,
+      });
+      const outcome = isPlainObject(payload.outcome) ? payload.outcome : {};
+      applyServerState(payload);
+      recordOutcome('edited', outcome, previous);
+      const newRevision = state.server.revision;
+      state.lastResolution = {
+        kind: outcomeKind,
+        revision: newRevision,
+        at: new Date().toISOString(),
+        meta: `${ops.length} 个操作 · ${typeof outcome.apply_ms === 'number' ? `apply ${outcome.apply_ms} ms · ` : ''}revision ${outcome.revision_before ?? '?'} → ${newRevision} · generation ${outcome.generation_before ?? '?'} → ${outcome.generation_after ?? state.server.generation ?? '?'}`,
+      };
+      state.sceneFormDirty = false;
+      await refreshSceneQuiet();
+      if (selectTab && SCENE_TABS.includes(selectTab)) state.sceneTab = selectTab;
+      if (selectEntityId !== undefined) state.sceneSelection.entityId = selectEntityId;
+      if (selectMaterialId !== undefined) state.sceneSelection.materialId = selectMaterialId;
+      ensureSceneSelection();
+      // The Node mock only has the demo render pair (before=rev 0 / after=rev 1);
+      // it must not pretend a direct edit produced the warm-light demo image.
+      if (viewAfter && state.server?.server?.mode !== 'mock') {
+        state.viewMode = 'after';
+        state.imageFailed = false;
+        state.mediaNonce = Date.now();
+      }
+      appendSystem(
+        'success',
+        successMessage ||
+          `已应用场景编辑：${ops.length} 个操作，revision ${outcome.revision_before ?? '?'} → ${newRevision}。`,
+      );
+      return true;
+    } catch (error) {
+      const info = handleError(error, source);
+      state.sceneError = {
+        message: info.message,
+        code: info.code,
+        hint: info.hint,
+      };
+      const conflict = info.status === 409 || info.code === 'C_REVISION' || info.code === 'C_GENERATION';
+      appendSystem(
+        'error',
+        conflict
+          ? `冲突：${info.message}（已刷新最新场景 / generation，请核对后重试）`
+          : `编辑失败：${info.message}`,
+        { code: info.code },
+      );
+      if (conflict) {
+        await refreshStateQuiet();
+        await refreshSceneQuiet();
+        state.sceneFormDirty = false;
+        state.sceneConfirmDelete = null;
+        state.imageFailed = false;
+        state.mediaNonce = Date.now();
+        ensureSceneSelection();
+      }
+      return false;
+    } finally {
+      state.busy = null;
+      renderAll();
+    }
+  }
+
+  // ── Scene panel helpers (entity / material / settings direct editing) ──────
+
+  function deepClone(value) {
+    return JSON.parse(JSON.stringify(value));
+  }
+
+  function numArrEqual(a, b, tolerance = 1e-9) {
+    if (!Array.isArray(a) || !Array.isArray(b) || a.length !== b.length) return false;
+    return a.every((value, index) => Math.abs(Number(value) - Number(b[index])) <= tolerance);
+  }
+
+  function inputNode(attrs, value) {
+    const node = el('input', attrs);
+    node.value = value === undefined || value === null ? '' : String(value);
+    return node;
+  }
+
+  function selectNode(attrs, options, value) {
+    const node = el('select', attrs);
+    for (const option of options) {
+      const opt = el('option', { value: String(option.value), text: option.label, disabled: option.disabled === true });
+      if (String(option.value) === String(value ?? '')) opt.selected = true;
+      node.append(opt);
+    }
+    node.value = value === undefined || value === null ? '' : String(value);
+    return node;
+  }
+
+  function vecField(label, nameBase, values, options = {}) {
+    const { step = 'any', min = null, max = null, labels = ['X', 'Y', 'Z'] } = options;
+    const inputs = labels.map((axis, index) => {
+      const attrs = {
+        type: 'number',
+        step,
+        name: `${nameBase}-${index}`,
+        'aria-label': `${label} ${axis}`,
+      };
+      if (min !== null) attrs.min = min;
+      if (max !== null) attrs.max = max;
+      return inputNode(attrs, values?.[index] ?? 0);
+    });
+    return el(
+      'div',
+      { class: 'vec-row' },
+      el('span', { class: 'field-label', text: label }),
+      el('div', { class: `vec-inputs${labels.length === 4 ? ' vec4' : ''}` }, inputs),
+    );
+  }
+
+  function readNumber(container, name) {
+    if (!container) return NaN;
+    const node = container.querySelector(`[name="${name}"]`);
+    if (!node) return NaN;
+    const raw = String(node.value ?? '').trim();
+    if (raw === '') return NaN;
+    const value = Number(raw);
+    return Number.isFinite(value) ? value : NaN;
+  }
+
+  function readVec(container, nameBase, length) {
+    if (!container) return null;
+    const out = [];
+    for (let index = 0; index < length; index += 1) {
+      const value = readNumber(container, `${nameBase}-${index}`);
+      if (!Number.isFinite(value)) return null;
+      out.push(value);
+    }
+    return out;
+  }
+
+  function uniqueEntityId(base) {
+    const scene = sceneData() ?? {};
+    const existing = new Set(Object.keys(scene.entities ?? {}));
+    const cleaned = String(base).replace(/[^A-Za-z0-9_-]/g, '_').replace(/^[^A-Za-z_]+/, '') || 'entity';
+    const stem = cleaned.slice(0, 56);
+    if (ID_RE.test(stem) && !existing.has(stem)) return stem;
+    for (let index = 1; index < 10000; index += 1) {
+      const candidate = `${stem}_${index}`;
+      if (ID_RE.test(candidate) && !existing.has(candidate)) return candidate;
+    }
+    return `entity_${Date.now()}`;
+  }
+
+  function uniqueMaterialId(base) {
+    const scene = sceneData() ?? {};
+    const existing = new Set(Object.keys(scene.materials ?? {}));
+    const cleaned = String(base).replace(/[^A-Za-z0-9_-]/g, '_').replace(/^[^A-Za-z_]+/, '') || 'material';
+    const stem = cleaned.slice(0, 56);
+    if (MATERIAL_ID_RE.test(stem) && !existing.has(stem)) return stem;
+    for (let index = 1; index < 10000; index += 1) {
+      const candidate = `${stem}_${index}`;
+      if (MATERIAL_ID_RE.test(candidate) && !existing.has(candidate)) return candidate;
+    }
+    return `material_${Date.now()}`;
+  }
+
+  /** `set settings.active_camera` (falls back to replacing `settings` when the key is absent). */
+  function activeCameraOp(scene, value) {
+    const settings = isPlainObject(scene?.settings) ? scene.settings : {};
+    if (Object.hasOwn(settings, 'active_camera')) {
+      return [{ op: 'set', path: 'settings.active_camera', value }];
+    }
+    return [{ op: 'set', path: 'settings', value: { ...settings, active_camera: value } }];
+  }
+
+  function defaultMaterial(name) {
+    return { base_color: [0.5, 0.55, 0.6, 1], metallic: 0.0, roughness: 0.5, emissive: [0, 0, 0] };
+  }
+
+  /** Ensure a material exists before spawning a mesh that references it. */
+  function ensureMaterialOps(name) {
+    const scene = sceneData() ?? {};
+    const materials = isPlainObject(scene.materials) ? scene.materials : {};
+    if (Object.hasOwn(materials, name)) return [];
+    return [{ op: 'set', path: 'materials', value: { ...materials, [name]: defaultMaterial(name) } }];
+  }
+
+  function preferredMaterial(kind) {
+    const scene = sceneData() ?? {};
+    const materials = Object.keys(scene.materials ?? {});
+    const prefs = { cube: ['red_metal', 'steel'], sphere: ['steel'], plane: ['ground'] }[kind] ?? [];
+    for (const name of prefs) {
+      if (materials.includes(name)) return name;
+    }
+    if (materials.length > 0) return materials[0];
+    return 'default_material';
+  }
+
+  // ── form readers (uncontrolled inputs -> standard ops) ─────────────────────
+
+  function readEntityForm(id) {
+    const scene = sceneData();
+    const container = document.querySelector('#entity-editor');
+    const entity = scene?.entities?.[id];
+    if (!container || !entity) return { ops: [], error: '实体不存在（场景可能已更新）' };
+    const ops = [];
+
+    // 1) name -> rename
+    const name = String(container.querySelector('[name="entity-name"]')?.value ?? '').trim();
+    const baseName = typeof entity.name === 'string' ? entity.name : '';
+    if (name !== baseName) {
+      if (name.length === 0) return { ops: [], error: '名称为空：如需移除实体请用「删除」；名称必须非空。' };
+      ops.push({ op: 'rename', id, name });
+    }
+
+    // 2) transform -> set_transform (only changed vectors)
+    const transform = isPlainObject(entity.transform) ? entity.transform : {};
+    const baseT = Array.isArray(transform.translation) ? transform.translation : [0, 0, 0];
+    const baseR = Array.isArray(transform.rotation_euler_deg) ? transform.rotation_euler_deg : [0, 0, 0];
+    const baseS = Array.isArray(transform.scale) ? transform.scale : [1, 1, 1];
+    const translation = readVec(container, 'translation', 3);
+    const rotation = readVec(container, 'rotation', 3);
+    const scale = readVec(container, 'scale', 3);
+    if (!translation) return { ops: [], error: '平移必须是 3 个有限数字。' };
+    if (!rotation) return { ops: [], error: '旋转必须是 3 个有限数字（度）。' };
+    if (!scale) return { ops: [], error: '缩放必须是 3 个有限数字。' };
+    const transformPatch = {};
+    if (!numArrEqual(translation, baseT)) transformPatch.translation = translation;
+    if (!numArrEqual(rotation, baseR)) transformPatch.rotation_euler_deg = rotation;
+    if (!numArrEqual(scale, baseS)) transformPatch.scale = scale;
+    if (Object.keys(transformPatch).length > 0) ops.push({ op: 'set_transform', id, ...transformPatch });
+
+    // 3) light -> set_light
+    if (isPlainObject(entity.light)) {
+      const baseColor = Array.isArray(entity.light.color) ? entity.light.color : [1, 1, 1];
+      const color = readVec(container, 'light-color', 3);
+      if (!color) return { ops: [], error: '灯光颜色必须是 3 个有限数字。' };
+      if (color.some((value) => value < 0)) return { ops: [], error: '灯光颜色不能为负。' };
+      const intensity = readNumber(container, 'light-intensity');
+      if (!Number.isFinite(intensity) || intensity < 0) return { ops: [], error: '灯光强度必须是 >= 0 的有限数字。' };
+      const lightPatch = {};
+      if (!numArrEqual(color, baseColor)) lightPatch.color = color;
+      if (intensity !== (entity.light.intensity ?? 0)) lightPatch.intensity = intensity;
+      if (Object.keys(lightPatch).length > 0) ops.push({ op: 'set_light', id, ...lightPatch });
+    }
+
+    // 4) mesh -> set existing fields (or whole mesh when a field is absent)
+    if (isPlainObject(entity.mesh)) {
+      const primNode = container.querySelector('[name="mesh-primitive"]');
+      const matNode = container.querySelector('[name="mesh-material"]');
+      const basePrim = entity.mesh.primitive;
+      const baseMat = entity.mesh.material;
+      const prim = primNode ? primNode.value : basePrim;
+      const mat = matNode ? matNode.value : baseMat;
+      if (prim !== basePrim || mat !== baseMat) {
+        if (Object.hasOwn(entity.mesh, 'primitive') && Object.hasOwn(entity.mesh, 'material')) {
+          if (prim !== basePrim) ops.push({ op: 'set', path: `entities.${id}.mesh.primitive`, value: prim });
+          if (mat !== baseMat) ops.push({ op: 'set', path: `entities.${id}.mesh.material`, value: mat });
+        } else {
+          ops.push({ op: 'set', path: `entities.${id}.mesh`, value: { ...entity.mesh, primitive: prim, material: mat } });
+        }
+      }
+    }
+
+    // 5) camera -> set fov/near/far + settings.active_camera
+    if (isPlainObject(entity.camera)) {
+      const cam = entity.camera;
+      const baseFov = cam.fov_deg ?? 50;
+      const baseNear = cam.near ?? 0.1;
+      const baseFar = cam.far ?? 200;
+      const fov = readNumber(container, 'camera-fov');
+      const near = readNumber(container, 'camera-near');
+      const far = readNumber(container, 'camera-far');
+      if (!Number.isFinite(fov) || fov <= 0 || fov >= 180) return { ops: [], error: 'camera.fov_deg 必须在 (0, 180) 内。' };
+      if (!Number.isFinite(near) || near <= 0) return { ops: [], error: 'camera.near 必须 > 0。' };
+      if (!Number.isFinite(far) || far <= near) return { ops: [], error: 'camera.far 必须 > near。' };
+      const camFields = [
+        ['fov_deg', fov, baseFov],
+        ['near', near, baseNear],
+        ['far', far, baseFar],
+      ];
+      for (const [field, value, baseValue] of camFields) {
+        if (value !== baseValue) {
+          if (Object.hasOwn(cam, field)) ops.push({ op: 'set', path: `entities.${id}.camera.${field}`, value });
+          else {
+            // Replace the camera object when the optional field is absent from the scene JSON.
+            ops.push({ op: 'set', path: `entities.${id}.camera`, value: { ...cam, fov_deg: fov, near, far } });
+            break;
+          }
+        }
+      }
+      const activeNode = container.querySelector('[name="camera-active"]');
+      if (activeNode) {
+        const wantActive = Boolean(activeNode.checked);
+        const isActive = scene.settings?.active_camera === id;
+        if (wantActive && !isActive) {
+          ops.push(...activeCameraOp(scene, id));
+        } else if (!wantActive && isActive) {
+          const other =
+            Object.keys(scene.entities ?? {})
+              .filter((eid) => eid !== id && isPlainObject(scene.entities[eid]?.camera))
+              .sort()[0] ?? null;
+          ops.push(...activeCameraOp(scene, other));
+        }
+      }
+    }
+
+    return { ops, error: null };
+  }
+
+  function readMaterialForm(name) {
+    const scene = sceneData();
+    const container = document.querySelector('#material-editor');
+    const material = scene?.materials?.[name];
+    if (!container || !material) return { ops: [], error: '材质不存在（场景可能已更新）' };
+    const base = Array.isArray(material.base_color) ? material.base_color : [1, 1, 1, 1];
+    const baseMetal = material.metallic ?? 0;
+    const baseRough = material.roughness ?? 0.5;
+    const baseEmissive = Array.isArray(material.emissive) ? material.emissive : [0, 0, 0];
+    const color = readVec(container, 'mat-base', 4);
+    if (!color) return { ops: [], error: 'base_color 必须是 4 个有限数字（RGBA，0–1）。' };
+    if (color.some((value) => value < 0 || value > 1)) return { ops: [], error: 'base_color 的每个分量必须在 [0, 1] 内。' };
+    const metallic = readNumber(container, 'mat-metallic');
+    if (!Number.isFinite(metallic) || metallic < 0 || metallic > 1) return { ops: [], error: 'metallic 必须在 [0, 1] 内。' };
+    const roughness = readNumber(container, 'mat-roughness');
+    if (!Number.isFinite(roughness) || roughness <= 0 || roughness > 1) return { ops: [], error: 'roughness 必须在 (0, 1] 内。' };
+    const emissive = readVec(container, 'mat-emissive', 3);
+    if (!emissive) return { ops: [], error: 'emissive 必须是 3 个有限数字。' };
+    if (emissive.some((value) => value < 0)) return { ops: [], error: 'emissive 分量不能为负。' };
+    const patch = {};
+    if (!numArrEqual(color, base)) patch.base_color = color;
+    if (metallic !== baseMetal) patch.metallic = metallic;
+    if (roughness !== baseRough) patch.roughness = roughness;
+    if (!numArrEqual(emissive, baseEmissive)) patch.emissive = emissive;
+    if (Object.keys(patch).length === 0) return { ops: [], error: null };
+    return { ops: [{ op: 'set_material', material: name, ...patch }], error: null };
+  }
+
+  function readSettingsForm() {
+    const scene = sceneData();
+    const container = document.querySelector('#settings-editor');
+    if (!container || !scene) return { ops: [], error: '场景不可用。' };
+    const settings = isPlainObject(scene.settings) ? scene.settings : {};
+    const width = readNumber(container, 'settings-width');
+    const height = readNumber(container, 'settings-height');
+    if (!Number.isInteger(width) || width < 1 || width > 8192) return { ops: [], error: 'width 必须是 1..8192 的整数。' };
+    if (!Number.isInteger(height) || height < 1 || height > 8192) return { ops: [], error: 'height 必须是 1..8192 的整数。' };
+    const activeSelect = container.querySelector('[name="settings-active-camera"]');
+    const rawActive = activeSelect ? activeSelect.value : '';
+    const desiredActive = rawActive === '' ? null : rawActive;
+    const baseActive = settings.active_camera ?? null;
+    const widthChanged = width !== (settings.width ?? 0);
+    const heightChanged = height !== (settings.height ?? 0);
+    const activeChanged = desiredActive !== baseActive;
+    const ops = [];
+    if (activeChanged && !Object.hasOwn(settings, 'active_camera')) {
+      ops.push({
+        op: 'set',
+        path: 'settings',
+        value: { ...settings, width, height, active_camera: desiredActive },
+      });
+      return { ops, error: null };
+    }
+    if (widthChanged) ops.push({ op: 'set', path: 'settings.width', value: width });
+    if (heightChanged) ops.push({ op: 'set', path: 'settings.height', value: height });
+    if (activeChanged) ops.push({ op: 'set', path: 'settings.active_camera', value: desiredActive });
+    return { ops, error: null };
+  }
+
+  // ── scene panel builders ───────────────────────────────────────────────────
+
+  function getFilteredEntities() {
+    const scene = sceneData();
+    if (!scene) return [];
+    const query = state.sceneFilter.query.trim().toLowerCase();
+    const typeFilter = state.sceneFilter.type;
+    return Object.keys(scene.entities ?? {})
+      .map((id) => ({ id, entity: scene.entities[id] }))
+      .filter(({ id, entity }) => {
+        const type = entityType(entity);
+        if (typeFilter !== 'all' && type !== typeFilter) return false;
+        if (query.length === 0) return true;
+        const haystack = [id, entity.name ?? '', ...(Array.isArray(entity.tags) ? entity.tags : [])]
+          .join(' ')
+          .toLowerCase();
+        return haystack.includes(query);
+      })
+      .sort((a, b) => {
+        const typeOrder = { mesh: 0, light: 1, camera: 2, empty: 3 };
+        const ta = typeOrder[entityType(a.entity)] ?? 9;
+        const tb = typeOrder[entityType(b.entity)] ?? 9;
+        if (ta !== tb) return ta - tb;
+        return a.id.localeCompare(b.id);
+      });
+  }
+
+  function buildEntityRows() {
+    const rows = getFilteredEntities();
+    if (rows.length === 0) {
+      return el('p', { class: 'scene-empty', text: '没有匹配的实体（可清空搜索 / 类型筛选）。' });
+    }
+    return el(
+      'ul',
+      { class: 'entity-list', id: 'entity-list' },
+      rows.map(({ id, entity }) => {
+        const type = entityType(entity);
+        const tags = Array.isArray(entity.tags) ? entity.tags : [];
+        const name = entity.name || id;
+        const selected = state.sceneSelection.entityId === id;
+        return el(
+          'li',
+          {},
+          el(
+            'button',
+            {
+              type: 'button',
+              class: `entity-row${selected ? ' is-selected' : ''}`,
+              'data-entity-id': id,
+              'aria-pressed': String(selected),
+              title: `${name} (${id}) · ${entityTypeLabel(entity)}${tags.length > 0 ? ` · tags: ${tags.join(', ')}` : ''}`,
+              onclick: () => selectEntity(id),
+            },
+            el('span', { class: 'entity-type', dataset: { type }, text: entityTypeLabel(entity) }),
+            el(
+              'span',
+              { class: 'entity-main' },
+              el('span', { class: 'entity-name', text: name }),
+              el('span', { class: 'entity-id', text: id }),
+            ),
+            tags.length > 0
+              ? el(
+                  'span',
+                  { class: 'entity-tags' },
+                  tags.slice(0, 2).map((tag) => el('span', { class: `mini-tag${tag === 'hero' ? ' hero' : ''}`, text: tag })),
+                )
+              : null,
+          ),
+        );
+      }),
+    );
+  }
+
+  function buildEntityEditor(id) {
+    const scene = sceneData();
+    const entity = scene?.entities?.[id];
+    if (!entity) {
+      return el('div', { class: 'prop-editor' }, el('p', { class: 'scene-empty', text: '选择一个实体以编辑属性。' }));
+    }
+    const type = entityType(entity);
+    const transform = isPlainObject(entity.transform) ? entity.transform : {};
+    const canDeleteActiveCamera = scene.settings?.active_camera === id;
+
+    const parts = [];
+    parts.push(
+      el(
+        'div',
+        { class: 'prop-head' },
+        el(
+          'div',
+          { class: 'prop-head-main' },
+          el('span', { class: 'entity-type', dataset: { type }, text: entityTypeLabel(entity) }),
+          el('span', { class: 'prop-id', text: id }),
+        ),
+        el(
+          'div',
+          { class: 'prop-actions' },
+          el('button', {
+            type: 'button',
+            class: 'btn btn-xs btn-ghost scene-action-btn',
+            id: 'entity-copy-btn',
+            title: '复制该实体（spawn 新 id；保留组件与材质，移除 hero 标签、相机不激活）',
+            onclick: () => duplicateEntity(id),
+          }, '复制'),
+          el('button', {
+            type: 'button',
+            class: 'btn btn-xs btn-danger-ghost scene-action-btn',
+            id: 'entity-delete-btn',
+            title: '删除该实体（若为活动相机则同时清理 active_camera）',
+            onclick: (event) => requestDeleteEntity(id, event.currentTarget),
+          }, '删除'),
+        ),
+      ),
+    );
+
+    parts.push(
+      el(
+        'div',
+        { class: 'field-row' },
+        el('span', { class: 'field-label', text: '名称' }),
+        inputNode(
+          {
+            type: 'text',
+            name: 'entity-name',
+            maxlength: '80',
+            placeholder: '显示名称',
+            autocomplete: 'off',
+            spellcheck: 'false',
+            'aria-label': '实体名称',
+          },
+          entity.name ?? '',
+        ),
+      ),
+    );
+
+    parts.push(
+      el(
+        'div',
+        { class: 'prop-section' },
+        el('span', { class: 'prop-section-title', text: 'TRANSFORM' }),
+        vecField('平移 xyz', 'translation', transform.translation ?? [0, 0, 0], { step: '0.01' }),
+        vecField('旋转 deg', 'rotation', transform.rotation_euler_deg ?? [0, 0, 0], { step: '1' }),
+        vecField('缩放 xyz', 'scale', transform.scale ?? [1, 1, 1], { step: '0.01' }),
+      ),
+    );
+
+    if (isPlainObject(entity.light)) {
+      const light = entity.light;
+      parts.push(
+        el(
+          'div',
+          { class: 'prop-section' },
+          el('span', { class: 'prop-section-title', text: `LIGHT · ${light.type === 'point' ? 'POINT' : 'DIRECTIONAL'}` }),
+          vecField('颜色 rgb', 'light-color', light.color ?? [1, 1, 1], { step: '0.01', min: '0' }),
+          el(
+            'div',
+            { class: 'field-row' },
+            el('span', { class: 'field-label', text: '强度' }),
+            inputNode({ type: 'number', step: 'any', min: '0', name: 'light-intensity', 'aria-label': '灯光强度' }, light.intensity ?? 1),
+          ),
+        ),
+      );
+    }
+
+    if (isPlainObject(entity.mesh)) {
+      const mesh = entity.mesh;
+      const primitives = PRIMITIVES.includes(mesh.primitive) ? PRIMITIVES : [...PRIMITIVES, mesh.primitive];
+      const materialIds = Object.keys(scene.materials ?? {}).sort();
+      const materialOptions = materialIds.map((name) => ({ value: name, label: name }));
+      if (!materialIds.includes(mesh.material)) {
+        materialOptions.unshift({ value: mesh.material, label: `${mesh.material}（缺失材质）` });
+      }
+      parts.push(
+        el(
+          'div',
+          { class: 'prop-section' },
+          el('span', { class: 'prop-section-title', text: 'MESH' }),
+          el(
+            'div',
+            { class: 'field-row' },
+            el('span', { class: 'field-label', text: 'primitive' }),
+            selectNode(
+              { name: 'mesh-primitive', 'aria-label': 'mesh primitive' },
+              primitives.map((value) => ({ value, label: value })),
+              mesh.primitive,
+            ),
+          ),
+          el(
+            'div',
+            { class: 'field-row' },
+            el('span', { class: 'field-label', text: 'material' }),
+            selectNode({ name: 'mesh-material', 'aria-label': 'mesh material' }, materialOptions, mesh.material),
+          ),
+        ),
+      );
+    }
+
+    if (isPlainObject(entity.camera)) {
+      const cam = entity.camera;
+      const activeBox = el('input', { type: 'checkbox', name: 'camera-active', id: 'camera-active' });
+      activeBox.checked = scene.settings?.active_camera === id;
+      parts.push(
+        el(
+          'div',
+          { class: 'prop-section' },
+          el('span', { class: 'prop-section-title', text: 'CAMERA' }),
+          el(
+            'div',
+            { class: 'field-row' },
+            el('span', { class: 'field-label', text: 'fov deg' }),
+            inputNode({ type: 'number', step: '1', min: '1', max: '179', name: 'camera-fov', 'aria-label': '相机 fov' }, cam.fov_deg ?? 50),
+          ),
+          el(
+            'div',
+            { class: 'field-row' },
+            el('span', { class: 'field-label', text: 'near' }),
+            inputNode({ type: 'number', step: '0.01', min: '0.001', name: 'camera-near', 'aria-label': '相机 near' }, cam.near ?? 0.1),
+          ),
+          el(
+            'div',
+            { class: 'field-row' },
+            el('span', { class: 'field-label', text: 'far' }),
+            inputNode({ type: 'number', step: '1', min: '1', name: 'camera-far', 'aria-label': '相机 far' }, cam.far ?? 200),
+          ),
+          el('label', { class: 'field-inline' }, activeBox, el('span', { text: '激活为当前相机（settings.active_camera）' })),
+          el('p', { class: 'field-note', text: '相机的“激活”通过 settings.active_camera 表达；关掉时会切到另一台相机或回退为自动。' }),
+        ),
+      );
+    }
+
+    if (type === 'empty') {
+      parts.push(el('p', { class: 'field-note', text: '该实体没有 mesh / light / camera 组件，仅可编辑名称与 transform。' }));
+    }
+
+    parts.push(el('p', { class: 'prop-error', id: 'entity-form-error', hidden: true }));
+    parts.push(
+      el(
+        'div',
+        { class: 'prop-footer' },
+        el('button', {
+          type: 'button',
+          class: 'btn btn-primary',
+          id: 'entity-apply-btn',
+          title: '把修改组装为 ops 并通过 POST /api/apply 提交（expected_revision + expected_generation）',
+          onclick: () => applyEntityEdit(id),
+        }, '应用更改'),
+        el('button', { type: 'button', class: 'btn', id: 'entity-reset-btn', title: '还原为服务端当前值', onclick: () => resetSceneForm() }, '重置'),
+        canDeleteActiveCamera ? el('span', { class: 'field-note', text: '活动相机：删除时会自动清理 active_camera' }) : null,
+      ),
+    );
+
+    return el('div', { class: 'prop-editor', id: 'entity-editor', 'data-entity-id': id }, parts);
+  }
+
+  function buildSceneEntitiesTab() {
+    const searchInput = inputNode(
+      {
+        type: 'search',
+        id: 'entity-search',
+        placeholder: '搜索 name / id / 标签',
+        autocomplete: 'off',
+        spellcheck: 'false',
+        'aria-label': '搜索实体（name / id / 标签）',
+      },
+      state.sceneFilter.query,
+    );
+    const typeSelect = selectNode(
+      { id: 'entity-type-filter', 'aria-label': '按类型筛选实体' },
+      [
+        { value: 'all', label: '全部类型' },
+        { value: 'mesh', label: '网格 mesh' },
+        { value: 'light', label: '灯光 light' },
+        { value: 'camera', label: '相机 camera' },
+      ],
+      state.sceneFilter.type,
+    );
+    const addButtons = [
+      ['cube', '+ 立方体', '添加立方体（mesh: cube）'],
+      ['sphere', '+ 球', '添加球体（mesh: sphere）'],
+      ['plane', '+ 平面', '添加平面（mesh: plane）'],
+      ['directional', '+ 方向光', '添加方向光（directional light）'],
+      ['point', '+ 点光', '添加点光（point light）'],
+      ['camera', '+ 相机', '添加相机（并设为 active_camera）'],
+    ].map(([kind, label, title]) =>
+      el(
+        'button',
+        {
+          type: 'button',
+          class: 'add-btn scene-action-btn',
+          'data-add-kind': kind,
+          title: `${title} — spawn 标准 op`,
+          onclick: () => addEntity(kind),
+        },
+        label,
+      ),
+    );
+    return el(
+      'div',
+      { class: 'scene-tab-panel', id: 'scene-tab-entities' },
+      el('div', { class: 'scene-toolbar' }, searchInput, typeSelect),
+      el('div', { class: 'add-grid' }, addButtons),
+      el('div', { id: 'entity-list-container' }, buildEntityRows()),
+      buildEntityEditor(state.sceneSelection.entityId),
+    );
+  }
+
+  function buildMaterialEditor(name) {
+    const scene = sceneData();
+    const material = scene?.materials?.[name];
+    if (!material) {
+      return el('div', { class: 'prop-editor' }, el('p', { class: 'scene-empty', text: '选择或新建一个材质以编辑属性。' }));
+    }
+    const color = Array.isArray(material.base_color) ? material.base_color : [1, 1, 1, 1];
+    const emissive = Array.isArray(material.emissive) ? material.emissive : [0, 0, 0];
+    const used = Object.values(scene.entities ?? {}).filter((entity) => entity?.mesh?.material === name).length;
+    return el(
+      'div',
+      { class: 'prop-editor', id: 'material-editor', 'data-material-id': name },
+      el(
+        'div',
+        { class: 'prop-head' },
+        el(
+          'div',
+          { class: 'prop-head-main' },
+          el('span', { class: 'mat-swatch', style: { background: `rgb(${Math.round(color[0] * 255)}, ${Math.round(color[1] * 255)}, ${Math.round(color[2] * 255)})` } }),
+          el('span', { class: 'prop-id', text: name }),
+        ),
+        el('span', { class: 'field-note', text: `${used} 个实体引用` }),
+      ),
+      el(
+        'div',
+        { class: 'prop-section' },
+        el('span', { class: 'prop-section-title', text: 'MATERIAL' }),
+        vecField('base RGBA', 'mat-base', color, { step: '0.01', min: '0', max: '1', labels: ['R', 'G', 'B', 'A'] }),
+        el(
+          'div',
+          { class: 'field-row' },
+          el('span', { class: 'field-label', text: 'metallic' }),
+          inputNode({ type: 'number', step: '0.01', min: '0', max: '1', name: 'mat-metallic', 'aria-label': '材质 metallic' }, material.metallic ?? 0),
+        ),
+        el(
+          'div',
+          { class: 'field-row' },
+          el('span', { class: 'field-label', text: 'roughness' }),
+          inputNode({ type: 'number', step: '0.01', min: '0.01', max: '1', name: 'mat-roughness', 'aria-label': '材质 roughness' }, material.roughness ?? 0.5),
+        ),
+        vecField('emissive', 'mat-emissive', emissive, { step: '0.01', min: '0' }),
+      ),
+      el('p', { class: 'field-note', text: 'base_color 分量 0–1；metallic ∈ [0,1]；roughness ∈ (0,1]；emissive ≥ 0。修改会通过 set_material 影响所有引用该材质的实体。' }),
+      el('p', { class: 'prop-error', id: 'material-form-error', hidden: true }),
+      el(
+        'div',
+        { class: 'prop-footer' },
+        el('button', {
+          type: 'button',
+          class: 'btn btn-primary',
+          id: 'material-apply-btn',
+          title: '把修改组装为 set_material 并通过 POST /api/apply 提交',
+          onclick: () => applyMaterialEdit(name),
+        }, '应用更改'),
+        el('button', { type: 'button', class: 'btn', id: 'material-reset-btn', title: '还原为服务端当前值', onclick: () => resetSceneForm() }, '重置'),
+      ),
+    );
+  }
+
+  function buildSceneMaterialsTab() {
+    const scene = sceneData();
+    const names = Object.keys(scene.materials ?? {}).sort();
+    const rows =
+      names.length > 0
+        ? el(
+            'ul',
+            { class: 'material-list', id: 'material-list' },
+            names.map((name) => {
+              const material = scene.materials[name] ?? {};
+              const color = Array.isArray(material.base_color) ? material.base_color : [0.5, 0.5, 0.5, 1];
+              const used = Object.values(scene.entities ?? {}).filter((entity) => entity?.mesh?.material === name).length;
+              return el(
+                'li',
+                {},
+                el(
+                  'button',
+                  {
+                    type: 'button',
+                    class: `material-row${state.sceneSelection.materialId === name ? ' is-selected' : ''}`,
+                    'data-material-id': name,
+                    'aria-pressed': String(state.sceneSelection.materialId === name),
+                    title: `${name} · ${used} 个实体引用`,
+                    onclick: () => selectMaterial(name),
+                  },
+                  el('span', {
+                    class: 'mat-swatch',
+                    style: {
+                      background: `rgb(${Math.round((color[0] ?? 0) * 255)}, ${Math.round((color[1] ?? 0) * 255)}, ${Math.round((color[2] ?? 0) * 255)})`,
+                    },
+                  }),
+                  el(
+                    'span',
+                    { class: 'entity-main' },
+                    el('span', { class: 'entity-name', text: name }),
+                    el('span', { class: 'entity-id', text: `${used} 个实体引用` }),
+                  ),
+                ),
+              );
+            }),
+          )
+        : el('p', { class: 'scene-empty', text: '当前场景没有材质。可在下面新建一个。' });
+
+    const newRow = el(
+      'div',
+      { class: 'scene-toolbar' },
+      inputNode(
+        {
+          type: 'text',
+          id: 'new-material-name',
+          placeholder: '新材质 id（可选）',
+          maxlength: '64',
+          autocomplete: 'off',
+          spellcheck: 'false',
+          'aria-label': '新材质 id',
+        },
+        '',
+      ),
+      el(
+        'button',
+        {
+          type: 'button',
+          class: 'btn btn-xs btn-primary scene-action-btn',
+          id: 'material-create-btn',
+          title: '通过 set 整个 materials 映射新建材质',
+          onclick: () => createMaterial(),
+        },
+        '＋ 新建',
+      ),
+    );
+
+    return el(
+      'div',
+      { class: 'scene-tab-panel', id: 'scene-tab-materials' },
+      rows,
+      newRow,
+      buildMaterialEditor(state.sceneSelection.materialId),
+      el('p', { class: 'field-note', text: '新建材质使用 set 整个 materials 映射；已有材质编辑使用 set_material。' }),
+    );
+  }
+
+  function buildSceneSettingsTab() {
+    const scene = sceneData();
+    const settings = isPlainObject(scene.settings) ? scene.settings : {};
+    const cameraIds = Object.keys(scene.entities ?? {})
+      .filter((id) => isPlainObject(scene.entities[id]?.camera))
+      .sort();
+    const active = settings.active_camera ?? '';
+    const cameraOptions = [
+      { value: '', label: '自动（无显式 active_camera）' },
+      ...cameraIds.map((id) => ({ value: id, label: `${scene.entities[id]?.name ?? id} (${id})` })),
+    ];
+    const isMock = state.server?.server?.mode === 'mock';
+    return el(
+      'div',
+      { class: 'scene-tab-panel', id: 'scene-tab-settings' },
+      el(
+        'div',
+        { class: 'prop-editor', id: 'settings-editor', style: { borderTop: '0', paddingTop: '0' } },
+        el(
+          'div',
+          { class: 'prop-section' },
+          el('span', { class: 'prop-section-title', text: 'RENDER SETTINGS' }),
+          el(
+            'div',
+            { class: 'field-row' },
+            el('span', { class: 'field-label', text: 'width' }),
+            inputNode({ type: 'number', step: '1', min: '1', max: '8192', name: 'settings-width', 'aria-label': '渲染宽度' }, settings.width ?? 640),
+          ),
+          el(
+            'div',
+            { class: 'field-row' },
+            el('span', { class: 'field-label', text: 'height' }),
+            inputNode({ type: 'number', step: '1', min: '1', max: '8192', name: 'settings-height', 'aria-label': '渲染高度' }, settings.height ?? 360),
+          ),
+          el(
+            'div',
+            { class: 'field-row' },
+            el('span', { class: 'field-label', text: 'active cam' }),
+            selectNode(
+              { name: 'settings-active-camera', 'aria-label': '活动相机' },
+              cameraOptions,
+              active,
+            ),
+          ),
+        ),
+        el('p', {
+          class: 'field-note',
+          text: isMock
+            ? 'mock：宽高（1..8192）会通过 set settings.width/height 更新场景，但不会重渲染演示图；真实后端会按新分辨率重新渲染并生成 diff。'
+            : '真实后端：修改 width/height 会以新分辨率重渲染 before/after（同尺寸后计算 diff）；提交前渲染失败不会改变状态。',
+        }),
+        el('p', { class: 'prop-error', id: 'settings-form-error', hidden: true }),
+        el(
+          'div',
+          { class: 'prop-footer' },
+          el('button', {
+            type: 'button',
+            class: 'btn btn-primary',
+            id: 'settings-apply-btn',
+            title: '通过 set settings.* 提交（expected_revision + expected_generation）',
+            onclick: () => applySettingsEdit(),
+          }, '应用设置'),
+          el('button', { type: 'button', class: 'btn', id: 'settings-reset-btn', title: '还原为服务端当前值', onclick: () => resetSceneForm() }, '重置'),
+        ),
+      ),
+      el('p', { class: 'field-note', text: 'active_camera 指向带 camera 组件的实体；设为“自动”时使用场景中 active 标记的相机（无显式指定）。' }),
+    );
+  }
+
+  function renderScenePanel(force = false) {
+    if (!els.sceneBody) return;
+    if (state.sceneFormDirty && !force) {
+      syncSceneControls();
+      return;
+    }
+    for (const tab of els.sceneTabs) {
+      const selected = tab.dataset.sceneTab === state.sceneTab;
+      tab.setAttribute('aria-selected', String(selected));
+      tab.tabIndex = selected ? 0 : -1;
+    }
+    const body = els.sceneBody;
+    body.replaceChildren();
+
+    if (!state.connected) {
+      body.append(el('p', { class: 'scene-hint warn', text: '服务离线：无法读取 /api/scene。点击右上角「刷新」重连。' }));
+      syncSceneControls();
+      return;
+    }
+    if (!state.sceneInfo || state.aux.scene === 'pending') {
+      body.append(el('p', { class: 'scene-hint', text: '正在读取 /api/scene…' }));
+      syncSceneControls();
+      return;
+    }
+    if (state.aux.scene !== 'ready') {
+      body.append(
+        el('p', {
+          class: 'scene-hint warn',
+          text: '当前后端未提供 /api/scene（v2 契约）：无法直接编辑场景 / 查看实体与材质。请使用 v2 后端（nx-studio-server）或 Node mock。',
+        }),
+      );
+      body.append(el('p', { class: 'scene-hint', text: '提示输入与审核仍可用；直接编辑、历史检查点、模型切换需要 v2 端点。' }));
+      syncSceneControls();
+      return;
+    }
+
+    ensureSceneSelection();
+    if (state.sceneTab === 'materials') body.append(buildSceneMaterialsTab());
+    else if (state.sceneTab === 'settings') body.append(buildSceneSettingsTab());
+    else body.append(buildSceneEntitiesTab());
+
+    if (state.server?.server?.mode === 'mock') {
+      body.append(
+        el('p', {
+          class: 'field-note',
+          text: 'mock：编辑会更新场景 / 日志 / revision / generation，但渲染图仍是 nx_demo 演示对，不会重渲染；真实后端会按新场景重渲染 before / after / diff。',
+        }),
+      );
+    }
+    syncSceneControls();
+  }
+
+  function syncSceneControls() {
+    if (!els.sceneBody) return;
+    const locked = sceneLocked();
+    let lockText = '';
+    if (!state.connected || !state.server) lockText = '服务离线：启动 Studio 服务后刷新。';
+    else if (state.pending) lockText = '有待审核变更：先接受或拒绝，再应用直接编辑。';
+    else if (state.busy === 'prompt') lockText = `${currentModel().display_name || '模型'} 正在生成计划…`;
+    else if (state.busy === 'edit') lockText = '正在提交场景编辑（POST /api/apply）…';
+    else if (state.busy) lockText = `正在处理（${state.busy}）…`;
+    else if (state.aux.scene !== 'ready' || !state.sceneInfo) lockText = '场景数据不可用：直接编辑已禁用。';
+    if (els.sceneLockNote) {
+      els.sceneLockNote.hidden = lockText.length === 0;
+      els.sceneLockNote.textContent = lockText;
+    }
+    for (const node of els.sceneBody.querySelectorAll('.scene-action-btn')) {
+      node.disabled = locked || state.aux.scene !== 'ready';
+    }
+    const errorNode = document.querySelector('#scene-error');
+    if (errorNode) {
+      if (state.sceneError) {
+        errorNode.hidden = false;
+        errorNode.textContent = state.sceneError.hint
+          ? `${state.sceneError.message}（提示：${state.sceneError.hint}）`
+          : state.sceneError.message;
+      } else {
+        errorNode.hidden = true;
+        errorNode.textContent = '';
+      }
+    }
+    updateSceneApplyButtons();
+  }
+
+  function updateSceneApplyButtons() {
+    const locked = sceneLocked();
+    const unavailable = state.aux.scene !== 'ready' || !state.sceneInfo;
+    const syncBtn = (selector, result, idleLabel, busyLabel) => {
+      const btn = document.querySelector(selector);
+      if (!btn) return;
+      const fieldError = result?.error;
+      const hasOps = Boolean(result && !fieldError && Array.isArray(result.ops) && result.ops.length > 0);
+      btn.disabled = locked || unavailable || !hasOps;
+      btn.textContent = hasOps ? `${idleLabel} (${result.ops.length})` : idleLabel;
+      btn.title = fieldError
+        ? fieldError
+        : hasOps
+          ? `${busyLabel} · 将 ${result.ops.length} 个标准 ops 提交到 POST /api/apply（expected_revision + expected_generation）`
+          : '没有改动；修改表单后启用';
+    };
+    if (document.querySelector('#entity-editor')) {
+      syncBtn(
+        '#entity-apply-btn',
+        readEntityForm(state.sceneSelection.entityId),
+        '应用更改',
+        '提交实体编辑',
+      );
+    }
+    if (document.querySelector('#material-editor')) {
+      syncBtn('#material-apply-btn', readMaterialForm(state.sceneSelection.materialId), '应用更改', '提交材质编辑');
+    }
+    if (document.querySelector('#settings-editor')) {
+      syncBtn('#settings-apply-btn', readSettingsForm(), '应用设置', '提交设置修改');
+    }
+    for (const selector of ['#entity-reset-btn', '#material-reset-btn', '#settings-reset-btn']) {
+      const btn = document.querySelector(selector);
+      if (btn) btn.disabled = locked || unavailable;
+    }
+  }
+
+  function updateEntityListDom() {
+    const container = document.querySelector('#entity-list-container');
+    if (!container) return;
+    container.replaceChildren(buildEntityRows());
+  }
+
+  function onSceneInput(event) {
+    const target = event.target;
+    if (!target || typeof target.closest !== 'function') return;
+    if (target.id === 'entity-search') {
+      state.sceneFilter.query = target.value;
+      updateEntityListDom();
+      return;
+    }
+    if (target.id === 'entity-type-filter') {
+      state.sceneFilter.type = target.value;
+      updateEntityListDom();
+      return;
+    }
+    if (target.closest('#scene-body')) {
+      if (target.id !== 'new-material-name') state.sceneFormDirty = true;
+      updateSceneApplyButtons();
+    }
+  }
+
+  function showFormError(selector, message) {
+    const node = document.querySelector(selector);
+    if (!node) return;
+    node.hidden = !message;
+    node.textContent = message || '';
+  }
+
+  // ── scene action handlers ──────────────────────────────────────────────────
+
+  function selectEntity(id) {
+    const scene = sceneData();
+    if (!scene?.entities?.[id]) return;
+    state.sceneSelection.entityId = id;
+    state.sceneTab = 'entities';
+    state.sceneError = null;
+    state.sceneConfirmDelete = null;
+    state.sceneFormDirty = false;
+    renderScenePanel(true);
+  }
+
+  function selectMaterial(name) {
+    const scene = sceneData();
+    if (!scene?.materials?.[name]) return;
+    state.sceneSelection.materialId = name;
+    state.sceneTab = 'materials';
+    state.sceneError = null;
+    state.sceneFormDirty = false;
+    renderScenePanel(true);
+  }
+
+  function setSceneTab(tab) {
+    if (!SCENE_TABS.includes(tab) || state.sceneTab === tab) return;
+    state.sceneTab = tab;
+    state.sceneError = null;
+    state.sceneConfirmDelete = null;
+    state.sceneFormDirty = false;
+    renderScenePanel(true);
+  }
+
+  function resetSceneForm() {
+    state.sceneError = null;
+    state.sceneConfirmDelete = null;
+    state.sceneFormDirty = false;
+    showFormError('#entity-form-error', '');
+    showFormError('#material-form-error', '');
+    showFormError('#settings-form-error', '');
+    renderScenePanel(true);
+  }
+
+  function addEntity(kind) {
+    if (state.busy || state.pending) return;
+    if (!sceneReady()) {
+      state.sceneError = { message: '场景尚未就绪，无法添加实体。', code: 'E_SCENE' };
+      syncSceneControls();
+      return;
+    }
+    const specs = {
+      cube: {
+        base: 'cube',
+        label: '立方体',
+        make: (material) => ({
+          name: 'Cube',
+          tags: ['studio'],
+          mesh: { primitive: 'cube', material, cast_shadow: true },
+          transform: { translation: [0.8, 1.0, 0.0], scale: [1, 1, 1] },
+        }),
+      },
+      sphere: {
+        base: 'sphere',
+        label: '球体',
+        make: (material) => ({
+          name: 'Sphere',
+          tags: ['studio'],
+          mesh: { primitive: 'sphere', material, cast_shadow: true },
+          transform: { translation: [1.6, 0.8, 0.4], scale: [1, 1, 1] },
+        }),
+      },
+      plane: {
+        base: 'plane',
+        label: '平面',
+        make: (material) => ({
+          name: 'Plane',
+          tags: ['studio'],
+          mesh: { primitive: 'plane', material, cast_shadow: false },
+          transform: { translation: [0, 0, -1.5], scale: [5, 1, 5] },
+        }),
+      },
+      directional: {
+        base: 'directional_light',
+        label: '方向光',
+        make: () => ({
+          name: 'Directional Light',
+          tags: ['studio', 'light'],
+          light: { type: 'directional', color: [1.0, 0.94, 0.86], intensity: 10000 },
+          transform: { rotation_euler_deg: [-45, 30, 0] },
+        }),
+      },
+      point: {
+        base: 'point_light',
+        label: '点光',
+        make: () => ({
+          name: 'Point Light',
+          tags: ['studio', 'light'],
+          light: { type: 'point', color: [1.0, 0.86, 0.7], intensity: 1200, range: 8 },
+          transform: { translation: [0, 2.5, 0] },
+        }),
+      },
+      camera: {
+        base: 'camera',
+        label: '相机',
+        make: () => ({
+          name: 'Camera',
+          tags: ['studio', 'camera'],
+          camera: { fov_deg: 50, near: 0.1, far: 200, active: true },
+          transform: { translation: [2.5, 1.8, 5.0] },
+        }),
+      },
+    };
+    const spec = specs[kind];
+    if (!spec) return;
+    const scene = sceneData();
+    const newId = uniqueEntityId(spec.base);
+    const isMesh = kind === 'cube' || kind === 'sphere' || kind === 'plane';
+    const material = isMesh ? preferredMaterial(kind) : undefined;
+    const ops = [];
+    if (isMesh) ops.push(...ensureMaterialOps(material));
+    ops.push({ op: 'spawn', id: newId, entity: spec.make(material) });
+    if (kind === 'camera') ops.push(...activeCameraOp(scene, newId));
+    state.sceneError = null;
+    applySceneOps(ops, {
+      source: 'edit',
+      outcomeKind: 'edited',
+      selectTab: 'entities',
+      selectEntityId: newId,
+      successMessage: `已添加${spec.label}实体 ${newId}（spawn${kind === 'camera' ? ' + set settings.active_camera' : isMesh ? ' + 材质引用' : ''}）。`,
+    }).then((ok) => {
+      if (ok) renderScenePanel(true);
+    });
+  }
+
+  function duplicateEntity(id) {
+    if (state.busy || state.pending || !sceneReady()) return;
+    const scene = sceneData();
+    const entity = scene?.entities?.[id];
+    if (!entity) return;
+    const newId = uniqueEntityId(`${id}_copy`);
+    const copy = deepClone(entity);
+    const tags = (Array.isArray(copy.tags) ? copy.tags : []).filter((tag) => tag !== 'hero');
+    copy.tags = [...new Set([...tags, 'copy'])];
+    if (typeof copy.name === 'string' && copy.name.trim().length > 0) copy.name = `${copy.name} Copy`;
+    if (isPlainObject(copy.camera)) copy.camera = { ...copy.camera, active: false };
+    const ops = [{ op: 'spawn', id: newId, entity: copy }];
+    state.sceneError = null;
+    applySceneOps(ops, {
+      source: 'edit',
+      outcomeKind: 'edited',
+      selectTab: 'entities',
+      selectEntityId: newId,
+      successMessage: `已复制实体：${id} → ${newId}（spawn）。`,
+    }).then((ok) => {
+      if (ok) renderScenePanel(true);
+    });
+  }
+
+  function requestDeleteEntity(id, btn) {
+    if (state.busy || state.pending || !sceneReady()) return;
+    if (state.sceneConfirmDelete === id) {
+      state.sceneConfirmDelete = null;
+      deleteEntity(id);
+      return;
+    }
+    state.sceneConfirmDelete = id;
+    if (btn) {
+      btn.textContent = '确认删除';
+      btn.classList.remove('btn-danger-ghost');
+      btn.classList.add('btn-danger');
+      btn.title = '再次点击确认删除（4 秒后自动取消）';
+    }
+    setTimeout(() => {
+      if (state.sceneConfirmDelete === id && btn && btn.isConnected) {
+        state.sceneConfirmDelete = null;
+        btn.textContent = '删除';
+        btn.classList.remove('btn-danger');
+        btn.classList.add('btn-danger-ghost');
+        btn.title = '删除该实体（若为活动相机则同时清理 active_camera）';
+      }
+    }, 4000);
+  }
+
+  function deleteEntity(id) {
+    if (state.busy || state.pending || !sceneReady()) return;
+    const scene = sceneData();
+    const entity = scene?.entities?.[id];
+    if (!entity) return;
+    const wasActiveCamera = scene.settings?.active_camera === id;
+    const ops = [{ op: 'delete', id }];
+    if (wasActiveCamera) {
+      const other =
+        Object.keys(scene.entities ?? {})
+          .filter((eid) => eid !== id && isPlainObject(scene.entities[eid]?.camera))
+          .sort()[0] ?? null;
+      ops.push(...activeCameraOp(scene, other));
+    }
+    const remaining = Object.keys(scene.entities ?? {})
+      .filter((eid) => eid !== id)
+      .sort();
+    const nextId = remaining.includes('hero_cube') ? 'hero_cube' : (remaining[0] ?? null);
+    state.sceneError = null;
+    state.sceneConfirmDelete = null;
+    applySceneOps(ops, {
+      source: 'edit',
+      outcomeKind: 'edited',
+      selectTab: 'entities',
+      selectEntityId: nextId,
+      successMessage: `已删除实体 ${id}${wasActiveCamera ? '（同时更新 settings.active_camera）' : ''}。`,
+    }).then((ok) => {
+      if (ok) renderScenePanel(true);
+    });
+  }
+
+  function applyEntityEdit(id) {
+    if (state.busy) return;
+    if (state.pending) {
+      state.sceneError = { message: '有待审核变更：请先接受或拒绝，再应用直接编辑。', code: 'E_PENDING' };
+      syncSceneControls();
+      return;
+    }
+    if (!sceneReady()) {
+      state.sceneError = { message: '场景尚未就绪：/api/scene 不可用或服务离线。', code: 'E_SCENE' };
+      syncSceneControls();
+      return;
+    }
+    const result = readEntityForm(id);
+    if (result.error) {
+      showFormError('#entity-form-error', result.error);
+      return;
+    }
+    showFormError('#entity-form-error', '');
+    if (result.ops.length === 0) return;
+    state.sceneError = null;
+    applySceneOps(result.ops, {
+      source: 'edit',
+      outcomeKind: 'edited',
+      successMessage: `已应用实体编辑：${id}（${result.ops.length} 个操作）。`,
+    }).then((ok) => {
+      if (ok) renderScenePanel(true);
+    });
+  }
+
+  function applyMaterialEdit(name) {
+    if (state.busy) return;
+    if (state.pending) {
+      state.sceneError = { message: '有待审核变更：请先接受或拒绝，再应用直接编辑。', code: 'E_PENDING' };
+      syncSceneControls();
+      return;
+    }
+    if (!sceneReady()) {
+      state.sceneError = { message: '场景尚未就绪：/api/scene 不可用或服务离线。', code: 'E_SCENE' };
+      syncSceneControls();
+      return;
+    }
+    const result = readMaterialForm(name);
+    if (result.error) {
+      showFormError('#material-form-error', result.error);
+      return;
+    }
+    showFormError('#material-form-error', '');
+    if (result.ops.length === 0) return;
+    state.sceneError = null;
+    applySceneOps(result.ops, {
+      source: 'edit',
+      outcomeKind: 'edited',
+      selectTab: 'materials',
+      selectMaterialId: name,
+      successMessage: `已应用材质编辑：${name}（set_material）。`,
+    }).then((ok) => {
+      if (ok) renderScenePanel(true);
+    });
+  }
+
+  function createMaterial() {
+    if (state.busy || state.pending || !sceneReady()) return;
+    const scene = sceneData();
+    const materials = isPlainObject(scene.materials) ? scene.materials : {};
+    const input = document.querySelector('#new-material-name');
+    let name = input ? input.value.trim() : '';
+    if (name.length === 0) {
+      let index = 1;
+      while (Object.hasOwn(materials, `material_${index}`)) index += 1;
+      name = `material_${index}`;
+    } else if (!MATERIAL_ID_RE.test(name)) {
+      state.sceneError = {
+        message: `材质 id '${name}' 不合法：需匹配 [A-Za-z_][A-Za-z0-9_-]{0,63}`,
+        code: 'E_ID',
+      };
+      syncSceneControls();
+      return;
+    } else if (Object.hasOwn(materials, name)) {
+      state.sceneError = { message: `材质 '${name}' 已存在，请换一个 id。`, code: 'E_EXISTS' };
+      syncSceneControls();
+      return;
+    }
+    const ops = [
+      {
+        op: 'set',
+        path: 'materials',
+        value: { ...materials, [name]: defaultMaterial(name) },
+      },
+    ];
+    state.sceneError = null;
+    applySceneOps(ops, {
+      source: 'edit',
+      outcomeKind: 'edited',
+      selectTab: 'materials',
+      selectMaterialId: name,
+      successMessage: `已新建材质 ${name}（set 整个 materials 映射）。`,
+    }).then((ok) => {
+      if (ok) renderScenePanel(true);
+    });
+  }
+
+  function applySettingsEdit() {
+    if (state.busy) return;
+    if (state.pending) {
+      state.sceneError = { message: '有待审核变更：请先接受或拒绝，再应用直接编辑。', code: 'E_PENDING' };
+      syncSceneControls();
+      return;
+    }
+    if (!sceneReady()) {
+      state.sceneError = { message: '场景尚未就绪：/api/scene 不可用或服务离线。', code: 'E_SCENE' };
+      syncSceneControls();
+      return;
+    }
+    const result = readSettingsForm();
+    if (result.error) {
+      showFormError('#settings-form-error', result.error);
+      return;
+    }
+    showFormError('#settings-form-error', '');
+    if (result.ops.length === 0) return;
+    state.sceneError = null;
+    applySceneOps(result.ops, {
+      source: 'edit',
+      outcomeKind: 'edited',
+      selectTab: 'settings',
+      successMessage: `已应用场景设置（${result.ops.length} 个操作：settings.width / height / active_camera）。`,
+    }).then((ok) => {
+      if (ok) renderScenePanel(true);
+    });
   }
 
   // ── composer helpers ───────────────────────────────────────────────────────
@@ -1700,7 +4022,18 @@
     els.acceptBtn.addEventListener('click', () => acceptPending());
     els.rejectBtn.addEventListener('click', () => rejectPending());
     els.undoBtn.addEventListener('click', () => undoLast());
+    els.redoBtn.addEventListener('click', () => redoLast());
     els.refreshBtn.addEventListener('click', () => manualRefresh());
+    els.modelSelect.addEventListener('change', () => switchModel(els.modelSelect.value));
+
+    // Scene panel: static tabs + delegated form/input events for dynamic content.
+    for (const tab of els.sceneTabs) {
+      tab.addEventListener('click', () => setSceneTab(tab.dataset.sceneTab));
+    }
+    if (els.sceneBody) {
+      els.sceneBody.addEventListener('input', onSceneInput);
+      els.sceneBody.addEventListener('change', onSceneInput);
+    }
 
     els.playBtn.addEventListener('click', () => {
       if (!(state.connected && state.server)) return;

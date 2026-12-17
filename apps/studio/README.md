@@ -1,513 +1,655 @@
-# NX Studio v0 — 极薄四区 Web 原型（mock）
+# NX Studio v2 — 可操作的四区 Web 控制台（mock + 真实引擎）
 
-> **这是 mock 原型，不是已接入真实引擎的 Studio。**
-> `engine/apps/studio/` 按 `DESIGN_V3.md` §4「Studio（唯一的"编辑器"，极薄壳）」与
-> `engine/docs/nx/README.md` 的 `apps/studio` 计划，交付零构建的静态 Web 应用 + Node 内置模块
-> 服务器：固定四区（Viewport、提示/控制台、变更审核、状态），不接真实 LLM、不接 `nx_commands`、
-> 不按 revision 渲染、不持久化。场景/命令批/渲染图来自 `examples/nx/` 与 `nx_demo` 的演示产物。
-> **端点、请求体、状态字段就是未来真实引擎 API 的契约（保持同样端点）**，见 §6 与 §7。
-
-> 界面为固定四区深色布局（1440×900 桌面 2×2；窄屏单列堆叠）。本轮已用 headless Chrome 在桌面与移动尺寸下
-> 完整走查（结果见 §8.3）；走查截图属于一次性验证产物，按收尾要求**不随包交付**，运行 `node server.mjs` 即可查看。
+> `engine/apps/studio/` 是 `DESIGN_V3.md` §4「Studio（唯一的"编辑器"，极薄壳）」的纯静态前端 +
+> 两个可互换的 v2 后端：随包的 **Node mock server（`server.mjs`，零依赖、内存态）** 与
+> **真实 Rust 引擎后端 `nx-studio-server`（`engine/crates/nx_studio_server`，studio-backend 并行交付）**。
+>
+> v2 在 P1 的「提示 → 计划 / `apply` tool_call → 审核 → 接受/拒绝/撤销」闭环上增加：
+> **Scene 面板直接编辑实体 / 材质 / 渲染设置**（标准 ops → `POST /api/apply`）、
+> **revision + generation 双 CAS**、**redo**、**检查点创建 / 恢复**、**模型目录 / 运行时切换**、
+> **用量（usage）统计**、**历史与最近变更明细（含像素差异）**，并去掉 P1 的硬编码 MOCK / 「未接入」等假文案
+> （mock 状态一律由服务端字段驱动，仅在确实为 mock provider / mock server 时标注）。
+>
+> 本轮已用真实 `nx-studio-server` 做集成走查：**studio-backend 自带的 v2 browser E2E（58 条断言）对
+> 「本前端 + 真实后端」全部通过**；另外对 Scene 直接编辑（含 800×450 分辨率修改后的真实重渲染、CAS 冲突）
+> 做了 23 条断言的一次性浏览器走查，全部通过（见 §7.3）。
+>
+> 界面为固定四区深色布局（1440×900 桌面 2×2；≤1180px 单列；≤760px 移动端），Viewport 区内嵌
+> 「Scene 场景操作」面板。走查截图 / 一次性脚本按收尾要求**不随包交付**；运行后即可复现（§7）。
+> **仅修改 `engine/apps/studio/` 目录内文件**（本应用 6 个文件见 §4）；`nx_studio_server` 与 `engine/out/**`
+> 归 studio-backend 维护，本应用不写。
 
 ---
 
 ## 1. 定位与边界
 
-Studio 是**查看器 + 审批台**，不是创作主界面；创作主界面是「提示 + 文本」。本原型只验证：
+Studio 是**查看器 + 审批台 + 轻量直接编辑器**。v2 验证：
 
-- 四区固定布局与信息流：**提示 → 计划 / `apply` tool_call → 待审核 diff + 画面 → 接受 / 拒绝 / 撤销**；
-- 一台本地 mock server 的 HTTP 契约与事务语义（CAS、原子提交、校验失败回滚、内存快照撤销）；
-- 渲染资产缺失时的明确降级（`engine/out/demo` → `engine/out` 回退 → 占位 SVG）；
-- 深色、紧凑、可读的视觉基线（1440×900 桌面四区；≤1180px 单列；≤760px 移动端）。
+- 四区固定信息流 + Scene 面板：**提示 → 计划 / `apply` tool_call → 待审核 diff + 画面 → 接受 / 拒绝**；
+  或 **直接改场景 → ops → apply → 重渲染 → 看效果**；
+- 事务语义与可视化：revision + generation 双 CAS、原子批、校验失败回滚、undo / redo、检查点 restore
+  （revision 前进不倒退、generation 单调递增）；
+- 模型可观测性：模型目录（ready / not_configured / interface_only + 原因）、运行时切换（仅 ready）、
+  会话 usage 计数；
+- 渲染资产缺失 / 服务离线的明确降级；真实后端与 Node mock 共用同一套前端与 v2 契约；
+- 深色、紧凑、可读的视觉基线，移动端无横向溢出。
 
-明确**不做**（与 `DESIGN_V3.md` §4 一致）：停靠/多窗口/主题/快捷键体系、插件面板、每种资产定制
-编辑器、时间线/材质图/蓝图、多用户协同、文件级文本编辑器。也不做：真实 LLM 调用、Rust 侧改动、
-npm 依赖、打包器、构建步骤。
+明确**不做**（与 `DESIGN_V3.md` §4 一致）：停靠/多窗口/主题/快捷键体系、插件面板、时间线/材质图/蓝图、
+多用户协同、文件级文本编辑器、真实流式传输（仍是客户端分步回放）、会话/待审核草稿持久化。
+本地推理模型（local ×2）在两端都只是 `interface_only` 占位。
 
-> Studio 不保存"只存在于 UI 里"的场景状态：场景、revision、日志、撤销快照都以服务端为准；
-> 浏览器只持有当前对话展示、待审核草稿（`pending`）与视口模式，刷新后这些 UI 态会重置，
-> 服务端状态不受影响。
+> **服务端权威**：场景、revision、generation、日志、undo/redo 栈、检查点、模型选择、usage 都以服务端为准；
+> 浏览器只持有当前对话展示、待审核草稿 `pending`、表单草稿与视口模式，刷新后这些 UI 态重置，
+> 服务端状态不受影响。失败/冲突时前端**重新拉取** state / scene 后重建界面，不自行「修正」revision。
+
+---
 
 ## 2. 快速开始
 
-环境：**Node ≥ 18**（实测 `v24.15.0`）；零 npm 依赖、零构建、零 Rust 改动。需要浏览器（Chrome/Edge 实测）。
+环境：**Node ≥ 18**（实测 `v24.15.0`）、Chrome/Edge；前端零 npm 依赖、零构建。真实后端是已编译的 Rust 二进制
+（`engine/target/debug/nx-studio-server.exe`，需要本机 GPU/`nx_bevy_render` 才可渲染）。
+
+### 2.1 Node mock server（默认，立即能跑）
 
 ```powershell
 cd engine/apps/studio
 node server.mjs
-# 启动后打印：
 #   URL      http://127.0.0.1:4173
 #   Mode     mock（本地演示数据；未连接真实引擎 / LLM / 渲染）
 #   ...
 ```
 
-- 打开 `http://127.0.0.1:4173/`。
-- 改端口：`PORT=4174 node server.mjs`（PowerShell 用 `$env:PORT=4174; node server.mjs` 或 `$env:PORT='4174'; node server.mjs`）。
-  `HOST` 也可覆盖，默认 `127.0.0.1`（仅本机可访问；mock 没有鉴权，不建议暴露到外网）。
-- 端口被占用时会打印明确提示并退出 1，例如：
-  `[studio] 无法监听 http://127.0.0.1:4173：端口已被占用（EADDRINUSE）。` + 建议 `PORT=4174`。
-- 重置 mock：重启进程即可（状态只存在内存里；场景/命令批/渲染文件不会被写回）。
-- 停止：`Ctrl+C`（SIGINT/SIGTERM 都会优雅关闭）。
+- 打开 `http://127.0.0.1:4173/`；改端口：`$env:PORT='4175'; node server.mjs`（`HOST` 可覆盖，默认 `127.0.0.1`）。
+- **端口备注**：本机 4173 被无关的本地服务（openmotion）占用；本轮验证用 `4175`（mock）、`4186`（真实后端隔离实例）。
+  应用默认端口仍为 4173；被占用时启动失败并退出 1，日志会建议换 `PORT`。**不要停止 4173 的无关进程。**
+- 重置 mock：重启进程（状态只在内存）；停止：`Ctrl+C`（SIGINT/SIGTERM 优雅关闭）。
+- 仅需命令行验证：`node smoke-test.mjs`（§7.1）。
 
-不启动浏览器、只用命令行验证也可以：见 §8。
+### 2.2 真实引擎后端（v2，推荐看「真实效果」时使用）
 
-## 3. 四区与交互
+`nx-studio-server` 已实现本前端依赖的全部 v2 端点（详见 `engine/crates/nx_studio_server/README.md`），
+它**直接服务 `engine/apps/studio` 的静态文件**，不需要另起前端服务器：
 
-固定四区（桌面 2×2：左上 Viewport、左下 提示/控制台、右上 变更审核、右下 状态；窄屏按
-Viewport → 提示/控制台 → 变更审核 → 状态 单列堆叠）。顶栏只放品牌、当前场景、`MOCK` 标记、连接状态、刷新。
+```powershell
+cd engine
+.\target\debug\nx-studio-server.exe --port 4180
+# 默认 --scene examples/nx/minimal_scene.json，--static-dir apps/studio，--out-dir out/studio
+# 打开 http://127.0.0.1:4180/  （界面加载 apps/studio/index.html + style.css + app.js）
+```
 
-### 01 Viewport / 视口 / 运行
+- CLI：`--port` / `PORT`、`--scene`、`--static-dir`、`--out-dir`、`--model`；`DEEPSEEK_API_KEY` 非空 → live 模式
+  （默认 deepseek/deepseek-flash），否则 mock provider（默认）。详见其 README §2。
+- show 真实渲染：apply / undo / redo / restore 都会重渲染 `before.png` / `after.png` / `diff.png`（含分辨率修改；
+  apply 响应带 `image_diff` 像素指标）；前端用 `media` 缺省 → `files` 路径（`files/before.png` 等）+ 递增 `nonce` 强制重载。
+- 隔离验证（本轮做法）：真实后端可另起实例，不碰 studio-backend 的 4180 与其 `out/studio`：
+  ```powershell
+  cd engine
+  .\target\debug\nx-studio-server.exe --port 4186 --out-dir apps\studio\.tmp-real-out
+  ```
+  `--out-dir` 相对 cwd 解析（从 engine 启动即写 `apps\studio\.tmp-real-out`；验证后删除临时目录）。
+- 浏览器 E2E（studio-backend 随 crate 提供，需要**全新**的 mock-mode 实例、每次重启）：
+  ```powershell
+  cd engine
+  # 终端 A（fresh）
+  .\target\debug\nx-studio-server.exe --port 4180
+  # 终端 B
+  $env:E2E_OUT_DIR = 'engine\apps\studio\.tmp-e2e'   # 可选：输出目录（默认 out/studio/verify）
+  node crates\nx_studio_server\scripts\browser-e2e.mjs http://127.0.0.1:4180
+  ```
 
-- 显示 `before` / `after` / `diff` 三张渲染图（URL 由 `/api/state` 的 `files` 给出），分段按钮切换；
-- 覆盖层显示当前模式（BEFORE / AFTER / DIFF）与渲染来源（如 `out/demo/before.png`）；底部显示场景事实
-  （实体/材质/分辨率/主光/主角）与渲染资产来源说明；
-- **播放 / 暂停、重置是占位控件**：只切换"运行中（演示占位）"指示与进度扫光，不连接运行时、不产生帧；
-- 加载失败 / 服务离线时显示明确占位（"无法连接 Studio 服务" / "图像加载失败"），不崩；
-- 点击「变更审核」中的缩略图会把 Viewport 切到对应画面（移动端会滚回 Viewport）；切换 Viewport
-  模式不会重建审核区，因此不会打断审核区滚动位置。
+### 2.3 环境 / 端口
 
-### 02 提示 / 控制台
+- 本机 4173 是无关 openmotion 服务（未触碰）；mock 验证改用 4175，真实后端验证用 4186 独立实例（另：studio-backend
+  自己的 4180 在运行，未停止、未干扰）。验证后 4175 / 4186 / CDP 9223 / 9224 / 9333 均无残留监听。
+- 真实后端 v2 的 `state.server.contract` 仍可能写作 `studio-v0`（studio-backend 保留的兼容字段）；前端不依赖
+  `contract` 值，只按端点是否存在降级（§5.11）。
 
-- 单输入框（`maxlength=2000`、`Enter` 发送、`Shift+Enter` 换行、IME 组合输入安全、自动增高、字数计数）；
-- 「示例提示」填入演示提示；"mock 规划器"标签与页内说明明确告知：**提示不会真正驱动 LLM**；
-- 发送后：用户气泡 → "mock 规划器正在生成计划…" → 计划步骤逐条出现（客户端按 ~150ms 回放，
-  `prefers-reduced-motion` 时一次性出现）→ `tool_call` 卡片（`apply({ expected_revision, dry_run, ops })`
-  + 可展开完整参数）→ "等待审核" 状态；
-- 提示不会改服务端状态；进入「待审核」后输入框与发送按钮禁用（先接受/拒绝再继续）；
-- 错误（网络、4xx/5xx、响应形状不符）以红色系统行 + 状态区「最近错误」显示，输入内容保留；
-- 首次发送后引导卡自动移除（避免挤占对话空间）；后续接受/拒绝/撤销/错误都以系统行追加。
+---
 
-### 03 变更审核
+## 3. 界面与交互（四区 + Scene 面板）
 
-- **待审核**：`待审核` 药丸、`rev N → rev N+1`、`N ops · apply`、变更摘要、来源提示；
-- **diff 摘要**：`entities` / `materials` 的 `+ added`、`− removed`、`~ changed` 与 `settings` 是否变化
-  （形状与 `nx_scene::SceneDiff` 一致）；预览由 mock server 在 `/api/prompt` 中 dry-run 计算，**不落盘**；
-- **before / after / diff 缩略图**（点击在 Viewport 查看；标注 demo/out/占位 来源）；
-- **计划操作**与可展开的原始 batch JSON（接受时实际提交的 `batch`）；
-- **按钮**：`接受并应用`（`POST /api/apply`，带 `expected_revision` 与来源 `prompt`）→ 更新状态、
-  Viewport 切到 After、助手消息标为「已接受」；`拒绝`（仅丢弃浏览器里的 pending，不发请求、不改场景）；
-  `撤销上一变更`（`POST /api/undo`，有待审核批次时禁用，避免制造过期批次）；
-- **CAS 过期**：若服务端 revision 已领先于批次 `expected_revision`，接受前即禁用并给出黄色警告；
-  若仍被服务端以 `409 C_REVISION` 拒绝，显示红色错误 + 刷新状态，保留 pending 供拒绝；
-- 空态显示"当前没有待审核变更"、最近一次操作结果（已接受 / 已拒绝 / 已撤销）与流程提示；
-- 离线时显示"无法连接 Studio 服务"与「重试连接」。
+固定四区（桌面 2×2：左上 Viewport、左下 提示/控制台、右上 变更审核 Review & History、右下 状态 Status；
+窄屏按此顺序单列）。顶栏：品牌 + `v2`、当前场景标题/文件名、动态模型徽标（如 `MOCK` / `LIVE`）、连接状态、刷新。
 
-### 04 状态
+### 3.1 01 Viewport / 视口 / 运行
 
-- **revision** 大号显示、可撤销快照数、`待审核` / `撤销栈` chips；
-- **自检**：API 在线/离线、渲染来源（demo / out 回退 / 占位 SVG / 离线）、校验模式（`形状校验`，mock 未接真实
-  schema 校验）、引擎测试（`未接入`）；
-- **指标**：`applies` / `undos` / 最近 `apply ms`（服务端实测内存事务耗时）/ 最近 `plan ms`
-  （`/api/prompt` 响应中的 `timing.plan_ms`）；均为 mock 指标，不是引擎性能；
-- **模型 / Provider**：`mock / nx-mock-planner` 与说明；
-- **最近错误**：最近一次失败（含稳定 `code`、`hint`，可关闭）；
-- **日志 / 审计**：来自 `state.log`（最新在上，含时间、`event`、`rev/ops/ms` 标签与消息；上限 200 条）。
+- `before` / `after` / `diff` 分段切换（`#viewport-image`，URL 来自 `/api/state.files`；`/files/*` 同源白名单）。
+  叠层显示当前模式、渲染来源（真实后端为 `files/before.png` 等；mock 为 `out/demo/...` 或 `out/...` 回退/占位 SVG）；
+  底部场景事实：实体数 / 材质数 / 宽x高 / 主光 / 主角。
+- 顶部 chip：`模型: mock|…`、`rev N`、`渲染: demo|files|…`；`#viewport-model-chip` 随当前模型变化。
+- 播放/暂停/重置仍是**静态 before/after 图对播放**（不连接实时运行时）：文案为「播放演示：before / after 静态图对」，
+  不再写「未连接运行时 / 演示占位」的假状态；按 `prefers-reduced-motion` 降级。
+- 每次 apply / undo / redo / restore / 刷新后前端递增 `mediaNonce` 重新加载图片 URL（`?v=…`），
+  真实后端重渲染的产物即时可见；mock 则仍是 `nx_demo` 演示对（§3.2 注）。
+- 加载失败/离线显示明确占位；点击审核区缩略图会切到对应画面并滚回 Viewport。
 
-## 4. 文件清单
+### 3.2 Scene 面板（Viewport 右侧，`#scene-panel`/`#scene-body`）
+
+Tabs：**实体 / 材质 / 设置**（`#scene-panel [role=tab]`）。面板数据来自 `GET /api/scene`（完整场景 JSON）；
+mock 与真实后端都提供。`/api/scene` 缺失（P1 后端）时面板显示「当前后端未提供 /api/scene（v2 契约）」+ 提示，直接编辑禁用但其余功能可用。
+
+**实体（entities）**
+- 工具栏：搜索（name / id / tags，`#entity-search`，即时过滤）+ 类型筛选（全部 / mesh / light / camera）；列表展示类型徽标、
+  名称、id、tags（`hero` 高亮）。
+- 添加（6 种，spawn 标准 op）：`+ 立方体` / `+ 球` / `+ 平面` / `+ 方向光` / `+ 点光` / `+ 相机`。
+  自动生成合法唯一 id（`cube`、`sphere`、`plane`、`directional_light`、`point_light`、`camera_1`…）、默认 transform/组件；
+  mesh 自动引用 `red_metal`/`steel`/`ground`（不存在则用首个材质，材质表为空则先 `set materials` 建 `default_material`）；
+  新增相机会同时 `set settings.active_camera` 指向它。
+- 选中实体 → 编辑器（非受控输入，输入时只标记脏并启用按钮，不重建表单）：
+  - 名称（`rename`）；transform 平移/旋转/缩放 3×3（`set_transform`，只带有变化的向量）；
+  - 灯光：颜色 rgb + 强度（`set_light`，只带变化字段）；
+  - mesh：primitive（cube/sphere/plane）与 material 引用（`set entities.<id>.mesh.primitive|material`，字段缺失时整块 `set` mesh）；
+  - camera：fov / near / far（`set entities.<id>.camera.<field>`）+ 激活勾选（改的是 `set settings.active_camera`：
+    勾选 → 该 id；取消当前活动相机 → 另一台相机或 `null`）；`active` 字段本身仅随生成默认带 `true`；
+  - 操作：**应用更改 (N)**（按钮实时显示将提交的 ops 数）、重置、复制、删除（两次点击确认，4 秒自动取消；
+    删除活动相机时同时清理/切换 `settings.active_camera`）。复制：spawn 新 id `<id>_copy`，名称加 ` Copy`，
+    tags 去 `hero` 加 `copy`，相机 `active=false`。
+- 客户端校验（不合法时不发请求，内联 `.prop-error`）：名称非空；向量/数值有限；灯光颜色 ≥0、intensity ≥0；
+  camera `fov ∈ (0,180)`、`near > 0`、`far > near`；scale 任意有限。
+- **成功**：`POST /api/apply`（`{ops, expected_revision, expected_generation}`，来自 `/api/scene` 的当前值）→
+  更新 state/scene、选中项保留或指向新实体、面板重建、日志/审核历史/图片刷新；
+  **非冲突失败**（422 校验等）：保留用户表单草稿与选中项，只显示错误（`#scene-error` + 内联 + 系统行）；
+  **CAS 冲突 409**（`C_REVISION`/`C_GENERATION`）：提示冲突并刷新 state + scene，丢弃过期草稿，重建面板为服务端最新值，
+  用户核对后重试。**有待审核批次、请求中或离线时**添加/编辑/复制/删除按钮全部禁用，面板顶部 `#scene-lock-note` 说明原因。
+
+**材质（materials）**
+- 材质列表（色块 + id + 被引用实体数）；新建：`#new-material-name`（留空自动 `material_N`，可自定义 id，需匹配
+  `[A-Za-z_][A-Za-z0-9_-]{0,63}` 且不重复）→ `set` **整个 `materials` 映射**追加默认材质（`base_color=[0.5,0.55,0.6,1]` 等）；
+- 选中材质 → 编辑 `base_color` RGBA（各 0–1）、`metallic` [0,1]、`roughness` (0,1]、`emissive` rgb（≥0）→ `set_material`（只带有变化字段）；
+  校验失败内联提示；相关实体的渲染由后端按变化材质的 `set_material` 重渲染（mock 不重渲染，见下）。
+
+**设置（settings）**
+- `width` / `height`（1..8192 整数）→ `set settings.width` / `set settings.height`；
+- `active_camera` 下拉（`自动（无显式）` → `settings.active_camera: null`，或任一 camera 实体 id）→ `set settings.active_camera`；
+  字段缺失时回退为整块 `set settings`；
+- 真实后端：改宽高会在**新分辨率**重渲染 before/after，并在同尺寸后计算 diff（已实测 800×450：`#viewport-image`
+  `naturalWidth=800/naturalHeight=450`、`scene_summary.resolution=800×450`）；提交前渲染失败不会改变状态。
+- **mock 限制（面板内始终有说明）**：mock 没有渲染器；直接编辑只更新场景 / 日志 / revision / generation /
+  历史 / 检查点，**渲染图仍是 `nx_demo` 的静态演示对，不会重渲染**；`outcome.image_diff = null`。
+  为避免误导，mock 下直接编辑**不会**自动切到 After；只有 prompt 批「接受」会切 After（演示对的 after 正是
+  warm_light 批结果）、undo 到 rev 0 时回 Before。真实后端在 apply / undo / redo / restore 后按服务端结果切图。
+
+**表单 → op 映射速查**
+
+| 界面字段 | 生成的 op |
+| --- | --- |
+| 名称 | `{op:"rename", id, name}` |
+| 平移/旋转/缩放 | `{op:"set_transform", id, translation?, rotation_euler_deg?, scale?}` |
+| 灯光颜色/强度 | `{op:"set_light", id, color?, intensity?}` |
+| mesh primitive/material | `{op:"set", path:"entities.<id>.mesh.primitive|material", value}`（字段缺失时整块 `set` mesh） |
+| camera fov/near/far | `{op:"set", path:"entities.<id>.camera.<field>", value}` |
+| 相机激活 / 设置里的 active_camera / 删除活动相机 | `{op:"set", path:"settings.active_camera", value}` |
+| 添加 mesh 实体 | 必要时 `set materials`（缺材质）+ `{op:"spawn", id, entity}` |
+| 添加灯光 | `{op:"spawn", id, entity}` |
+| 添加相机 | `{op:"spawn", …}` + `set settings.active_camera` |
+| 复制 | `{op:"spawn", id:<copy>, entity}`（tags/名称/相机 active 调整） |
+| 删除 | `{op:"delete", id}`（活动相机附 `set settings.active_camera`） |
+| 材质字段 | `{op:"set_material", material, base_color?, metallic?, roughness?, emissive?}` |
+| 新建材质 | `{op:"set", path:"materials", value:{…全部材质, [新id]: 默认材质}}` |
+| 宽高 | `{op:"set", path:"settings.width|height", value}` |
+
+### 3.3 02 提示 / 控制台
+
+- 单输入框（`maxlength=2000`、`Enter` 发送、`Shift+Enter` 换行、IME 组合安全、自动增高、字数计数）+ 示例提示；
+- 头部**模型选择器** `#model-select`（来自 `GET /api/models`）：选项显示 `display_name · status（原因）`；
+  非 ready 项 `disabled`（如 `not_configured` / `interface_only`）；当前模型 chip `#prompt-model-chip`（`ready` 等）；
+  切换调用 `POST /api/model`，失败显示服务端错误（如 `E_MODEL_NOT_READY`）并把下拉复原到当前模型；
+  仅 mock 就绪时下拉仍列出全部 5 个目录项与禁用原因；`/api/models` 缺失（P1）时退化为仅显示 state.model 当前项。
+- 发送后：用户气泡 → typing 文案（用当前模型名，不写死 mock）→ 计划逐条回放 → `tool_call` 卡片
+  （`apply({ expected_revision: R, expected_generation: G, dry_run: false, ops: N })`，有 `expected_generation` 时展示）
+  → 「等待审核」；原始参数可展开（`tool_call` 内含 batch，含 `expected_generation`）。
+- 提示不修改场景/revision/generation/日志/undo；只累计 usage（`attempts` 在规划开始时 +1，成功后 `requests` +1）。
+  进入待审核后输入框/发送/直接编辑/撤销/重做/恢复禁用（先接受或拒绝）；**检查点创建仍可用**（E2E 覆盖）。
+- 错误（网络、4xx/5xx、形状不符）以系统行 + 状态区「最近错误」显示，输入保留。首次发送后引导卡移除。
+- 计划/工具调用来自当前模型：mock provider 返回固定 `warm_light` 演示批（但带动态 revision/generation 守卫与动态 plan 文案）；
+  真实后端可切 DeepSeek（live）；local 为接口占位。页面不写死「mock 规划器」等文案（只有服务端字段）。
+
+### 3.4 03 变更审核 Review & History
+
+**待审核（pending）**
+- 药丸 `待审核`、`rev R → R+1`、`N ops · apply`、变更摘要（`+ added / − removed / ~ changed`，来自 `preview.diff`；
+  字段形状与 `nx_scene::SceneDiff` 一致）、来源提示；
+- diff 摘要 chips：`~ hero_cube` / `~ sun` / `~ ground` 等；`settings` 是否有变化；
+- before / after / diff 三张缩略图（标注来源；mock 显示 demo，真实后端 `files/*`）；
+- 计划操作摘要（`op-tag` + 描述；DOM 文本含 `set_light sun` 形式以兼容 E2E）与可展开原始 batch JSON；
+- 按钮：**接受并应用**（`POST /api/apply {batch, prompt}`，成功后 `rev+1`、`gen+1`、图片切 After、助手消息「已接受」/工具「已应用」）；
+  **拒绝**（只丢弃浏览器里的 pending，不发请求不改场景，记录一条「已拒绝」结果）；**撤销上一变更**；**重做**（v2）；
+- **CAS 守卫**：接受前比较批次的 `expected_revision` **与** `expected_generation` 和当前 state；
+  任一不一致 → 黄色警告 + 接受禁用（`C_REVISION` / `C_GENERATION`），提示拒绝后重新提示或刷新；
+  若仍被服务端 409 拒绝 → 红色错误 + 刷新 state/scene，保留 pending 供拒绝；
+- 空态（无 pending）显示「当前没有待审核变更」、最近结果卡（已接受 / 已编辑 / 已撤销 / 已重做 / 已恢复 / 已拒绝）、
+  流程提示；mock server 时追加一条 mock 渲染限制提示（真实后端不显示）。
+
+**History / 历史与检查点（`#history-section`，始终位于审核区下部）**
+- 头部：`undo X · redo 无|可重做 · checkpoint N`（来自 `/api/scene.history` + checkpoints）；
+- **最近一次操作**（`#last-change`）：标题（`已应用变更批` / `已应用场景编辑` / `已撤销` / `已重做` / `已恢复检查点`）、
+  `rev A → B · gen C → D`（优先取 outcome，缺省用请求前 state 兜底）、diff 摘要、`apply N ms` / `render N ms`、
+  `像素变化 x.xx% · n/total px`（`outcome.image_diff` 存在时）、`added/removed entities` 等；
+- **检查点**：`#checkpoint-label`（可选，≤80 字符，留空默认 `检查点 rev N`）+ `#checkpoint-create-btn` 创建
+  （`POST /api/checkpoint`，**不改变** revision / generation / undo）；`#checkpoint-list` 列出 `cp-N`、label、rev、gen，
+  每行 `[data-restore-id="cp-N"]` 恢复按钮（有待审核/请求中/离线时禁用）。
+- **恢复**（`POST /api/restore {id}`）：内容取快照，但 **revision = 当前 +1**（前进，不倒退）、**generation +1**、
+  可再 undo、清空 redo、仍可再次 restore；失败（404 已不存在等）显示错误；成功后刷新场景/历史/图片，回执含
+  checkpoint label 与 `revision A → B`。
+- 撤销/重做：`POST /api/undo` / `POST /api/redo`；`undo` 后 redo 可用；新 apply 清空 redo；
+  redo 空栈 → 409 `C_NO_REDO`；undo 空栈 → 409 `C_NO_UNDO`；成功回执/最近变更含 rev/gen 与像素差异（真实后端）；
+- 全部错误带稳定 `code`（`C_REVISION`、`C_GENERATION`、`C_NO_REDO`、`E_CHECKPOINT_NOT_FOUND` 等）与 hint，可关闭。
+
+### 3.5 04 状态 Status
+
+- **REVISION / GENERATION**：大号 revision、`generation N`、待审核（`待审核 1 批`）、`撤销栈 X / 128`、`重做栈 N`、可撤销快照数；
+- **自检**：API 在线/离线、渲染来源（`demo` / `files` / `out 回退` / `占位 SVG` / 离线）、
+  校验模式（真实后端 `nx_scene 校验`；mock `mock 形状校验`）、服务端（真实引擎 `engine · Rust`；Node mock `mock · Node`）；
+- **指标**：`applies` / `undos` / `redos` / `restores` / `apply ms` / `plan ms`（来自 `state.metrics` 与 `/api/prompt.timing.plan_ms`；
+  mock 是内存事务耗时，不是引擎性能）；
+- **USAGE / 用量**：`requests`、`attempts`、`prompt_tokens`、`completion_tokens`、`reasoning_tokens`、`cached_tokens`
+  （来自 `GET /api/usage`；mock 的 token 均为 0，真实后端 live 模式由 provider 返回）；`/api/usage` 不可用时显示提示；
+- **MODEL / PROVIDER**：当前模型（provider / model / id / 状态 / 说明），以及**全部模型目录**（`#model-list`：每项
+  display_name + id + 状态 + 原因 + capabilities）；local 两项明确 `interface_only`（不假装可用）；
+- **最近错误**（可关闭）：含稳定 `code`、hint；**日志 / 审计**：`state.log` 最新在上，带 `rev/gen/ops/ms` 标签（apply / undo / redo /
+  checkpoint / restore / model / prompt 等），最多 200 条。
+
+---
+
+## 4. 文件清单与数据来源
 
 | 文件 | 作用 |
 | --- | --- |
-| `index.html` | 静态页面骨架（顶栏 + 四区；不含任何内联脚本/样式） |
-| `style.css` | 深色视觉、四区网格、响应式、动效与 `prefers-reduced-motion` 降级 |
-| `app.js` | 全部客户端逻辑（fetch、分步回放、审核、撤销、错误/离线处理、DOM 渲染；vanilla JS，无框架） |
-| `server.mjs` | mock server（Node 内置模块；静态/媒体/API；内存场景 + 事务 + 撤销；fixtures 与占位 SVG） |
-| `smoke-test.mjs` | 零依赖冒烟测试（自起临时端口 + 起停 server；56 条断言） |
-| `README.md` | 本文档：交互、mock 声明、API 契约、真实引擎映射与缺口、验证记录 |
+| `index.html` | 静态骨架：顶栏 + 四区 + Viewport 内的 Scene 面板（tabs / 搜索 / 列表 / 编辑器 / 设置），无内联脚本/样式 |
+| `style.css` | 深色视觉、四区网格、Scene 面板、历史/检查点、模型目录、usage、响应式（≤1180 / ≤760）与 reduced-motion |
+| `app.js` | 全部客户端逻辑：fetch、Scene 表单 → ops、审阅/历史/检查点、模型切换、usage、分步回放、离线/错误处理（vanilla JS，无框架） |
+| `server.mjs` | v2 mock server（Node 内置模块）：静态/媒体/API；内存场景 + revision/generation + undo/redo/checkpoint/restore + 模型目录 + usage |
+| `smoke-test.mjs` | 零依赖冒烟测试（随机端口自起临时 server，跑完停止；**141 条断言**，v2 全量契约） |
+| `README.md` | 本文档 |
 
-**不修改** `engine/apps/studio/` 之外的任何文件；`engine/out/demo/*` 由 `nx_demo` 演示任务产出，
-不归本应用写。`server.mjs` 启动时会读取 `engine/examples/nx/minimal_scene.json` 与
-`warm_light_batch.json`（只读）；读不到时使用内嵌副本，页面仍可打开。
+**不修改** `engine/apps/studio/` 之外的任何文件。`server.mjs` 只读 `engine/examples/nx/{minimal_scene,warm_light_batch}.json`
+与 `engine/out/demo|out` 的演示图（读不到用内嵌场景/批与占位 SVG 兜底）。`engine/out/**` 归 nx_demo / 真实后端写，
+本应用不写；本轮真实后端验证用隔离 `--out-dir`，未触碰 studio-backend 的 `out/studio`。
 
-## 5. Mock 数据从哪来
-
-| 数据 | 来源 | 说明 |
+| 数据 | mock 来源 | 说明 |
 | --- | --- | --- |
-| 场景 | `engine/examples/nx/minimal_scene.json` | 5 实体 / 3 材质；读不到或校验失败时用内嵌副本（`fixtures.scene` 会标明） |
-| 演示命令批 | `engine/examples/nx/warm_light_batch.json` | `set_light sun`、`set_material ground`、`rename hero_cube → Ember Cube`；内嵌副本兜底 |
-| mock 规划器 | `server.mjs` 内固定映射 | 任何非空提示都返回同一组暖光批；`plan` 会引用提示文本，但**提示不参与决策**；`note` 字段明示 |
-| 预览 diff | mock 在内存里对当前场景 dry-run 后计算 | 与 `nx_scene::SceneDiff` 同形状；不修改状态/日志 |
-| 场景事务 | `server.mjs` 内 JS 实现（镜像 `nx_commands` 子集） | 支持 `spawn/delete/set/set_transform/set_light/set_material/rename`；CAS、原子、校验、撤销栈 |
-| 渲染图 | 优先 `engine/out/demo/{before,after,diff}.png`（`nx_demo` 产出）；否则 `engine/out/{before,after}.png` + `warm_diff.png` / `diff.png` 回退；再否则占位 SVG | 每张图独立判定；一套图必须三张齐全才采用，避免 before/after/diff 混搭 |
-| 场景渲染 / 图像差异 | 不运行 | 画面是 `nx_demo` 的演示渲染对（before = rev 0，after = rev 1）；mock 不按每次 revision 重渲染 |
+| 场景 | `examples/nx/minimal_scene.json`（内嵌兜底） | 5 实体 / 3 材质 / 640×360；`fixtures.scene` 标明来源 |
+| 演示批 | `examples/nx/warm_light_batch.json`（内嵌兜底） | set_light sun / set_material ground / rename hero_cube → Ember Cube |
+| mock 规划器 | `server.mjs` 固定映射 | 任何非空提示返回同一暖光批；plan/note 明确；**带动态 expected_revision + expected_generation** |
+| 预览 diff | mock 在内存 dry-run 后计算 | 与 `nx_scene::SceneDiff` 同形状；不修改状态/日志；含 `generation_before/after`（真后端） |
+| 场景事务 | `server.mjs` JS 实现（镜像 `nx_commands` 子集） | spawn/delete/set/set_transform/set_light/set_material/rename；CAS、原子、校验、undo/redo/checkpoint/restore |
+| 渲染图 | 优先 `engine/out/demo/{before,after,diff}.png` → `engine/out` 回退 → 占位 SVG | 静态演示对；mock **不重渲染**（真实后端按 revision 重渲染） |
+| 模型目录 | 内嵌 `MODEL_CATALOG` | mock ready；deepseek×2 `not_configured`；local×2 `interface_only`（Node mock 无 provider） |
 
-**与 `nx_commands` 对齐的语义**（mock 部分镜像，便于将来无痛换成真实引擎）：
+**mock 语义（v2，已由 smoke-test 覆盖）**
 
-- `expected_revision` 可选；提供且不等于当前 revision → `409 C_REVISION`，无副作用；
-- 所有 op 在场景副本上执行；任一 op 失败或结果校验失败 → 整体不提交、不写日志、不压撤销栈；
-- 成功 → `revision + 1`（即使 `ops: []`，与当前 `nx_commands` 行为一致：空 diff、revision +1）；
-- 撤销 → 弹出最近一次提交前的快照（场景 + revision），**不**回滚审计日志；最多 32 层；无 redo；
-- 校验错误码沿用 `C_*`（命令层）与 `E00x`（场景层 `details` 内）；HTTP 状态码见 §6.7；
-- 命令批形状沿用 `deny_unknown_fields` 风格：未知字段 400 `C_PARSE`。
+- `generation` 从 0 起：apply/undo/redo/restore 均 +1（单调）；apply revision +1；undo 恢复快照 revision（可回退数值）、redo 同理；
+- undo 栈容量 **128**；redo 栈随 undo 增长；apply 清空 redo；undo/redo 失败 409 `C_NO_UNDO` / `C_NO_REDO`；
+- 检查点：`cp-N`、label ≤80、FIFO 容量 **64**、不改变 rev/gen/undo/redo；`restore` 内容取快照、revision = 当前+1、generation +1、
+  可 undo、清 redo；重复 restore 同一检查点仍前进；未知 404；
+- `POST /api/apply` CAS：先 revision 再 generation，各返回 `current_revision` / `current_generation`；原子失败不写日志/不压栈；
+  空 `ops` 允许（revision+1，空 diff）；`dry_run:true` → 400 `E_DRY_RUN`；
+- 模型切换：仅 `ready` 可切（mock 只有 `mock`）；切换不触碰 scene/revision/generation/undo；写 `model` 日志；
+- usage：每次 prompt `attempts+1`，成功 `requests+1`；mock tokens 全 0；失败 prompt 也计 attempts；`/api/state.usage` 与 `/api/usage` 一致；
+- 检查点、usage、日志均内存态，重启即清空；`/api/state` 另含 `checkpoints`、`usage` 元数据（与真实后端对齐）。
 
-**与真实 `nx_commands` 的差异**见 §7.2（校验子集、无持久化、无 redo/checkpoint 等）。
+**mock 与真实后端（nx-studio-server v2）差异**
 
-## 6. HTTP API 契约（mock 与未来真实引擎保持同样端点）
-
-真实引擎接入时**保持以下 4 个端点 + 3 个图片 URL 不变**；`/api/state` 的 `revision`、`scene_summary`、
-`files`、`log`、`model` 与 `/api/prompt` 的 `plan`、`tool_call`、`requires_review` 是核心字段，其余
-（`media`、`preview`、`outcome`、`metrics`、`fixtures`、`server`、`timing`、`assistant_message`、`note`）
-是 Studio 契约扩展，真实服务可缺省——UI 已按缺省降级（§6.8）。
-
-### 6.1 通用约定
-
-- 仅本机 `127.0.0.1`；JSON UTF-8；`Content-Type: application/json; charset=utf-8`；所有响应 `Cache-Control: no-store`、
-  `X-Content-Type-Options: nosniff`、`Referrer-Policy: no-referrer`。
-- 请求体上限 64 KiB（超过 → `413 E_BODY_TOO_LARGE`）；`ops` 上限 256；提示 1–2000 字符。
-- 失败统一形状：`{ "error": "<人类可读消息>", "code": "<稳定错误码>", "hint"?: "...", "path"?: "...", "op_index"?: 0, "details"?: [...] }`
-  （`error` 始终是字符串；`code` 稳定。真实引擎的 `CommandError.message` 映射到 `error`，其余字段保留）。
-- 成功响应就是资源本身；`/api/apply`、`/api/undo` 额外带 `outcome` 顶层字段，其余字段与 `GET /api/state` 一致。
-- 无鉴权、无 CORS 头（同源）；`OPTIONS` 返回 405。
-
-### 6.2 `GET /api/state`
-
-核心字段：
-
-| 字段 | 类型 | 说明 |
+| 维度 | Node mock | 真实 nx-studio-server v2 |
 | --- | --- | --- |
-| `revision` | int ≥ 0 | 当前场景 revision（事务权威） |
-| `scene_summary` | object | `id`, `title`, `revision`, `entities`, `materials`, `entity_ids[]`, `material_ids[]`, `hero`, `light{id,type,color,intensity}`, `active_camera`, `resolution{width,height}` |
-| `files` | object | `{ before, after, diff }`：同源图片 URL（mock 固定 `/files/{before,after,diff}.png`） |
-| `log` | array | 审计日志，**时间正序**；UI 反转为最新在上。条目：`seq, at(ISO), level(info/success/warn/error), event, message` + 可选 `revision, ops, revision_before, revision_after, apply_ms, undo_ms, undo_depth, prompt` |
-| `model` | object | `provider, model, mode, label, note`；mock 为 `mock / nx-mock-planner` |
+| apply/undo/redo/restore 渲染 | 静态演示图，不重渲染 | 重渲染 before/after/diff；支持分辨率修改；`outcome.image_diff` 真实像素指标 |
+| provider | 仅 mock（固定演示批） | mock（默认）/ DeepSeek（需 `DEEPSEEK_API_KEY`，live）/ local×2 占位 |
+| usage tokens | 0 | live 模式由 provider 上报 token 计数 |
+| 历史容量 | undo 128 / checkpoint 64 | 同契约（后端 README 为准） |
+| 校验 | 形状子集 | 完整 `nx_scene` + `nx_commands`（`nx_scene 校验`） |
+| 状态字段 | 补了 `checkpoints` / `usage` / `generation` 等 v2 对齐字段 | 权威实现；`state.server.contract` 可能仍为 `studio-v0`（兼容字段，前端不依赖） |
+| 检查点 HTTP 状态 | 200 | 201（前端 2xx 均视为成功） |
 
-Studio 扩展（可缺省）：
+---
 
-| 字段 | 说明 |
-| --- | --- |
-| `media` | `{ before:{source,label,file,exists,bytes}, after, diff, expected, fallback }`；`source ∈ demo / out-fallback / placeholder`。缺省时 UI 以 `files` 为准、来源标签显示 `file` |
-| `can_undo`, `undo_depth`, `undo_limit` | 撤销栈状态（UI 按钮与提示用；缺省时 `can_undo` 视为 `false`） |
-| `metrics` | `applies, undos, last_apply_ms, last_undo_ms, undo_depth, uptime_s, started_at` |
-| `fixtures` | `{ scene, batch }` 当前 fixture 来源（便于确认是否走了内嵌兜底） |
-| `server` | `{ mode:"mock", version, contract:"studio-v0", host, port, engine_root }` |
+## 5. HTTP API 契约（v2；mock 与真实后端同一套）
 
-### 6.3 `POST /api/prompt`
+> 前端按 v2 端点实现；`GET /api/scene`、`/api/models`、`/api/usage` 等缺失时自动降级（§5.11），
+> 因此对 P1 后端仍能加载页面、提示、审核、undo/redo（redo 会被禁用）。
 
-请求：`{ "text": "..." }`（仅此字段；1–2000 字符，trim 后非空）。
+### 5.1 通用约定
 
-响应（**不修改任何状态、日志或 revision**）：
+- 仅本机回环（mock 默认 `127.0.0.1`）；JSON UTF-8；`Content-Type: application/json; charset=utf-8`；`Cache-Control: no-store`；
+- 请求体上限 64 KiB（`413 E_BODY_TOO_LARGE`）；`ops` ≤256；提示 1–2000 字符；
+- 失败统一：`{error, code, hint?, path?, op_index?, details?, …}`（`error` 字符串、`code` 稳定；mock 在 `STUDIO_DEBUG=1` 时 hint 才带堆栈）；
+- 成功响应即资源本身；`/api/apply`、`/api/undo`、`/api/redo`、`/api/restore` 另带 `outcome`；state 字段与 `GET /api/state` 一致；
+- 无鉴权、无 CORS 头、`OPTIONS` 405。真实后端由 Rust 实现相同形状（额外字段如 `artifacts`、`render_ms` 等允许存在）。
+
+### 5.2 端点总览
+
+| 方法 | 路径 | 说明 |
+| --- | --- | --- |
+| GET | `/api/state` | 状态：revision + generation + 摘要 + files + log + model + can_undo/can_redo/undo_depth + checkpoints + usage + metrics |
+| GET | `/api/scene` | v2：`{revision, generation, scene, history:{can_undo, can_redo, undo_depth}, checkpoints:[{id,label,revision,generation}]}` |
+| POST | `/api/prompt` | 只预检、不提交；返回 plan / tool_call{batch(带 expected_revision+expected_generation)} / preview / requires_review；累计 usage |
+| POST | `/api/apply` | 提交批或直接编辑：`{batch}` 或 `{ops, expected_revision?, expected_generation?, prompt?}`；CAS → 原子执行 → 成功 `outcome` |
+| POST | `/api/undo` | 撤销一步；空栈 409 `C_NO_UNDO` |
+| POST | `/api/redo` | 重做一步（v2）；空栈 409 `C_NO_REDO` |
+| POST | `/api/checkpoint` | `{label?}` → `{state, checkpoint}`；不改 rev/gen/undo（真后端 201） |
+| POST | `/api/restore` | `{id}` → `{state, outcome}`；revision 当前+1、generation+1、可 undo、清 redo |
+| GET | `/api/models` | `{current, models:[…]}` 目录（status/reason/capabilities） |
+| POST | `/api/model` | `{id}` 切换（仅 ready）；不改 scene/rev/gen/undo；返回 `{current, models}` |
+| GET | `/api/usage` | `{requests, attempts, prompt_tokens, completion_tokens, reasoning_tokens, cached_tokens}` |
+| GET | `/`、`/index.html`、`/style.css`、`/app.js` | 静态白名单（mock 与真后端都只服务这 4 个前端文件） |
+| GET | `/files/{before,after,diff}.png` | 渲染图（mock 缺图回退占位 SVG；真实后端由 nx_bevy_render/nx_image_diff 产出） |
+
+### 5.3 `GET /api/state`（v2 新增字段加粗）
+
+核心：`revision`、`scene_summary`、`files`、`log`、`model`。
+v2/扩展：`generation`、`can_undo`、`can_redo`、`undo_depth`、`redo_depth`、`undo_limit`、`checkpoint_limit`、
+`checkpoints[{id,label,revision,generation}]`、`usage{…}`、`metrics{applies,undos,redos,restores,last_apply_ms,last_undo_ms,last_redo_ms,last_restore_ms,undo_depth,uptime_s,started_at}`、
+`media`（可缺省）、`fixtures`、`server{mode,version,contract,host,port,engine_root}`。
+`model`：`{id,provider,model,mode,label,note,…}`；`scene_summary`：`id,title,revision,entities,materials,entity_ids[],material_ids[],hero,light{id,type,color,intensity},active_camera,resolution{width,height}`。
+`log` 时间正序；条目 `seq,at,level,event,message` + 可选 `revision,generation,ops,revision_before/after,generation_before/after,apply_ms,undo_ms,redo_ms,restore_ms,undo_depth,prompt,provider,model,checkpoint,render_ms,image_diff`。
+
+### 5.4 `POST /api/prompt`
+
+请求 `{text}`（1–2000 字符，trim 非空；未知字段/坏 JSON/空 → 400）。响应不修改场景/revision/generation/日志/undo；只累计 usage。
 
 ```json
 {
-  "plan": ["读取场景 …", "mock 规划器 …", "dry-run 预检通过 …", "调用 apply 工具 …"],
-  "tool_call": {
-    "name": "apply",
-    "arguments": {
-      "batch": {
-        "expected_revision": 0,
-        "dry_run": false,
-        "ops": [
-          { "op": "set_light", "id": "sun", "color": [1.0, 0.62, 0.3], "intensity": 12000.0 },
-          { "op": "set_material", "material": "ground", "base_color": [0.3, 0.22, 0.12, 1.0] },
-          { "op": "rename", "id": "hero_cube", "name": "Ember Cube" }
-        ]
-      }
-    }
-  },
+  "plan": ["读取场景 …", "…", "dry-run 预检通过：…；目标 revision 0 → 1，generation 0 → 1。", "调用 apply 工具（expected_revision=0，expected_generation=0，dry_run=false）并等待人工审核；…"],
+  "tool_call": { "name": "apply", "arguments": { "batch": {
+    "expected_revision": 0, "expected_generation": 0, "dry_run": false,
+    "ops": [
+      { "op": "set_light", "id": "sun", "color": [1.0, 0.62, 0.3], "intensity": 12000.0 },
+      { "op": "set_material", "material": "ground", "base_color": [0.3, 0.22, 0.12, 1.0] },
+      { "op": "rename", "id": "hero_cube", "name": "Ember Cube" }
+    ] } } },
   "requires_review": true,
   "assistant_message": "已生成 3 个操作的变更批：…",
   "preview": {
-    "revision_before": 0,
-    "revision_after": 1,
-    "diff": {
-      "revision_before": 0, "revision_after": 1, "settings_changed": false,
-      "added_entities": [], "removed_entities": [], "changed_entities": ["hero_cube", "sun"],
-      "added_materials": [], "removed_materials": [], "changed_materials": ["ground"]
-    },
+    "revision_before": 0, "revision_after": 1,
+    "diff": { "revision_before": 0, "revision_after": 1, "settings_changed": false, "added_entities": [], "removed_entities": [], "changed_entities": ["hero_cube","sun"], "added_materials": [], "removed_materials": [], "changed_materials": ["ground"] },
     "ops": [{ "index": 0, "op": "set_light", "summary": "sun · color [1, 0.62, 0.3] · intensity 12000" }],
     "summary": "暖色主光 + 暖色地面 + 主角重命名",
-    "files": { "before": "/files/before.png", "after": "/files/after.png", "diff": "/files/diff.png" },
-    "media": {}
+    "files": { "before": "/files/before.png", "after": "/files/after.png", "diff": "/files/diff.png" }, "media": {}
   },
-  "model": { "provider": "mock", "model": "nx-mock-planner", "mode": "mock", "note": "…" },
-  "note": "mock：提示不会真正驱动 LLM；…",
-  "timing": { "plan_ms": 0.48 }
+  "model": { "provider": "mock", "model": "nx-studio-mock", "mode": "mock", "note": "…" },
+  "note": "…", "timing": { "plan_ms": 0.48 }
 }
 ```
 
-- `plan`：面向人的计划步骤（UI 逐条回放）；`tool_call`：唯一支持的 `apply`，参数 `batch` 可直接作为
-  `/api/apply` 的 `{"batch": …}` 提交；
-- `preview` 是 Studio 扩展：mock 在内存里 dry-run 同一批次后返回 diff 摘要/ops 摘要；缺省时 UI 仍可审核
-  （显示 ops 与图片，"diff 预览不可用"）；
-- `requires_review: true` 为 v0 唯一支持模式；若返回 `false`，UI 报错并**不会**自动提交（自动权限档未接）；
-- mock 对任何提示都返回同一组暖光批；`timing.plan_ms` 是 mock 规划耗时（非 LLM 延迟）。
+- 批次同时带 **`expected_revision` + `expected_generation`** 双守卫（mock 与真后端都如此；真后端 planner 会用快照值覆盖模型乱写的守卫，
+  `preview` 另含 `generation_before/after`）。接受时前端把 `tool_call.arguments.batch` 原样放进 `{batch, prompt}`；
+- mock 固定返回 warm_light 批（仅 plan 文案动态引用提示与守卫值）；真实后端由当前 provider 生成/回喂重试（见其 README）；
+- `requires_review:false` → 前端明确报错，不自动提交；`preview` 缺省 → 仍可审核（显示 ops/图片，"diff 预览不可用"）。
 
-错误：缺 `text` / 非字符串 / 空串 / 未知字段 / 超长 → `400 E_BAD_REQUEST`；非法 JSON → `400 E_BAD_JSON`；错误方法 → `405`。
+### 5.5 `POST /api/apply`
 
-### 6.4 `POST /api/apply`
-
-接受的请求体（二选一，不能混用）：
+两种互斥请求体（混用 → 400 `E_BAD_REQUEST`）：
 
 ```json
-{ "batch": { "expected_revision": 0, "dry_run": false, "ops": [ /* ... */ ] }, "prompt": "可选：来源提示（写入审计）" }
+{ "batch": { "expected_revision": 0, "expected_generation": 0, "dry_run": false, "ops": [/*…*/] }, "prompt": "可选来源提示" }
+{ "ops": [/*…*/], "expected_revision": 0, "expected_generation": 0, "prompt": "可选" }
 ```
+
+- 顶层允许：`batch | ops | expected_revision | expected_generation | dry_run | prompt`；batch 内允许：
+  `expected_revision | expected_generation | dry_run | ops`；未知字段 → 400 `C_PARSE`；`ops` 非数组/未知 op → 400 `C_PARSE`；
+  `expected_*` 非负整数；`dry_run:true` → 400 `E_DRY_RUN`（mock；dry-run 预览走 `/api/prompt.preview`）；
+- **CAS**：`expected_revision` 不等 → 409 `C_REVISION`（带 `current_revision`）；`expected_generation` 不等 → 409 `C_GENERATION`（带 `current_generation`）；
+  都缺省时不做对应检查（直接编辑由前端总是带上两者；**即使 revision 数值因 undo 回到相等，generation 仍单调，旧批会被 C_GENERATION 拒绝**）；
+- 然后在副本上执行 ops → 校验结果 → 成功后提交：revision +1、generation +1、清 redo、写日志、压 undo（上限 128）；空 ops 允许；
+  任一失败整体回滚（场景/revision/generation/日志/undo/redo 均不变），`op_index`/`path`/`details` 指出位置；**建议/自动档未接**；
+- 成功 200：state 字段 + `outcome`：
 
 ```json
-{ "ops": [ /* ... */ ], "expected_revision": 0, "dry_run": false, "prompt": "可选" }
+{ "outcome": {
+  "kind": "apply", "dry_run": false, "applied_ops": 3,
+  "revision_before": 0, "revision_after": 1,
+  "generation_before": 0, "generation_after": 1,
+  "diff": { /* SceneDiff；mock 含 version_changed */ },
+  "apply_ms": 0.55, "image_diff": null
+}, "revision": 1, "generation": 1, "can_undo": true, "can_redo": false, "undo_depth": 1 /* …其余 state 字段 */ }
 ```
 
-- 顶层允许字段：`batch | ops | expected_revision | dry_run | prompt`；`batch` 内允许：`expected_revision | dry_run | ops`；
-  其它字段 → `400 C_PARSE`；`batch` 与 `ops/expected_revision/dry_run` 同时出现 → `400 E_BAD_REQUEST`。
-- `ops` 必须是数组（≤256）；`expected_revision` 若提供必须是非负整数；`dry_run` 若提供必须为布尔且**必须为 `false`**
-  （`true` → `400 E_DRY_RUN`；预览由 `/api/prompt` 的 `preview` 完成。真实引擎可在 `/api/apply` 另行支持 dry-run，
-  Studio v0 不发送）。
-- 事务语义：先做 CAS（`expected_revision` 与当前 revision 比较，不一致 → `409 C_REVISION`、无副作用）；在副本上
-  依次执行 ops；校验结果场景；全部成功才提交（`revision + 1`、压入撤销快照、写审计日志）。
-- 成功：`200`，返回更新后的 state 字段 + `outcome`：
+真实后端的 `outcome` 另含 `render_ms`、`artifacts`、真实 `image_diff{width,height,total_pixels,changed_pixels,changed_ratio,mean_abs_error,max_abs_error,bbox?,threshold}` 等；
+mock 的 `image_diff: null`。`diff`：`revision_before/after, settings_changed, added_entities, removed_entities, changed_entities, added_materials, removed_materials, changed_materials`（mock 另带 `version_changed`；真实后端字段以实际响应/其 README 为准）。
 
-```json
-{
-  "outcome": {
-    "kind": "apply", "dry_run": false, "applied_ops": 3,
-    "revision_before": 0, "revision_after": 1,
-    "diff": { /* SceneDiff */ }, "apply_ms": 0.28
-  },
-  "revision": 1,
-  "scene_summary": { /* 更新后 */ },
-  "can_undo": true,
-  "undo_depth": 1,
-  "log": [ /* 含最新 apply 条目 */ ]
-}
-```
+### 5.6 `POST /api/undo` / `POST /api/redo`
 
-- 失败：`400 C_PARSE`（形状/未知字段/未知 op）、`400 E_DRY_RUN`、`409 C_REVISION`、`422 C_*`（命令/校验失败，
-  带 `path`/`op_index`/`details`）。**任何失败都不会改变场景、revision、日志或撤销栈。**
+- 无参数（mock 忽略 body；真实后端同样）。undo 弹出最近提交前快照（场景 + revision），**generation +1**，当前压入 redo；redo 反之（rev 恢复快照值、gen +1）；
+  apply 清空 redo；undo/redo 均追加审计日志（不回收日志）；空栈分别 409 `C_NO_UNDO` / `C_NO_REDO`；
+- 成功 200：state + `outcome{kind:"undo"|"redo", revision_before/after, generation_before/after, diff, undo_ms|redo_ms, …}`；
+  revision 数值可回退（例如 1→0），但 generation 永不回退；restore 之后同样可 undo/redo（restore 本身可被撤销）。
 
-### 6.5 `POST /api/undo`
+### 5.7 `POST /api/checkpoint` / `POST /api/restore`
 
-- 请求体可省略（mock 读取并忽略）；无参数。
-- 弹出最近一次应用前保存的快照（场景 + revision），返回更新后的 state + `outcome{kind:"undo", revision_before, revision_after, diff, undo_ms}`；
-- 回滚审计日志**不会**被撤销（日志追加一条 `undo`）；`undo` 本身不进入撤销栈（无 redo）；
-- 撤销栈为空 → `409 C_NO_UNDO`（`hint` 提示先接受变更）；成功后可再次 apply；撤销多级按快照逐层回退；
-- 与 `nx_commands::SceneStore::undo` 行为一致（除无 redo/restore 接口外）。
+- `POST /api/checkpoint`：`{}` 或 `{label?}`（string，trim 后 ≤80 字符，留空默认 `检查点 rev N`；未知字段/类型错 → 400）。
+  mock 200（真后端 201）：`{ state, checkpoint:{id:"cp-N", label, revision, generation, at?} }`。
+  **不改变** revision / generation / undo / redo；checkpoint 仅内存（FIFO 上限 64，超出丢最旧）；日志 event `checkpoint`。
+- `POST /api/restore`：`{id}`（非空字符串；未知字段/缺 id → 400；未知/已淘汰 id → 404 `E_CHECKPOINT_NOT_FOUND`）。
+  原子：内容取自快照（场景整体），**revision = 当前 revision + 1**（不回退/不复用）、**generation +1**、压 undo、清 redo、可再 undo；
+  返回 `{state, outcome:{kind:"restore", revision_before/after, generation_before/after, checkpoint_id, checkpoint_label?, diff, restore_ms, …}}`；
+  日志 event `restore`。前端按 label 显示回执（后端未给 `checkpoint_label` 时从本地 checkpoints 查）。
 
-### 6.6 媒体与静态资源
+### 5.8 `GET /api/models`、`POST /api/model`、`GET /api/usage`
 
-| 路由 | 行为 |
-| --- | --- |
-| `GET /`、`/index.html`、`/style.css`、`/app.js` | 静态文件（正确 MIME；只服务这 4 个白名单文件，其余路径 404 JSON；不含目录遍历） |
-| `GET /files/before.png`、`/files/after.png`、`/files/diff.png` | 优先真实渲染；缺失时返回**占位 SVG（HTTP 200，`image/svg+xml`）**，页面不崩且明确标注 |
-| 其他 `/files/*` | `404 E_NOT_FOUND` JSON |
+- `GET /api/models` → `{current:{id, display_name?, provider, model, status, reason?}, models:[{id, display_name?, provider, model, status, reason?, capabilities{streaming,tools,structured_output,reasoning}}]}`；
+  mock 目录（5 项）：
+  | id | provider / model | mock 状态 | 说明 |
+  | --- | --- | --- | --- |
+  | `mock` | mock / nx-studio-mock | ready | 离线 mock 规划器（固定 warm_light 批）；Node mock 唯一可切换项 |
+  | `deepseek/deepseek-flash` | deepseek / deepseek-flash | not_configured | mock server 不调用真实 provider；真实后端配置 key 后 ready |
+  | `deepseek/deepseek-v4-pro` | deepseek / deepseek-v4-pro | not_configured | 同上（reasoning 能力） |
+  | `local/qwen2.5-0.5b-instruct` | local-wgpu / … | interface_only | 本地推理运行时仅接口占位，未实现/未测试 |
+  | `local/deepseek-r1-distill-qwen-1.5b` | local-wgpu / … | interface_only | 同上 |
+- `POST /api/model {id}`：未知 → 404 `E_MODEL_NOT_FOUND`；非 ready → 409 `E_MODEL_NOT_READY`（带 `model`, `model_id`, `status`, `reason`, hint）；
+  ready → 切换，**不改** scene / revision / generation / undo / redo，写 `model` 日志；返回 `{current, models}`；
+- `GET /api/usage` → 6 计数器；prompt `attempts` 先 +1、成功 `requests` +1；mock tokens=0；真实后端 live 使用 provider 汇报值；
+  `/api/state.usage` 与之一致。
 
-渲染资产解析顺序（每次请求实时判定，刷新即可发现新文件）：
+### 5.9 媒体 / 静态
 
-1. `engine/out/demo/{before,after,diff}.png` 三张齐全 → 整套采用（`source: "demo"`）；
-2. `engine/out/before.png` + `after.png` + `warm_diff.png`（或 `diff.png`）齐全 → 整套回退（`source: "out-fallback"`）；
-3. 都不完整 → 逐张尽力寻找，缺失的用内置占位 SVG（`source: "placeholder"`）。
+- 静态白名单 4 文件（`/`、`/index.html`、`/style.css`、`/app.js`）；其它路径 404 JSON，不做目录遍历；
+- mock `/files/{before,after,diff}.png`：优先 `out/demo` 三张齐全 → `out` 回退 → 缺图占位 SVG（200 `image/svg+xml`，头 `X-Studio-Media-Missing: true`）。
+  响应头 `X-Studio-Media-Key` / `X-Studio-Media-Source` / `X-Studio-Media-File`；`/api/state.media` 逐张给出 `{source,label,file,exists,bytes}`；
+- 真实后端：`/files/*` 为按 revision 重渲染的产物（`before.png`/`after.png`/`diff.png`），`media` 缺省 → 前端按 `files` 显示 `files/before.png` 等；
+  前端只接受同源路径（外部 http(s) URL 回退 `/files/<key>.png`）。
 
-响应头：`X-Studio-Media-Key: before|after|diff`、`X-Studio-Media-Source`、`X-Studio-Media-File`；
-占位时另有 `X-Studio-Media-Missing: true`，内容为 640×360 SVG，写明 `RENDER ASSET MISSING`、
-期望路径 `engine/out/demo/<key>.png` 与"运行 nx_demo 生成演示渲染后，点击刷新"。
+### 5.10 错误码与状态码
 
-UI 对应表现：渲染来源 chip（`out/demo/before.png` / `placeholder svg`）、`渲染: demo | out 回退 | 占位 SVG`
-chip 与底部说明；缺图时显示黄色提示"缺少 out/demo 与 out 回退 → 占位 SVG"；`/api/state` 的 `media`
-提供逐张 `source/file/exists/bytes`。若真实服务不返回 `media`，UI 仅依据 `files` URL 显示 `file` 来源。
-
-### 6.7 错误格式与状态码
-
-```json
-{ "error": "entity 'ghost' 不存在", "code": "C_MISSING", "path": "entities.ghost", "op_index": 0 }
-```
-
-| HTTP | code（示例） | 触发 |
+| HTTP | code | 触发 |
 | --- | --- | --- |
-| 200 | — | 成功（含占位 SVG） |
-| 400 | `E_BAD_JSON` | 请求体不是合法 JSON |
-| 400 | `E_BAD_REQUEST` | `/api/prompt` 形状错误；apply 混用 `batch` 与 `ops/...`；空 body 提示 |
-| 400 | `C_PARSE` | 批次/op 形状错误、未知 op、未知字段、`ops` 非数组、`expected_revision`/`dry_run` 类型错误、空 apply body |
-| 400 | `E_DRY_RUN` | `/api/apply` 收到 `dry_run: true` |
-| 404 | `E_NOT_FOUND` | 未知 API / 静态路径 / 非白名单文件 / `/files/*` 未知名 |
-| 405 | `E_METHOD_NOT_ALLOWED` | 方法不对（带 `Allow` 响应头） |
-| 409 | `C_REVISION` | `expected_revision` 与当前 revision 不一致 |
-| 409 | `C_NO_UNDO` | 没有可撤销快照 |
+| 400 | `E_BAD_JSON` / `E_BAD_REQUEST` | 非法 JSON；prompt/apply/checkpoint/restore/model 请求体形状错误；apply 混用 batch 与 ops |
+| 400 | `C_PARSE` | 批次/op 形状错误、未知 op/字段、`ops` 非数组、`expected_*` 类型错、空 apply body |
+| 400 | `E_DRY_RUN` | `/api/apply` 收到 `dry_run:true` |
+| 404 | `E_NOT_FOUND` | 未知 API / 静态 / `/files/*` 未知名 |
+| 404 | `E_CHECKPOINT_NOT_FOUND` | restore 不存在的 checkpoint id |
+| 404 | `E_MODEL_NOT_FOUND` | `/api/model` 未知模型 id |
+| 405 | `E_METHOD_NOT_ALLOWED` | 方法不对（带 `Allow`） |
+| 409 | `C_REVISION` | `expected_revision` 与当前不一致（带 `current_revision`） |
+| 409 | `C_GENERATION` | `expected_generation` 与当前不一致（带 `current_generation`） |
+| 409 | `C_NO_UNDO` / `C_NO_REDO` | 栈为空 |
+| 409 | `E_MODEL_NOT_READY` | 切换到非 ready 模型（带 status/reason） |
 | 413 | `E_BODY_TOO_LARGE` | 请求体 > 64 KiB |
-| 422 | `C_MISSING` / `C_EXISTS` / `C_ID` / `C_NO_CHANGES` / `C_NO_COMPONENT` / `C_FORBIDDEN_PATH` / `C_PATH_NOT_FOUND` / `C_VALIDATION` | 命令执行或场景校验失败；`C_VALIDATION` 的 `details` 为 `[{code,message,path?,hint?}]`（`E001`–`E009` 场景层错误码） |
-| 500 | `E_ASSET_MISSING` / `E_INTERNAL` | 静态资源缺失 / 未预期异常（mock 正常不会触发） |
+| 422 | `C_MISSING` / `C_EXISTS` / `C_ID` / `C_NO_CHANGES` / `C_NO_COMPONENT` / `C_FORBIDDEN_PATH` / `C_PATH_NOT_FOUND` / `C_VALIDATION` | 命令执行/场景校验失败；带 `path`/`op_index`/`details`（`C_VALIDATION` 的 `details` 为 `[{code,message,path?,hint?}]`） |
+| 500 | `E_ASSET_MISSING` / `E_INTERNAL` | 静态资源缺失 / 未预期异常（正常不触发） |
 
-### 6.8 op 列表与校验（mock 镜像 `nx_commands` 子集）
+### 5.11 op 列表与校验（mock 镜像 `nx_commands` 子集；Scene 面板只用这些）
 
 | `op` | 字段 | 规则 |
 | --- | --- | --- |
-| `spawn` | `id`, `entity` | id 匹配 `[A-Za-z_][A-Za-z0-9_-]{0,63}`；已存在 → `C_EXISTS`；结果场景必须校验通过（如 `mesh.material` 引用存在） |
-| `delete` | `id` | 不存在 → `C_MISSING` |
-| `set` | `path`, `value` | 只能修改**已存在**字段（点路径可进数组下标，如 `entities.hero_cube.transform.translation.1`）；`revision`/`version` 根路径 → `C_FORBIDDEN_PATH`；赋值后必须通过场景校验 |
-| `set_transform` | `id`, `translation?`, `rotation_euler_deg?`, `scale?` | 至少一个字段，否则 `C_NO_CHANGES`；向量须为 3 个有限数字 |
-| `set_light` | `id`, `color?`, `intensity?` | 至少一个字段，否则 `C_NO_CHANGES`；目标须有 `light` 组件，否则 `C_NO_COMPONENT`；`intensity` 有限且 ≥ 0 |
-| `set_material` | `material`, `base_color?`, `metallic?`, `roughness?`, `emissive?` | 至少一个字段，否则 `C_NO_CHANGES`；材质不存在 → `C_MISSING`；`base_color` 4 个 `[0,1]` 分量、`metallic` `[0,1]`、`roughness` `(0,1]`、`emissive` 3 个有限数字 |
-| `rename` | `id`, `name` | 实体不存在 → `C_MISSING`；`name` 空串 → 结果校验失败 `C_VALIDATION` |
+| `spawn` | `id`, `entity` | id `[A-Za-z_][A-Za-z0-9_-]{0,63}`；已存在 `C_EXISTS`；结果场景须校验通过（如材质引用存在） |
+| `delete` | `id` | 不存在 `C_MISSING` |
+| `set` | `path`, `value` | 只能改**已存在**字段（点路径可进数组下标）；`revision`/`version` 根路径 → `C_FORBIDDEN_PATH`；赋值后须通过校验 |
+| `set_transform` | `id`, `translation?`, `rotation_euler_deg?`, `scale?` | 至少一项（否则 422 `C_NO_CHANGES`）；向量 3 个有限数；实体不存在 `C_MISSING` |
+| `set_light` | `id`, `color?`, `intensity?` | 至少一项；目标须有 light；intensity 有限 ≥0；color 3 个有限非负 |
+| `set_material` | `material`, `base_color?`, `metallic?`, `roughness?`, `emissive?` | 至少一项；材质存在；base_color 4×[0,1]、metallic [0,1]、roughness (0,1]、emissive 3 个有限 ≥0 |
+| `rename` | `id`, `name` | 实体存在；name 非空 |
 
-场景校验（mock 子集）：`version=1`；`revision` 非负整数；`settings.width/height ∈ 1..=8192`；
-`clear_color` 3 个非负有限数；`active_camera` 存在且有 camera 组件；实体 id 合法、`name` 非空、`tags` 非空字符串；
-`transform` 各向量 3 个有限数；`mesh.material` 引用存在；camera `fov_deg ∈ (0,180)`、`near > 0`、`far > near`；
-light `type ∈ {directional, point}`、`color` 3 个有限数、`intensity ≥ 0`；material 取值如上。
-**不是**完整 `nx_scene`：`spawn` 的 `entity` 未知字段等未全部拒绝，`file:line:col` 报错未接。
+场景校验（mock 子集）：`version=1`；revision 非负整数；`settings.width/height ∈ 1..=8192`；active_camera 存在且有 camera；
+实体 id 合法、name 非空、tags 非空字符串；transform 向量 3 个有限数；mesh.material 引用存在；camera fov∈(0,180)、near>0、far>near；
+light type∈{directional,point}、color 3 有限、intensity≥0；material 规则如上。**不是**完整 nx_scene（真实后端负责完整 schema）。
 
-**UI 对真实引擎响应的降级**：`preview` 缺省 → 显示 ops 与图片、diff 显示"未包含预览"；`media` 缺省 → 来源显示 `file`；
-`outcome` 缺省 → 时间/rev 用当前 state 兜底；`requires_review: false` → 明确报错不自动提交；`can_undo`/`undo_depth`
-缺省 → 撤销禁用；`files` URL 必须是同源路径（`/` 开头）；以 `http(s)://` 或 `//` 开头的外部 URL 会被忽略并回退到
-`/files/<key>.png`（避免把页面变成任意外链图片查看器）。
+**前端降级（P1 后端 / 缺端点）**：`/api/scene` 缺失 → Scene 面板提示不可用、直接编辑/检查点禁用，其余照常；
+`/api/models` 缺失 → 模型选择器仅显示 state.model 当前项，不弹错；`/api/usage` 缺失 → usage 块提示不可用；
+`/api/checkpoint` 等 404 → 错误行显示，不崩；`can_redo` 缺省 → 重做禁用；`preview`/`media`/`outcome` 缺省按 §3 降级。
 
-## 7. 接真实引擎：端点映射与缺口
+---
 
-### 7.1 端点映射（**端点保持不变**）
+## 6. 接真实引擎（已联调）
 
-| Studio 端点 | 真实引擎实现（建议） | 契约注意点 |
-| --- | --- | --- |
-| `GET /api/state` | `nx_commands::SceneStore` 的当前场景/revision + 场景摘要；渲染产物 URL；审计日志；当前 provider/model/role 配置 | 必须保留 `revision`、`scene_summary`、`files`、`log`、`model`；`can_undo` 建议提供；`media`/`metrics` 可选 |
-| `POST /api/prompt` | `nx_llm_api`（DeepSeek / OpenAI 兼容 provider，或 mock provider）→ tool loop（`apply` 工具，JSON Schema 同 §6.3）→ `CommandBatch::parse`；用 `SceneStore::apply(dry_run=true)` 生成 `preview.diff`；`requires_review` 按权限档 | 保持 `plan`、`tool_call{name:"apply",arguments:{batch}}`、`requires_review`；`plan` 可由模型推理/工具流生成；流式传输是后续扩展（SSE/WS），v0 是一次性 JSON + 客户端分步回放 |
-| `POST /api/apply` | `CommandBatch::parse` → `SceneStore::apply` → 写回 scene 文件（git）→ 重渲染 before/after + `nx_image_diff` → 返回 state | `expected_revision` 走引擎 CAS；失败时把 `CommandError` 映射为 `{error:message, code, hint, path, op_index, details}` 与 §6.7 的 HTTP 状态；`dry_run` 若支持需另定（v0 禁 true） |
-| `POST /api/undo` | `SceneStore::undo` → 重渲染 → 返回 state | 与 `nx_commands::SceneStore::undo` 对齐（无 redo/restore 时保持 409 `C_NO_UNDO`）；审计日志追加不回收 |
-| `GET /files/{before,after,diff}.png` | 真实渲染产物（按 revision 的 before/after 帧 + `nx_image_diff` 差异图）；可由 `nx_bevy_render` + `nx_image_diff` 生成 | 缺图时继续返回占位 SVG（或 404；UI 对 404 会显示"图像加载失败"占位，不崩）；URL 保持 `/files/<key>.png` 或由 `files` 返回其它同源路径 |
-| 新端点（可选，后续） | `/api/stream`（SSE）、`/api/validate`、`/api/test`、`/api/eval`、`/api/checkpoint`、`/api/restore`、`/api/redo`、`/api/explain`、`/api/artifacts`、`/api/traces` | 不改变 v0 的 4 个端点与 3 个图片 URL；Studio 可渐进接入 |
+真实后端 `engine/crates/nx_studio_server`（studio-backend，v2）已实现：
+`GET /api/scene`、`POST /api/redo`、`POST /api/checkpoint`、`POST /api/restore`、`GET /api/models`、`POST /api/model`、
+`GET /api/usage`、双 CAS `apply`（含 `expected_generation`）、按新分辨率重渲染 + `image_diff`、真实模型目录/usage 等；
+并**直接服务本目录静态前端**。本前端未修改任何 Rust 文件。
 
-### 7.2 缺口清单（mock → 真实引擎必须补的）
+**本轮实际联调（2026-12-17）**
+1. 启动真实后端隔离实例：`nx-studio-server.exe --port 4186 --out-dir <studio>\.tmp-real-out --static-dir <studio>`（fresh，mock provider；未使用 `DEEPSEEK_API_KEY`），
+   与 studio-backend 的 4180 实例及 `out/studio` 完全隔离；
+2. 运行 studio-backend 随 crate 的 `browser-e2e.mjs http://127.0.0.1:4186`（`E2E_OUT_DIR` 指向本目录临时目录）：
+   **`RESULT E2E pass=58 fail=0`**。覆盖：初始 4 区/场景事实/模型目录 5 项/状态（`engine · Rust`、`nx_scene 校验`）、提示→待审核
+   （raw batch 含 expected_revision+expected_generation、diff、3 张图、PLAN OPS、transcript 含双守卫与 dry-run 预检）、
+   接受（rev1/gen1、After 图、像素变化、历史）、undo/redo（rev0/gen2、rev1/gen3）、检查点 cp-1（rev0/gen4、标签）、
+   提示 #2→接受（rev1/gen5）、restore（rev2/gen6、Hero Cube 回归、diff/像素）、再 undo/redo（rev1/gen7、rev2/gen8）、
+   刷新后（rev0/gen10、redo 可用、检查点仍在、Before 图）以及 HTTP 侧 state/metrics/usage/log/checkpoint 对账；
+   无 JS 异常、无 console error（timings：initial≈0.94s、apply_ui≈4.1s、restore_ui≈3.8s，取决于本机 Bevy 渲染）；
+3. 另做真实后端下的 **Scene 直接编辑**一次性浏览器走查（23 条断言全部通过）：transform 平移 → After 图真实重渲染（640×360）；
+   spawn 立方体；`set_material` steel roughness；`set materials` 新建 glass；settings 800×450 → **图片真实重渲染为 800×450**
+   （`naturalWidth/naturalHeight=800/450`、summary 更新、像素变化）；新增相机 → `active_camera=camera_1` → 再切回 camera；
+   复制/删除；外部 apply 后陈旧表单提交 → 409 `C_REVISION` → 错误显示、state/scene 刷新为 rev10/gen10、草稿丢弃重建、状态区错误码；
+   无意外 JS/console 错误（仅这一次预期的 409）。
 
-1. **LLM / Agent**：mock 规划器是固定映射，没有 DeepSeek/OpenAI 调用、没有真实 `plan` 生成、没有多轮工具错误回喂与重试、
-   没有 streaming（当前是客户端 150ms 分步回放）、没有 token/延迟/成本、没有上下文选择（当前场景/选中实体/最近错误）、
-   没有 GBNF/约束解码与工具白名单/预算。对应 `nx_llm_api`、`nx_llm_provider_openai`、`nx_llm_agent`/`nx_proto`。
-2. **事务与持久化**：mock 只镜像 `nx_commands` 子集（无 redo/restore/checkpoint/branch/undo_limit 配置/文件写回/git 集成）；
-   状态全在内存，重启即回到示例场景；无并发/多客户端锁（仅单进程 + 请求内 CAS）；审批失败不落审计；空 `ops` 允许
-   （与当前引擎一致）但真实场景校验更严格。
-3. **校验**：只做场景规则子集（§6.8），没有完整 schema/`deny_unknown_fields`、没有 `file:line:col` 与修复建议、
-   没有 WESL/着色器编译、材质/动画/UI/行为等其它格式校验。
-4. **渲染与图像差异**：画面是静态演示对（`nx_demo` 的 before/after/diff），**不随当前 revision 或任意场景修改重渲染**；
-   无实时视口/相机轨道/单步/帧序列；播放/暂停只是占位；`nx_image_diff` 的数值指标（差异像素、均方误差等）
-   未进入 `state`（只显示图像）；`engine/out/demo` 缺失时回退到旧 `out/` 或占位 SVG。
-5. **审核完整性**：只有结构化场景 diff，没有文件级/行级文本 diff；没有"受影响测试"（`tests/evals` 未接，状态区明确
-   "引擎测试 未接入"）；没有 checkpoint/branch/历史浏览；拒绝只发生在浏览器（服务端无拒绝审计）；没有审核评论。
-6. **状态 / 诊断**：没有真实运行统计、GPU/显存/推理耗时、构建状态、trace/explain、测试/评测结果；`metrics`
-   是 mock 的内存事务耗时与规划耗时；日志仅内存 200 条。
-7. **权限与安全**：无鉴权、无权限档（只读/建议/需确认/自动）、无 Gateway/密钥保管/预算/限流/审计；仅绑定 `127.0.0.1`；
-   `requires_review=false`（自动档）会被 UI 明确拒绝；任何本地调用方可直接 `/api/apply`；无 CSP。
-8. **会话 / 展示**：客户端对话记录、pending、视口模式不持久化（刷新丢失）；服务端不保存 pending；无多用户/协同；
-   无音频/资产上传/资源搜索/拖入；无 WebGPU/嵌入式视口（Studio 是独立 Web 壳，符合"不进入引擎核心依赖图"）。
-9. **与引擎错误对齐**：HTTP 状态与 `C_*`/`E00x` 映射是 mock 约定；真实引擎需要把 `CommandError`/`SceneErrors` 统一适配为
-   §6.7 形状（尤其 400 vs 422 的边界、`details` 数组、`op_index` 在哪个 op 上报）。
-10. **测试**：`smoke-test.mjs` 只覆盖 mock 契约与语义；没有与 `nx_commands`/`nx_llm_api` 的一致性对拍测试
-    （同一批输入在 mock 与 Rust 引擎上的 outcome 是否一致），上真实引擎时应补。
+> live DeepSeek 模式（`DEEPSEEK_API_KEY`）未由本轮前端走查使用；studio-backend 的 README 记录了其 live v2 验证（38 条断言）。
+> 真实后端后端仍可能继续演进（错误文案、`state.server.contract` 等）；前端只依赖 §5 的稳定字段/端点，联调时以两端 README 为准。
 
-## 8. 验证
+---
 
-环境：Windows 11 / PowerShell 5.1 / **Node v24.15.0** / Chrome headless（本机 `C:\Program Files\Google\Chrome\Application\chrome.exe`）。
-未运行 Rust、未改 Rust 文件；`engine/out/demo/*` 是 `nx_demo` 演示任务生成的（本应用只读）。
+## 7. 验证
 
-> **端口备注**：本环境中默认端口 `4173` 被无关的本地服务占用（`node --experimental-strip-types ...\openmotion\server.ts`，
-> PID 6008）。没有停止/触碰它；验证使用 `PORT=4175`（浏览器走查）、`4176`（缺图回退验证）与随机空闲端口（smoke-test）。
-> 应用默认仍为 `127.0.0.1:4173`；`PORT` 可覆盖；端口占用时退出 1 并给出提示（已验证）。
+环境：Windows 11 / PowerShell / Node **v24.15.0** / Chrome headless（`C:\Program Files\Google\Chrome\Application\chrome.exe`）。
+本轮**只改** `engine/apps/studio/`；临时脚本、临时输出目录、截图在收尾时删除（不随包交付），相关后台进程已停止。
 
-### 8.1 自动化冒烟测试（随包交付）
+### 7.1 自动化冒烟（随包交付）
 
 ```powershell
 cd engine/apps/studio
 node smoke-test.mjs
+# ... RESULT pass=141 fail=0
+# Server stopped. (started on http://127.0.0.1:<随机空闲端口>)
 ```
 
-脚本用 Node 内置模块在随机空闲端口自起 `server.mjs`，跑完自动停止；**56 条断言全部通过**（`RESULT pass=56 fail=0`），覆盖：
-静态资源/媒体、state 契约、prompt 不改状态、apply（CAS/revision/diff/日志/场景变更）、stale 409、undo（含空栈 409）、
-ops-only 请求体、空 `ops` 批（revision +1、空 diff）、9 类形状/命令错误、原子回滚（中途失败不改 revision/日志/撤销栈）、多级 undo、`spawn`/`set_transform`/`set`、
-非法 id、禁止 `set revision`、405/404、`server.mjs` 与路径穿越不可读、最终清理回 rev 0。
+`smoke-test.mjs` 自起随机端口 mock server（跑完停止），**141 条断言全过**。覆盖：静态/媒体/回退、state/scene v2 字段、
+模型目录（ready / not_configured / interface_only / 未知 / 切换隔离 / 日志）、usage（prompt 计数、失败 attempts、state 对账）、
+prompt 不改状态（batch 含 expected_revision+expected_generation、plan 双守卫、usage 累加）、apply（batch/direct、CAS rev→gen、
+stale 409、空 ops、dry_run、原子回滚、嵌套 set、set_transform/set_light/set_material、整块 materials）、
+undo/redo 多级（含空栈 409、apply 清 redo、redo 空栈）、checkpoint（创建/默认 label/元数据/FIFO 64/不改 rev-gen-undo）、
+restore（前进 revision/递增 generation/内容回滚/可 undo/清 redo/未知 404/重复 restore）、模型切换不触碰场景、
+`/api/usage` 与 `/api/state.usage` 一致、405/404/路径穿越、最终一致性（rev 0 / 场景复原）。
 
-### 8.2 手动验证（PowerShell / curl，本轮实际执行）
+### 7.2 mock 浏览器走查（headless Chrome + CDP；一次性脚本，未随包交付）
 
-启动后台进程并记录 PID（可改用任意空闲端口）：
+在 1440×900 与 390×844 下真实加载、点击、输入、截图；**93 条断言全过**，仅 4 条预期失败路径 console 记录
+（2 次 409、离线 fetch 等），无未捕获异常。覆盖：
+- 初始：在线、5 实体、默认选中 hero_cube、编辑器字段按实体类型出现、5 个模型选项（仅 mock 可选）、review 空态 + history、
+  usage 0、模型目录 5 项及原因、状态无「引擎测试 未接入」等假文案；
+- 直接编辑：transform 应用（rev0→1、gen+1、last-change「已应用场景编辑」、日志 apply、mock 不切图 + 说明）；
+  6 种添加（cube/sphere/plane/directional/point/camera；camera 自动 active_camera）；复制/删除（两步确认、tags、相机清理）；
+  材质编辑（steel roughness→0.4）、新建 glass、settings 800×450 + active_camera 切换；
+- CAS 冲突：绕过 UI 外部 apply → 再提交表单 → `#scene-error` 显示 `expected revision …`、state/scene 刷新、草稿丢弃重建、
+  `C_REVISION` 进「最近错误」；
+- 提示→接受→撤销→重做：待审核（3 ops、diff、3 图、raw batch、双守卫、锁定状态）、接受（rev、After、像素/历史）、
+  undo（redo 启用、场景恢复、`已撤销`）、redo（`已重做`）；
+- 检查点：创建 milestone（rev/gen 不变、列表 cp-1、日志）、之后编辑、restore（rev 前进、内容复原、`已恢复检查点`）、
+  列表仍在；模型切换：强制选 non-ready → 409 `E_MODEL_NOT_READY`、选择器复原、场景不变、错误可关闭；
+- 离线/恢复：断网刷新 → 离线占位/场景面板离线提示/输入禁用/最近错误；恢复网络刷新 → 全部恢复；
+- 移动 390×844：无横向溢出（scrollWidth=390）、四区顺序堆叠、Scene 面板位于 Viewport 下方（宽 354）、整页截屏检查。
 
-```powershell
-cd engine/apps/studio
-$env:PORT='4174'
-$out = Join-Path (Get-Location) '.run.out.log'
-$p = Start-Process -FilePath node -ArgumentList 'server.mjs' -WorkingDirectory (Get-Location) `
-  -PassThru -RedirectStandardOutput $out -RedirectStandardError '.run.err.log' -WindowStyle Hidden
-Start-Sleep -Milliseconds 900
-Write-Host "PID=$($p.Id)"
-```
+走查截图属一次性验证产物，已删除；上述状态可由 `node server.mjs` + 示例提示 / Scene 面板直接复现。
 
-基础读取与提示（PowerShell 5.1 的 `-Body` 对非 ASCII 会变 `?`：中文提示请写入 UTF-8 文件后用 `curl --data-binary @file`，
-或直接用 Python/Node 客户端；下面用 ASCII 足够验证契约）：
+### 7.3 真实后端联调结果
 
-```powershell
-$base = 'http://127.0.0.1:4174'
-Invoke-RestMethod "$base/api/state" | ConvertTo-Json -Depth 4
-$body = '{"text":"warm key light, warmer ground, rename the red cube"}'
-$prompt = Invoke-RestMethod "$base/api/prompt" -Method Post -ContentType 'application/json' -Body $body
-$prompt.plan; $prompt.tool_call.name; $prompt.requires_review; $prompt.preview.diff
-# 取 tool_call.arguments.batch 提交（建议用 curl 以保留嵌套 JSON 形状）：
-$json = $prompt.tool_call.arguments.batch | ConvertTo-Json -Depth 12 -Compress
-$payload = '{"batch":' + $json + '}'
-[System.IO.File]::WriteAllText((Join-Path (Get-Location) '.batch.json'), $payload)
-curl.exe -s -X POST "$base/api/apply" -H "Content-Type: application/json" --data-binary "@.batch.json"
-curl.exe -s -X POST "$base/api/undo"
-Stop-Process -Id $p.Id   # 结束时务必停止后台服务
-```
+见 §6：**58/58**（studio-backend 的 v2 browser E2E：提示/审核/接受/撤销/重做/检查点/恢复/刷新/HTTP 对账）+ **23/23**
+（本轮 Scene 直接编辑 + 真实重渲染 800×450 + active_camera + 复制/删除 + 409 冲突）。无未捕获 JS 异常。
+真实后端渲染耗时依本机 GPU/Bevy 子进程而定（本轮 apply≈3–6s，视操作与分辨率）；前端等待/锁定状态覆盖整个请求期。
 
-本轮用临时 PowerShell 脚本（UTF-8 BOM；已删除，不随包交付）对 `PORT=4175` 的全新实例执行了 **57 条断言，全部通过**：
+### 7.4 端口 / 清理
 
-- `GET /` 200 html（含四区）、`/style.css`、`/app.js` 200、`/files/{before,after,diff}.png` 200（`image/png`，`X-Studio-Media-Source: demo`）；
-- `GET /api/state`：字段齐全、`revision=0`、5 实体/3 材质、`provider=mock`、`media` 全部 demo；
-- `POST /api/prompt`：200、`plan` 4 步（UTF-8 提示原样保留）、`tool_call.arguments.batch.ops=3`、`expected_revision=0`、`requires_review=true`；
-  **随后 state 的 revision/日志条数/`can_undo` 均未变**；
-- `POST /api/apply`：200、rev 0→1、`outcome.diff` 含 `hero_cube/sun/ground`、`scene_summary.light = [1,0.62,0.3]@12000`、日志新增 `apply`、`can_undo=true`；
-- `POST /api/undo`：200、rev→0、light 恢复 `[1,0.93,0.84]@10000`、日志新增 `undo`、`can_undo=false`；再次 undo → `409 C_NO_UNDO`；
-- 错误：prompt 空/未知字段/坏 JSON（400）；ops 非数组/未知 op/未知字段/dry_run=true（400）；`C_NO_CHANGES`、`C_MISSING(op_index=0)`、
-  `C_VALIDATION(details)`（422）；CAS 过期（409）；中途失败原子回滚（op_index=1，revision/日志/撤销栈不变）；
-- 路由：`GET /api/apply` → 405；未知 API/静态、`/server.mjs`、`/files/../server.mjs` → 404；
-- 扩展 op 与多级 undo：`spawn + set_transform` → rev1；`rename` → rev2；undo 两次 → rev0 且 marker 移除；`set` 嵌套数组路径成功；
-  非法 spawn id `C_ID`、坏材质引用 `C_VALIDATION`、`set revision` `C_FORBIDDEN_PATH`；最终回到 rev0，日志含 apply/undo 审计。
+- 4173 为无关 openmotion 服务（未触碰）；mock 实例用 4175（验证后停止）；真实后端验证用 4186 隔离实例（验证后停止）；
+  studio-backend 的 4180 未停止、未写入其 `out/studio`；临时 `--out-dir`、E2E 输出目录、一次性 CDP 脚本与截图均已删除；
+- smoke-test 自起随机端口并自停；无残留监听/进程。
 
-### 8.3 浏览器走查（headless Chrome + 内置 CDP；脚本为一次性工具，不随包交付）
+---
 
-在 1440×900 与 390×844 下真实加载、点击、截图；**无 JS 异常**（控制台仅有测试主动触发的 409 与离线网络错误）。结果：
+## 8. 已知限制与缺口
 
-| 场景 | 观察到的结果 |
-| --- | --- |
-| 初始 | `服务在线`、rev 0、四区标题齐全、Before 图加载（`/files/before.png?v=0-…`）、`渲染: demo`、接受/拒绝/撤销均禁用、空审核态 |
-| 填示例 + 发送 | 计划 4 步依次出现、`tool_call` 行 `apply({expected_revision: 0, dry_run: false, ops: 3 })`、"等待审核"、审核 chip=待审核、接受/拒绝启用、输入禁用、undo 禁用 |
-| 审核内容 | 待审核卡（rev 0 → 1、3 ops、摘要、来源提示）、diff（`~ hero_cube`、`~ sun`、`~ ground`、settings 无变化）、3 张缩略图、3 条 ops、原始 batch 可展开 |
-| 视口交互 | 分段按钮 After → 图片切 after、审核区滚动位置保持；点 Diff 缩略图 → Viewport=DIFF；播放 → "暂停"/运行中 chip/进度条；重置 → Before 且停止 |
-| 接受 | rev 1、Viewport 自动 After、助手消息「已接受」/工具「已应用」、审核 chip=已接受、最近操作卡、日志新增 apply、撤销启用、输入恢复 |
-| 撤销 | rev 0、Viewport 自动 Before、助手消息「已撤销」、审核 chip=已撤销、最近操作卡、日志新增 undo、撤销禁用 |
-| CAS 冲突 | 绕过 UI 直接 `fetch('/api/apply')` 提交同批（rev→1）后点接受：显示 `应用失败 C_REVISION` + `revision 已变化` 警告；state 刷新为 rev 1；接受禁用、拒绝可用；拒绝后 pending 清空、rev 保持 1，随后可正常撤销回 0 |
-| 离线/恢复 | CDP 断网后点刷新：顶栏"服务离线"、Viewport 占位"无法连接 Studio 服务"、审核"重试连接"、状态"最近错误 E_NETWORK"、输入/发送禁用；恢复网络后点刷新 → 全部恢复（在线、图片可见、错误清除、输入可用） |
-| 移动端 390×844 | 无横向溢出（`scrollWidth=390`）；四区按 Viewport → 提示 → 审核 → 状态堆叠；审核区 3 张缩略图与 3 条 ops 全可见；接受/拒绝整行、撤销换行 |
+1. **Node mock 无渲染器**：场景编辑 / 分辨率修改不会重渲染演示图（始终是 `nx_demo` 的 before/after/diff）；`image_diff` 为 `null`；
+   真实后端才有真实重渲染与像素指标。mock 下前端不切 After 以避免把演示对误当编辑结果（除 prompt 接受 / rev0 undo）。
+2. **Node mock 无真实 LLM**：仅 `mock` ready（固定 warm_light 批），无 live provider、无 token 计数（全 0）、无工具错误回喂/重试、
+   无 streaming（客户端 ~150ms 分步回放）；DeepSeek live 需真实后端 + `DEEPSEEK_API_KEY`（本轮未由前端走查使用）；
+   local ×2 为 `interface_only` 占位（不可切换）。
+3. **内存态**：Node mock 重启即回到示例场景（检查点/日志/usage/undo/redo 清空）；待审核批次、对话、表单草稿、视图模式不持久化；
+   无多用户/协作/并发锁（仅单进程 + 请求内 CAS）。
+4. **校验**：mock 只是形状/场景子集（§5.11），不是完整 `nx_scene`（未知字段、`file:line:col` 等以真实后端为准）；
+   真实后端完整校验由 `nx_commands`/`nx_scene` 负责。
+5. **历史容量**：mock undo 128 / checkpoint 64 FIFO（真实后端以其 README 为准）；无分支/命名版本；恢复是「前进式」新 revision。
+6. **没有**：文件级/行级文本 diff、受影响测试/评测、审核评论、trace/explain、GPU/显存/推理耗时、构建状态、实时视口/相机轨道、
+   资产上传/搜索、权限档（只读/建议/确认/自动）与鉴权、CSP、Gateway/预算/限流；`requires_review:false` 会被前端明确拒绝。
+7. **布局**：固定四区（无 dock/tab/主题）；Scene 面板在移动端位于 Viewport 下方；窄屏只重排不隐藏功能；
+   表单区/历史区较长时需滚动（实体列表限高、编辑器在下方；审核区/状态区独立滚动）。
+8. **联调边界**：`nx-studio-server` 由 studio-backend 维护，可能继续演进；本轮以 2026-12-17 的 v2 实现与 58 条 E2E 为准。
+   真实后端 `state.server.contract` 可能仍写 `studio-v0`（前端不依赖该字段）。
 
-走查截图属一次性验证产物，按收尾要求未随包保留；上述界面状态可由 `node server.mjs` + 示例提示直接复现。
-
-### 8.4 媒体缺失回退验证
-
-把 `server.mjs / index.html / style.css / app.js` 临时复制到一个没有 `examples/` 与 `out/` 的子目录并启动（`PORT=4176`，
-验证后已删除临时目录并停止进程）：
-
-- `GET /` 200（页面可打开）；`fixtures` 显示内嵌场景/批；启动日志含 `fixture.fallback`；
-- `GET /api/state`：`media.*.source = placeholder`；`GET /files/before.png` → `200 image/svg+xml`，
-  `X-Studio-Media-Source: placeholder`、`X-Studio-Media-Missing: true`，内容为 `RENDER ASSET MISSING` 占位 SVG；
-- `POST /api/prompt`（4 步计划/3 ops）、`POST /api/apply`（rev→1）、`POST /api/undo`（rev→0）均正常；
-- 页面走查确认（临时副本，未留图）：Viewport 显示占位 SVG、`渲染: 占位 SVG`、底部黄色提示"缺少 out/demo 与 out 回退 → 占位 SVG；运行 nx_demo 后刷新"、
-  状态自检"渲染 占位 SVG"、日志有 fixture.fallback 警告。**未崩、未白屏。**
-
-### 8.5 端口占用行为
-
-在 `4173` 被上述无关服务占用时直接执行 `node server.mjs`：退出码 1，输出
-`[studio] 无法监听 http://127.0.0.1:4173：端口已被占用（EADDRINUSE）。` 与 `PORT=4174` 建议；`4173` 上原服务不受影响。
-验证用的 `4175` / `4176` 进程与 smoke-test 子进程均已停止，无残留监听。
+---
 
 ## 9. 设计取舍
 
-- **四区固定，不做编辑器框架**：没有 dock/tab/主题/布局持久化；窄屏只重排四区，不隐藏功能。
-- **查看器 + 审批台**：命令/计划/工具调用是主要信息；画面与 diff 用于审核；没有拖拽、gizmo、时间线、属性面板。
-- **状态以服务端为准**：UI 不计算 revision/diff/undo 状态；`pending` 只是审核草稿；撤销/刷新后与 `/api/state` 重新对齐。
-- **mock 显式化**：`MOCK` 徽标、规划器标签、`note`、页内引导、图片占位、`引擎测试 未接入`、`形状校验` 等不做"假装已接引擎"的包装。
-- **零依赖、零构建**：`fetch` + 原生 DOM；没有 React/Vite/打包器；`server.mjs` 只用 `node:http/fs/path/url`。
-- **错误优先可见**：网络失败/4xx/409/校验失败均在触发处（对话行、审核区、状态区）显示，并保留可恢复状态（pending 不丢、
-  输入不丢、可刷新重连）；不清空用户输入或已读状态。
-- **安全基线**：只绑定回环地址、静态文件白名单、媒体路由白名单、API 错误不泄露内部堆栈（除非 `STUDIO_DEBUG=1`）、
-  动态文本一律 `textContent`（不拼 `innerHTML`）、`files` 仅接受同源路径；mock 无鉴权，仅用于本机演示。
+- **四区固定 + 轻量 Scene 面板**：不做通用编辑器框架；Scene 面板只覆盖 v2 契约的标准 ops（实体/材质/设置），
+  不引入 gizmo/时间线/材质图；表单是受控的「ops 生成器」，不是第二套状态模型。
+- **服务端权威 + 显式冲突**：revision 与 generation 都交给服务端 CAS；表单提交始终带当前 `/api/scene` 的 rev+gen；
+  409 时刷新并丢弃过期草稿且明确提示，不静默覆盖。`pending` 只是浏览器草稿；刷新不提交。
+- **不 pretend**：模型徽标/状态/校验模式/渲染来源/usage/服务端模式全部来自服务端字段；mock server 或 mock provider 才显示 `MOCK`；
+  不再有 P1 的固定 `MOCK` 徽标、写死「mock 规划器」提示/typing、`引擎测试 未接入`、`演示占位 · 未连接运行时` 等假文案；
+  本地模型明确 `interface_only` + 原因；mock 渲染限制在 Scene 面板/审核空态明确说明。
+- **失败可见且可恢复**：表单校验内联错误（不发请求）；非冲突服务端失败保留表单草稿；冲突/离线/模型错误在触发处与状态区显示稳定 code；
+  不吞 pending、不清用户输入（prompt 失败保留文本）。
+- **零依赖、零构建**：`fetch` + 原生 DOM；`server.mjs` 仅 Node 内置模块；真实后端直接托管这 3 个静态文件。
+- **兼容降级**：P1 后端（无 v2 端点）仍能加载/提示/审核/undo；v2 能力按端点存在性自动启用（§5.11）。
+- **安全基线**：mock 只绑回环、静态白名单、API 错误不泄堆栈（`STUDIO_DEBUG=1` 除外）、动态文本一律 `textContent`（不拼 `innerHTML`，
+  图标用内置 SVG 常量 + `innerHTML` 仅用于常量）、`files` 只接受同源路径；无鉴权仅本机演示。
 
-## 10. 与 `DESIGN_V3.md` §4 对照
+---
 
-| §4 要求 | 本原型 | 说明 |
+## 10. 与 `DESIGN_V3.md` §4 对照（v2 更新）
+
+| §4 要求 | 本实现（v2） | 说明 |
 | --- | --- | --- |
-| 视口/运行：运行/暂停/单步/重开、相机、点选、画面/序列帧 | 只做 before/after/diff 切换 + 播放/暂停占位 + 重置 | 真实运行/相机/点选/序列帧需运行时与 WebGPU/嵌入视口；当前明确标注"演示占位" |
-| 提示/控制台：输入框（自然语言或命令）、流式计划与工具调用、上下文选择、粘贴代码 | 输入框 + 客户端分步回放计划与 `apply` tool_call；无流式传输/上下文选择/代码粘贴模式 | 见 §7.2 第 1 条；`plan`/`tool_call` 是真实契约，回放只是展示 |
-| 变更审核：文件 diff + 画面 before/after + 受影响测试；接受/拒绝/回滚/检查点/分支；历史与审计 | 结构化场景 diff（`SceneDiff`）+ before/after/diff 图 + ops/原始 batch；接受/拒绝/撤销；日志与最近操作；无文本 diff/受影响测试/检查点/分支/redo | 目前是"极薄"最小闭环；历史以 `log` 呈现 |
-| 状态：错误、日志、统计、测试、模型/显存/推理耗时、构建 | revision、错误、日志、mock 自检与指标、provider/model、场景事实 | 测试/构建/显存/推理耗时未接，界面显式标"未接入" |
-| 网页应用、轻量、独立于引擎核心 | 静态 Web 壳 + Node 内置模块 mock server；不写 Rust、不依赖引擎 | 符合"删掉 Studio 不影响构建/运行"；未来由引擎本地起服务或嵌入 WebView |
-| 不做停靠/多窗口/主题/插件面板/定制编辑器 | 未做 | 固定四区、单一深色主题 |
+| 视口/运行：播放、相机、点选、画面/序列帧 | before/after/diff + 静态图对播放/重置；Scene 面板可直接选实体/相机/light 并编辑；真实后端按 revision 重渲染 | 实时运行时/相机轨道/点选拾取/序列帧仍未接；播放是静态图对 |
+| 提示/控制台：输入框、计划与工具调用、上下文 | 输入框 + 计划分步回放 + `apply` tool_call（双守卫）+ 模型选择器 + 模型目录 | 仍是 HTTP 一次性 JSON + 客户端回放，无 SSE/WS 流式；无上下文选择器/代码粘贴 |
+| 变更审核：diff + 画面 + 接受/拒绝/回滚/检查点/历史/审计 | SceneDiff + 3 图 + ops/raw batch + 接受/拒绝 + undo/redo + 检查点创建/恢复 + 历史/最近变更/像素指标 + 日志；直接编辑也走审核式 apply | 仍无文件级/行级文本 diff、受影响测试、分支、评论 |
+| 状态：错误/日志/统计/测试/模型/显存/构建 | revision+generation、错误、日志、applies/undos/redos/restores/耗时、usage、模型目录/当前、自检（API/渲染/校验/服务端） | GPU/显存/推理耗时、构建/测试评测、trace 仍未接（未假装有） |
+| 网页应用、轻量、独立于引擎核心 | 纯静态前端 + Node 内置 mock；真实后端直接托管同一静态目录；无构建/无 npm 依赖 | 符合「删掉 Studio 不影响引擎构建/运行」；本任务未改 Rust |
+| 不做停靠/多窗口/主题/插件面板/定制编辑器 | 未做（固定四区 + 单一深色主题 + 轻量 Scene 面板） | — |
+
+---
+
+## 11. 版本记录（P1 → v2）
+
+**新增**
+- 布局：Viewport 内 Scene 面板（实体 / 材质 / 设置 tabs、搜索/类型筛选、6 种添加、编辑器、复制/删除、材质新建/编辑、
+  width/height/active_camera）；顶栏动态模型徽标；提示区模型选择器；审核区 History/检查点/最近变更；状态区 generation、usage、完整模型目录、
+  redos/restores 指标。
+- 后端 v2（mock 与真实后端）：`/api/scene`、`/api/redo`、`/api/checkpoint`、`/api/restore`、`/api/models`、`/api/model`、`/api/usage`；
+  `generation` + `expected_generation` 双 CAS；`checkpoints`/`usage`/`metrics.redos/restores`；模型目录与切换；usage 统计；
+  prompt 批带 `expected_generation`、plan 双守卫；真实后端按新分辨率重渲染/`image_diff`。
+- 前端：直接编辑 ops 生成与客户端校验；冲突刷新/错误内联/表单草稿保留；redo；检查点创建/恢复；模型切换与禁用原因；
+  usage 块；历史/最近变更像素指标；图片 nonce 重载；mock 不误导切图；离线/恢复与移动端适配 v2 面板。
+- 文案：移除 P1 硬编码 `MOCK` 顶栏徽标、写死「mock 规划器」提示/typing/「未接入」「演示占位·未连接运行时」等；
+  改为服务端字段驱动（mock provider/server 时仍明确标注）。
+
+**保留 / 兼容**
+- P1 四区 / 既有选择器（`#conn-label`、`#scene-name`、`#viewport-rev-chip`、`#viewport-media-chip`、
+  `#viewport-source-label`、`#scene-meta`、`#review-body`、`#accept-btn`、`#undo-btn`、`#status-body`、`.plan-item`、`.tool-call`、
+  `#review-body .shot`、`#review-status-chip` 等）；P1 的提示/审核/undo 语义；静态白名单 4 文件；P1 后端缺 v2 端点时优雅降级。
+- `smoke-test.mjs` 由 56 条扩展到 **141 条**（v2 全量）。
+
+**验证记录（本轮）**
+- `node smoke-test.mjs` → 141 pass / 0 fail；
+- mock headless 浏览器走查（桌面 + 390×844 移动）→ 93 pass / 0 fail（4 条预期失败路径 console）；
+- 真实 `nx-studio-server` v2 联调：其 `browser-e2e.mjs` → **58 pass / 0 fail**；
+  Scene 直接编辑一次性走查 → 23 pass / 0 fail（含真实渲染 800×450、active_camera、复制/删除、409 冲突）。
+
+---
+
+*文档随 `engine/apps/studio` v2 实现同步更新（2026-12-17）；真实后端细节以 `engine/crates/nx_studio_server/README.md` 为准。*

@@ -3,11 +3,11 @@
   <head>
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1" />
-    <title>NX Studio · 极薄控制台（mock）</title>
+    <title>NX Studio · v2 可操作控制台</title>
     <meta name="color-scheme" content="dark" />
     <meta
       name="description"
-      content="NX Studio v0 — 无编辑器 LLM 引擎的极薄控制台原型：视口 / 提示控制台 / 变更审核 / 状态。当前为 mock 演示数据。"
+      content="NX Studio v2 — 无编辑器 LLM 引擎的极薄控制台：视口 + 场景操作 / 提示控制台 / 变更审核与历史 / 状态。"
     />
     <link
       rel="icon"
@@ -32,7 +32,7 @@
             </svg>
           </span>
           <span class="brand-name">NX Studio</span>
-          <span class="brand-ver">v0</span>
+          <span class="brand-ver">v2</span>
           <span class="brand-sub">极薄控制台</span>
         </div>
 
@@ -42,12 +42,12 @@
         </div>
 
         <div class="topbar-right">
-          <span class="badge badge-mock" title="数据为本地 mock：未连接真实引擎、LLM 或渲染器">MOCK</span>
+          <span class="badge badge-model" id="model-badge" data-tone="idle" title="当前模型与状态">—</span>
           <span class="conn" id="conn-status" data-state="connecting" role="status" aria-live="polite">
             <span class="conn-dot" aria-hidden="true"></span>
             <span class="conn-label" id="conn-label">连接中…</span>
           </span>
-          <button class="btn btn-sm btn-refresh" id="refresh-btn" type="button" title="重新读取 /api/state 与渲染资产">
+          <button class="btn btn-sm btn-refresh" id="refresh-btn" type="button" title="重新读取状态、场景、模型、用量与渲染资产">
             <svg class="icon" viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
               <path d="M20 11a8 8 0 1 0-2.34 6.34" />
               <path d="M20 4v7h-7" />
@@ -63,77 +63,99 @@
           <header class="zone-head">
             <div class="zone-title">
               <span class="zone-index mono" aria-hidden="true">01</span>
-              <h1 id="viewport-title">Viewport <span class="zone-cn">视口 / 运行</span></h1>
+              <h1 id="viewport-title">Viewport <span class="zone-cn">视口 / 场景</span></h1>
             </div>
             <div class="zone-meta">
+              <span class="chip chip-soft" id="viewport-model-chip">模型 —</span>
               <span class="chip chip-soft" id="viewport-rev-chip">rev 0</span>
               <span class="chip chip-soft" id="viewport-media-chip">渲染资产 —</span>
             </div>
           </header>
 
           <div class="viewport-body">
-            <div class="viewport-stage" id="viewport-stage">
-              <img
-                id="viewport-image"
-                src="/files/before.png"
-                alt="变更前场景渲染（Before）"
-                draggable="false"
-                decoding="async"
-              />
-              <div class="stage-fallback" id="viewport-fallback" hidden>
-                <span class="stage-fallback-icon" aria-hidden="true">
-                  <svg viewBox="0 0 24 24" width="26" height="26" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round">
-                    <rect x="3.5" y="4.5" width="17" height="15" rx="2.5" />
-                    <circle cx="9" cy="10" r="1.6" />
-                    <path d="M4.5 17l4.6-4.4 3.3 3 2.6-2.2 4.5 4" />
-                  </svg>
-                </span>
-                <p class="stage-fallback-title" id="viewport-fallback-title">图像不可用</p>
-                <p class="stage-fallback-text" id="viewport-fallback-text">等待服务返回渲染资产…</p>
+            <div class="viewport-main">
+              <div class="viewport-stage" id="viewport-stage">
+                <img
+                  id="viewport-image"
+                  src="/files/before.png"
+                  alt="变更前场景渲染（Before）"
+                  draggable="false"
+                  decoding="async"
+                />
+                <div class="stage-fallback" id="viewport-fallback" hidden>
+                  <span class="stage-fallback-icon" aria-hidden="true">
+                    <svg viewBox="0 0 24 24" width="26" height="26" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round">
+                      <rect x="3.5" y="4.5" width="17" height="15" rx="2.5" />
+                      <circle cx="9" cy="10" r="1.6" />
+                      <path d="M4.5 17l4.6-4.4 3.3 3 2.6-2.2 4.5 4" />
+                    </svg>
+                  </span>
+                  <p class="stage-fallback-title" id="viewport-fallback-title">图像不可用</p>
+                  <p class="stage-fallback-text" id="viewport-fallback-text">等待服务返回渲染资产…</p>
+                </div>
+
+                <div class="stage-overlay stage-top">
+                  <span class="stage-chip stage-mode" id="viewport-mode-label">
+                    <span class="stage-mode-dot" aria-hidden="true"></span>
+                    <span id="viewport-mode-text">BEFORE</span>
+                  </span>
+                  <span class="stage-chip stage-source mono" id="viewport-source-label">—</span>
+                </div>
+                <div class="stage-overlay stage-bottom" id="playing-chip" hidden>
+                  <span class="stage-chip stage-live">
+                    <span class="live-dot" aria-hidden="true"></span>
+                    播放演示中 · 静态图对
+                  </span>
+                </div>
+                <div class="stage-progress" id="stage-progress" aria-hidden="true"><span></span></div>
               </div>
 
-              <div class="stage-overlay stage-top">
-                <span class="stage-chip stage-mode" id="viewport-mode-label">
-                  <span class="stage-mode-dot" aria-hidden="true"></span>
-                  <span id="viewport-mode-text">BEFORE</span>
-                </span>
-                <span class="stage-chip stage-source mono" id="viewport-source-label">—</span>
+              <div class="viewport-controls">
+                <div class="segmented" role="group" aria-label="视口图像切换">
+                  <button type="button" data-view="before" aria-pressed="true">Before</button>
+                  <button type="button" data-view="after" aria-pressed="false">After</button>
+                  <button type="button" data-view="diff" aria-pressed="false">Diff</button>
+                </div>
+                <div class="transport" role="group" aria-label="视口播放控件">
+                  <button type="button" class="btn btn-sm btn-transport" id="play-btn" aria-pressed="false" title="播放 / 暂停（在 before / after 静态图对之间切换）">
+                    <span class="icon" id="play-icon" aria-hidden="true"></span>
+                    <span id="play-label">播放</span>
+                  </button>
+                  <button type="button" class="btn btn-sm btn-transport" id="reset-view-btn" title="回到 Before 并停止播放">
+                    <svg class="icon" viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                      <path d="M4 11a8 8 0 1 1 2.34 6.34" />
+                      <path d="M4 4v7h7" />
+                    </svg>
+                    <span>重置</span>
+                  </button>
+                </div>
+                <span class="transport-note" id="transport-note">播放演示：before / after 静态图对</span>
               </div>
-              <div class="stage-overlay stage-bottom" id="playing-chip" hidden>
-                <span class="stage-chip stage-live">
-                  <span class="live-dot" aria-hidden="true"></span>
-                  运行中 · 演示占位
-                </span>
+
+              <div class="viewport-foot">
+                <span class="scene-meta" id="scene-meta">—</span>
+                <span class="media-note" id="media-note">—</span>
               </div>
-              <div class="stage-progress" id="stage-progress" aria-hidden="true"><span></span></div>
             </div>
 
-            <div class="viewport-controls">
-              <div class="segmented" role="group" aria-label="视口图像切换">
-                <button type="button" data-view="before" aria-pressed="true">Before</button>
-                <button type="button" data-view="after" aria-pressed="false">After</button>
-                <button type="button" data-view="diff" aria-pressed="false">Diff</button>
+            <aside class="scene-panel" id="scene-panel" aria-labelledby="scene-panel-title">
+              <div class="scene-panel-head">
+                <div class="scene-panel-title">
+                  <span class="eyebrow">SCENE</span>
+                  <span class="scene-panel-cn" id="scene-panel-title">场景操作</span>
+                </div>
+                <div class="scene-tabs" role="tablist" aria-label="场景操作分类">
+                  <button type="button" role="tab" data-scene-tab="entities" aria-selected="true">实体</button>
+                  <button type="button" role="tab" data-scene-tab="materials" aria-selected="false">材质</button>
+                  <button type="button" role="tab" data-scene-tab="settings" aria-selected="false">设置</button>
+                </div>
               </div>
-              <div class="transport" role="group" aria-label="运行占位控件">
-                <button type="button" class="btn btn-sm btn-transport" id="play-btn" aria-pressed="false" title="播放 / 暂停（演示占位，未连接运行时）">
-                  <span class="icon" id="play-icon" aria-hidden="true"></span>
-                  <span id="play-label">播放</span>
-                </button>
-                <button type="button" class="btn btn-sm btn-transport" id="reset-view-btn" title="回到 Before 并停止占位播放">
-                  <svg class="icon" viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-                    <path d="M4 11a8 8 0 1 1 2.34 6.34" />
-                    <path d="M4 4v7h7" />
-                  </svg>
-                  <span>重置</span>
-                </button>
+              <p class="scene-lock-note" id="scene-lock-note" hidden></p>
+              <p class="scene-error" id="scene-error" hidden></p>
+              <div class="scene-body" id="scene-body">
+                <p class="scene-hint">正在读取 /api/scene…</p>
               </div>
-              <span class="transport-note" id="transport-note">演示占位 · 未连接运行时</span>
-            </div>
-
-            <div class="viewport-foot">
-              <span class="scene-meta" id="scene-meta">—</span>
-              <span class="media-note" id="media-note">—</span>
-            </div>
+            </aside>
           </div>
         </section>
 
@@ -145,7 +167,13 @@
               <h1 id="prompt-title">提示 / 控制台 <span class="zone-cn">Prompt &amp; Console</span></h1>
             </div>
             <div class="zone-meta">
-              <span class="chip chip-soft">mock 规划器</span>
+              <div class="model-picker">
+                <label class="sr-only" for="model-select">模型</label>
+                <select id="model-select" class="model-select" title="切换模型（仅 ready 可选）" disabled>
+                  <option value="">模型 —</option>
+                </select>
+                <span class="chip" id="prompt-model-chip" data-tone="idle" title="当前模型状态">—</span>
+              </div>
             </div>
           </header>
 
@@ -186,7 +214,7 @@
           <header class="zone-head">
             <div class="zone-title">
               <span class="zone-index mono" aria-hidden="true">03</span>
-              <h1 id="review-title">变更审核 <span class="zone-cn">Change Review</span></h1>
+              <h1 id="review-title">变更审核 <span class="zone-cn">Review &amp; History</span></h1>
             </div>
             <div class="zone-meta">
               <span class="chip" id="review-status-chip" data-tone="idle">空闲</span>
@@ -220,6 +248,13 @@
               </svg>
               <span id="undo-label">撤销上一变更</span>
             </button>
+            <button type="button" class="btn btn-ghost" id="redo-btn" disabled title="重做上一次撤销（POST /api/redo）">
+              <svg class="icon" viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <path d="M15 14l5-5-5-5" />
+                <path d="M20 9H10a6 6 0 0 0 0 12h3" />
+              </svg>
+              <span id="redo-label">重做</span>
+            </button>
           </div>
         </section>
 
@@ -231,7 +266,7 @@
               <h1 id="status-title">状态 <span class="zone-cn">Status</span></h1>
             </div>
             <div class="zone-meta">
-              <span class="chip chip-soft" id="status-mode-chip">mock</span>
+              <span class="chip chip-soft" id="status-mode-chip">—</span>
             </div>
           </header>
           <div class="status-body" id="status-body" aria-live="polite">

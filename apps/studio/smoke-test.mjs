@@ -1,11 +1,12 @@
 #!/usr/bin/env node
 /**
- * NX Studio v0 — mock server smoke test.
+ * NX Studio v2 — mock server smoke test.
  *
  * Zero dependencies (Node >= 18: built-in fetch + child_process). Starts its own
- * mock server on a free loopback port, exercises the API contract + transaction
- * semantics + error paths, then stops the child process. Safe to run alongside
- * a Studio instance on 4173.
+ * mock server on a free loopback port, exercises the v2 contract (state/scene,
+ * direct-edit apply with expected_revision + expected_generation, undo/redo,
+ * checkpoint/restore, models/model, usage, prompt/apply, media, errors), then
+ * stops the child process. Safe to run next to a Studio instance on 4173.
  *
  *   node smoke-test.mjs
  */
@@ -84,6 +85,8 @@ async function main() {
     return { status: response.status, headers: response.headers, text, json };
   };
 
+  const getJson = async (pathname) => (await request('GET', pathname)).json;
+
   const waitForServer = async () => {
     const deadline = Date.now() + 10000;
     let lastError = null;
@@ -102,12 +105,11 @@ async function main() {
 
   try {
     await waitForServer();
-    console.log(`\nNX Studio smoke test — http://127.0.0.1:${port}\n`);
+    console.log(`\nNX Studio v2 mock smoke test — http://127.0.0.1:${port}\n`);
 
-    // ── static assets & media ──────────────────────────────────────────────
+    // ── A. static assets, media, state/scene contract ───────────────────────
     let r = await request('GET', '/');
-    check('GET / serves the Studio page', r.status === 200 && r.text.includes('zone-viewport') && r.text.includes('zone-review') && r.text.includes('zone-prompt') && r.text.includes('zone-status'), `status=${r.status}`);
-    check('GET / content type is html', (r.headers.get('content-type') ?? '').startsWith('text/html'));
+    check('GET / serves the four-zone Studio page', r.status === 200 && ['zone-viewport', 'zone-prompt', 'zone-review', 'zone-status'].every((id) => r.text.includes(id)), `status=${r.status}`);
     r = await request('GET', '/style.css');
     check('GET /style.css', r.status === 200 && r.text.includes('--accent') && (r.headers.get('content-type') ?? '').startsWith('text/css'), `status=${r.status}`);
     r = await request('GET', '/app.js');
@@ -116,144 +118,372 @@ async function main() {
     const mediaType = r.headers.get('content-type') ?? '';
     check('GET /files/before.png serves png or placeholder svg', r.status === 200 && (mediaType.startsWith('image/png') || mediaType.startsWith('image/svg+xml')) && r.text.length > 100, `type=${mediaType}; source=${r.headers.get('x-studio-media-source')}`);
 
-    // ── state contract ─────────────────────────────────────────────────────
-    r = await request('GET', '/api/state');
-    const s0 = r.json;
-    check('GET /api/state -> 200 JSON', r.status === 200 && s0?.revision === 0, `revision=${s0?.revision}`);
-    check('state has contract fields', Boolean(s0?.scene_summary && s0?.files?.before && s0?.files?.after && s0?.files?.diff && Array.isArray(s0?.log) && s0?.model), `files=${s0?.files?.before},${s0?.files?.after},${s0?.files?.diff}`);
-    check('state scene summary mirrors minimal_scene', s0.scene_summary.entities === 5 && s0.scene_summary.materials === 3 && s0.scene_summary.light?.id === 'sun', `entities=${s0.scene_summary.entities} materials=${s0.scene_summary.materials}`);
-    check('state model is mock', s0.model.provider === 'mock' && s0.model.mode === 'mock' && s0.model.model === 'nx-mock-planner', `${s0.model.provider}/${s0.model.model}`);
-    check('state can_undo false at revision 0', s0.can_undo === false && s0.undo_depth === 0);
-    const logCount0 = s0.log.length;
+    let state = await getJson('/api/state');
+    check('GET /api/state -> 200 with revision/generation 0', state?.revision === 0 && state?.generation === 0, `rev=${state?.revision} gen=${state?.generation}`);
+    check('state has contract fields', Boolean(state?.scene_summary && state?.files?.before && state?.files?.after && state?.files?.diff && Array.isArray(state?.log) && state?.model), `files=${state?.files?.before},${state?.files?.after},${state?.files?.diff}`);
+    check('state scene summary mirrors minimal_scene', state.scene_summary.entities === 5 && state.scene_summary.materials === 3 && state.scene_summary.light?.id === 'sun', `entities=${state.scene_summary.entities} materials=${state.scene_summary.materials}`);
+    check('state model is mock/nx-studio-mock', state.model.provider === 'mock' && state.model.model === 'nx-studio-mock' && state.model.mode === 'mock', `${state.model.provider}/${state.model.model}`);
+    check('state history flags false at start', state.can_undo === false && state.can_redo === false && state.undo_depth === 0, `undo=${state.undo_depth} redo=${state.redo_depth}`);
+    check('state server declares mock + studio-v2 contract', state.server?.mode === 'mock' && state.server?.contract === 'studio-v2', `${state.server?.mode}/${state.server?.contract}`);
+    check('state exposes v2 parity fields: usage + checkpoints', state.usage?.requests === 0 && state.usage?.attempts === 0 && Array.isArray(state.checkpoints) && state.checkpoints.length === 0, `usage=${JSON.stringify(state.usage)} cps=${state.checkpoints?.length}`);
+    const logCount0 = state.log.length;
 
-    // ── prompt: plan + tool call, no state mutation ────────────────────────
+    let scene = await getJson('/api/scene');
+    check('GET /api/scene -> revision/generation/scene/history/checkpoints', scene?.revision === 0 && scene?.generation === 0 && scene?.scene?.version === 1 && Array.isArray(scene?.checkpoints) && scene?.history?.can_undo === false && scene?.history?.can_redo === false && scene?.history?.undo_depth === 0, `rev=${scene?.revision} gen=${scene?.generation}`);
+    check('scene payload contains full nx_scene JSON', scene.scene.entities?.hero_cube?.mesh?.material === 'red_metal' && scene.scene.materials?.ground?.base_color?.length === 4 && scene.scene.settings?.width === 640, `hero=${scene.scene.entities?.hero_cube?.name}`);
+    check('scene has 5 entities / 3 materials', Object.keys(scene.scene.entities).length === 5 && Object.keys(scene.scene.materials).length === 3, `entities=${Object.keys(scene.scene.entities).length} materials=${Object.keys(scene.scene.materials).length}`);
+
+    // ── B. model catalog & /api/model (only ready models selectable) ───────
+    let models = await getJson('/api/models');
+    const byId = (id) => (models.models ?? []).find((m) => m.id === id);
+    check('GET /api/models -> current mock (ready)', models?.current?.id === 'mock' && models.current.provider === 'mock' && models.current.status === 'ready', `current=${models?.current?.id}/${models?.current?.status}`);
+    check('models includes mock + deepseek + local entries', models.models.length >= 5 && ['mock', 'deepseek/deepseek-flash', 'deepseek/deepseek-v4-pro', 'local/qwen2.5-0.5b-instruct', 'local/deepseek-r1-distill-qwen-1.5b'].every((id) => Boolean(byId(id))), `ids=${models.models.map((m) => m.id).join(', ')}`);
+    check('deepseek models are not_configured with reason', byId('deepseek/deepseek-flash')?.status === 'not_configured' && typeof byId('deepseek/deepseek-flash')?.reason === 'string' && byId('deepseek/deepseek-v4-pro')?.status === 'not_configured', `flash=${byId('deepseek/deepseek-flash')?.status}`);
+    check('local models are interface_only with reason + capabilities', byId('local/qwen2.5-0.5b-instruct')?.status === 'interface_only' && typeof byId('local/qwen2.5-0.5b-instruct')?.reason === 'string' && byId('local/qwen2.5-0.5b-instruct')?.provider === 'local-wgpu' && isObj(byId('local/qwen2.5-0.5b-instruct')?.capabilities), `local=${byId('local/qwen2.5-0.5b-instruct')?.status}`);
+    check('model capabilities carry streaming/tools flags', byId('mock')?.capabilities?.tools === true && byId('mock')?.capabilities?.streaming === true && byId('local/qwen2.5-0.5b-instruct')?.capabilities?.tools === false);
+
+    r = await request('POST', '/api/model', { id: 'deepseek/deepseek-flash' });
+    check('POST /api/model not_configured -> 409 E_MODEL_NOT_READY', r.status === 409 && r.json?.code === 'E_MODEL_NOT_READY' && r.json?.status === 'not_configured' && typeof r.json?.reason === 'string' && typeof r.json?.error === 'string', `status=${r.status} code=${r.json?.code}`);
+    r = await request('POST', '/api/model', { id: 'local/qwen2.5-0.5b-instruct' });
+    check('POST /api/model interface_only -> 409 E_MODEL_NOT_READY', r.status === 409 && r.json?.code === 'E_MODEL_NOT_READY' && r.json?.status === 'interface_only', `status=${r.status} code=${r.json?.code}`);
+    r = await request('POST', '/api/model', { id: 'nope/nope' });
+    check('POST /api/model unknown -> 404 E_MODEL_NOT_FOUND', r.status === 404 && r.json?.code === 'E_MODEL_NOT_FOUND', `status=${r.status} code=${r.json?.code}`);
+    r = await request('POST', '/api/model', {});
+    check('POST /api/model missing id -> 400', r.status === 400 && typeof r.json?.error === 'string', `status=${r.status}`);
+    r = await request('POST', '/api/model', { id: 'mock' });
+    check('POST /api/model mock -> 200 same shape as /api/models', r.status === 200 && r.json?.current?.id === 'mock' && Array.isArray(r.json?.models));
+    let afterModel = await getJson('/api/state');
+    let sceneAfterModel = await getJson('/api/scene');
+    check('model switch failed attempts left scene/revision/generation untouched', afterModel.revision === 0 && afterModel.generation === 0 && sceneAfterModel.revision === 0 && sceneAfterModel.generation === 0, `rev=${afterModel.revision} gen=${afterModel.generation}`);
+
+    // ── C. usage starts at zero ────────────────────────────────────────────
+    let usage = await getJson('/api/usage');
+    check('GET /api/usage has six contract counters at 0', ['requests', 'attempts', 'prompt_tokens', 'completion_tokens', 'reasoning_tokens', 'cached_tokens'].every((k) => usage?.[k] === 0), JSON.stringify(usage));
+
+    // ── D. prompt: plan + tool_call, no state mutation ─────────────────────
     const promptText = '把主光调暖一点，地面也跟着偏暖；把红方块改名为 Ember Cube。';
+    const logCountAtPrompt = (await getJson('/api/state')).log.length;
     r = await request('POST', '/api/prompt', { text: promptText });
     const prompt = r.json;
     check('POST /api/prompt -> 200', r.status === 200, `status=${r.status}`);
-    check('prompt returns plan[]', Array.isArray(prompt?.plan) && prompt.plan.length >= 3, `steps=${prompt?.plan?.length}`);
+    check('prompt returns plan[] with 4 steps', Array.isArray(prompt?.plan) && prompt.plan.length === 4, `steps=${prompt?.plan?.length}`);
     check('prompt preserves UTF-8 text', prompt.plan.some((step) => step.includes('把主光调暖')), '');
     check('prompt requires_review=true', prompt.requires_review === true);
-    check('tool_call is apply with 3 ops + expected_revision=0', prompt.tool_call?.name === 'apply' && prompt.tool_call.arguments.batch.ops.length === 3 && prompt.tool_call.arguments.batch.expected_revision === 0 && prompt.tool_call.arguments.batch.dry_run === false);
+    check('tool_call is apply with 3 ops + expected_revision=0 + expected_generation=0 + dry_run=false', prompt.tool_call?.name === 'apply' && prompt.tool_call.arguments.batch.ops.length === 3 && prompt.tool_call.arguments.batch.expected_revision === 0 && prompt.tool_call.arguments.batch.expected_generation === 0 && prompt.tool_call.arguments.batch.dry_run === false, '');
+    check('prompt plan mentions revision+generation guards and dry-run 预检', prompt.plan.some((step) => step.includes('dry-run 预检通过')) && prompt.plan.some((step) => step.includes('expected_revision=0')) && prompt.plan.some((step) => step.includes('expected_generation=0')), '');
     check('prompt preview diff present', prompt.preview?.diff?.changed_entities?.includes('sun') && prompt.preview.diff.changed_entities.includes('hero_cube') && prompt.preview.diff.changed_materials.includes('ground'), `changed=${prompt.preview?.diff?.changed_entities?.join(',')}`);
-    r = await request('GET', '/api/state');
-    const afterPrompt = r.json;
-    check('prompt did NOT mutate state (revision/log/can_undo)', afterPrompt.revision === 0 && afterPrompt.log.length === logCount0 && afterPrompt.can_undo === false, `revision=${afterPrompt.revision} logs=${afterPrompt.log.length}/${logCount0}`);
+    state = await getJson('/api/state');
+    scene = await getJson('/api/scene');
+    check('prompt did NOT mutate state (revision/generation/log/undo)', state.revision === 0 && state.generation === 0 && state.log.length === logCountAtPrompt && state.can_undo === false && scene.revision === 0 && scene.generation === 0, `rev=${state.revision} gen=${state.generation} logs=${state.log.length}/${logCountAtPrompt}`);
+    usage = await getJson('/api/usage');
+    check('prompt increments usage requests/attempts, tokens stay 0', usage.requests === 1 && usage.attempts === 1 && usage.prompt_tokens === 0 && usage.completion_tokens === 0, JSON.stringify(usage));
+    state = await getJson('/api/state');
+    check('state.usage mirrors /api/usage after prompt', JSON.stringify(state.usage) === JSON.stringify(usage), JSON.stringify(state.usage));
 
-    // ── apply: commit, CAS, undo ───────────────────────────────────────────
-    const batch = prompt.tool_call.arguments.batch;
-    r = await request('POST', '/api/apply', { batch, prompt: promptText });
-    const applied = r.json;
-    check('POST /api/apply -> 200', r.status === 200, `status=${r.status}`);
-    check('apply increments revision 0 -> 1', applied.revision === 1 && applied.outcome?.revision_before === 0 && applied.outcome?.revision_after === 1);
-    check('apply reports scene diff', applied.outcome.diff.changed_entities.includes('hero_cube') && applied.outcome.diff.changed_entities.includes('sun') && applied.outcome.diff.changed_materials.includes('ground'));
+    // ── E. apply prompt batch (batch form, no expected_generation) ─────────
+    r = await request('POST', '/api/apply', { batch: prompt.tool_call.arguments.batch, prompt: promptText });
+    let applied = r.json;
+    check('POST /api/apply (batch) -> 200, rev 0 -> 1, gen 0 -> 1', r.status === 200 && applied.revision === 1 && applied.generation === 1 && applied.outcome?.revision_before === 0 && applied.outcome?.revision_after === 1 && applied.outcome?.generation_before === 0 && applied.outcome?.generation_after === 1, `rev=${applied?.revision} gen=${applied?.generation}`);
+    check('apply outcome has image_diff key (null in mock) + diff + applied_ops', 'image_diff' in (applied.outcome ?? {}) && applied.outcome.image_diff === null && applied.outcome.applied_ops === 3 && applied.outcome.diff.changed_entities.includes('hero_cube') && applied.outcome.diff.changed_materials.includes('ground'), `image_diff=${JSON.stringify(applied.outcome?.image_diff)}`);
     check('apply mutates scene (light color/intensity)', applied.scene_summary.light.color[1] === 0.62 && applied.scene_summary.light.intensity === 12000, `light=${applied.scene_summary.light.color.join(',')}@${applied.scene_summary.light.intensity}`);
-    check('apply records audit log + can_undo', applied.can_undo === true && applied.undo_depth === 1 && applied.log.at(-1)?.event === 'apply' && applied.log.at(-1)?.revision === 1);
+    check('apply records audit log + can_undo, can_redo false', applied.can_undo === true && applied.can_redo === false && applied.undo_depth === 1 && applied.log.at(-1)?.event === 'apply' && applied.log.at(-1)?.revision === 1 && applied.log.at(-1)?.generation === 1);
+    scene = await getJson('/api/scene');
+    check('GET /api/scene reflects applied edit (name/light/history)', scene.revision === 1 && scene.generation === 1 && scene.scene.entities.hero_cube.name === 'Ember Cube' && scene.scene.entities.sun.light.intensity === 12000 && scene.history.can_undo === true && scene.history.can_redo === false, `rev=${scene.revision} gen=${scene.generation}`);
 
-    r = await request('POST', '/api/apply', { batch });
-    check('stale expected_revision -> 409 C_REVISION', r.status === 409 && r.json?.code === 'C_REVISION' && typeof r.json?.error === 'string', `status=${r.status} code=${r.json?.code}`);
+    // stale CAS: revision first, then generation
+    r = await request('POST', '/api/apply', { ops: [{ op: 'rename', id: 'hero_cube', name: 'Nope' }], expected_revision: 0, expected_generation: 1 });
+    check('stale expected_revision -> 409 C_REVISION (+ current_*)', r.status === 409 && r.json?.code === 'C_REVISION' && r.json?.current_revision === 1 && r.json?.current_generation === 1 && typeof r.json?.error === 'string', `status=${r.status} code=${r.json?.code}`);
+    r = await request('POST', '/api/apply', { ops: [{ op: 'rename', id: 'hero_cube', name: 'Nope' }], expected_revision: 1, expected_generation: 0 });
+    check('stale expected_generation -> 409 C_GENERATION (+ current_*)', r.status === 409 && r.json?.code === 'C_GENERATION' && r.json?.current_revision === 1 && r.json?.current_generation === 1, `status=${r.status} code=${r.json?.code}`);
+    state = await getJson('/api/state');
+    check('CAS failures leave state untouched (rev 1 / gen 1 / log unchanged)', state.revision === 1 && state.generation === 1 && state.log.at(-1)?.event === 'apply', `rev=${state.revision} gen=${state.generation}`);
 
-    r = await request('POST', '/api/undo');
-    const undone = r.json;
-    check('POST /api/undo -> 200', r.status === 200, `status=${r.status}`);
-    check('undo restores revision 0 + scene + audit', undone.revision === 0 && undone.can_undo === false && undone.undo_depth === 0 && undone.scene_summary.light.intensity === 10000 && undone.log.at(-1)?.event === 'undo');
-    r = await request('POST', '/api/undo');
-    check('undo with empty stack -> 409 C_NO_UNDO', r.status === 409 && r.json?.code === 'C_NO_UNDO', `status=${r.status} code=${r.json?.code}`);
+    // ── F. direct edits with expected_revision + expected_generation ───────
+    let rev = 1;
+    let gen = 1;
+    const track = (payload) => {
+      if (payload && Number.isSafeInteger(payload.revision)) rev = payload.revision;
+      if (payload && Number.isSafeInteger(payload.generation)) gen = payload.generation;
+    };
+    const applyOk = async (ops, extra = {}) => {
+      const res = await request('POST', '/api/apply', {
+        ops,
+        expected_revision: rev,
+        expected_generation: gen,
+        ...extra,
+      });
+      if (res.status === 200) track(res.json);
+      return res;
+    };
 
-    // ops-only body form
-    r = await request('POST', '/api/apply', { ops: [{ op: 'rename', id: 'hero_cube', name: 'Ember Cube' }], expected_revision: 0 });
-    check('apply accepts ops-only body', r.status === 200 && r.json.revision === 1 && r.json.outcome.diff.changed_entities.includes('hero_cube'), `status=${r.status} revision=${r.json?.revision}`);
-    r = await request('POST', '/api/undo');
-    check('setup cleanup undo -> revision 0', r.status === 200 && r.json.revision === 0);
+    r = await applyOk([{ op: 'set_transform', id: 'hero_cube', translation: [0.5, 0.75, 0] }]);
+    check('direct edit: set_transform commits rev 2 / gen 2', r.status === 200 && rev === 2 && gen === 2 && r.json.outcome.diff.changed_entities.includes('hero_cube'), `rev=${rev} gen=${gen}`);
+    scene = await getJson('/api/scene');
+    check('direct edit visible in scene JSON', deepEq(scene.scene.entities.hero_cube.transform.translation, [0.5, 0.75, 0]), `translation=${JSON.stringify(scene.scene.entities.hero_cube.transform.translation)}`);
 
-    // empty ops batch mirrors nx_commands: revision +1 with an empty diff
-    r = await request('POST', '/api/apply', { ops: [], expected_revision: 0 });
-    const emptyApply = r.json;
-    check(
-      'empty ops batch allowed (revision +1, empty diff)',
-      r.status === 200 &&
-        emptyApply.revision === 1 &&
-        emptyApply.outcome.applied_ops === 0 &&
-        ['added_entities', 'removed_entities', 'changed_entities', 'added_materials', 'removed_materials', 'changed_materials'].every(
-          (key) => emptyApply.outcome.diff[key].length === 0,
-        ),
-      `status=${r.status} revision=${emptyApply?.revision}`,
-    );
-    r = await request('POST', '/api/undo');
-    check('undo after empty ops batch -> revision 0', r.status === 200 && r.json.revision === 0, `revision=${r.json?.revision}`);
+    r = await applyOk([{ op: 'set', path: 'settings.width', value: 800 }, { op: 'set', path: 'settings.height', value: 450 }]);
+    check('resolution edit accepted: 800x450, rev 3 / gen 3', r.status === 200 && rev === 3 && gen === 3 && r.json.outcome.diff.settings_changed === true && r.json.scene_summary.resolution.width === 800 && r.json.scene_summary.resolution.height === 450, `rev=${rev} gen=${gen} res=${r.json?.scene_summary?.resolution?.width}x${r.json?.scene_summary?.resolution?.height}`);
 
-    // ── shape / command validation (4xx + {error}) ─────────────────────────
-    const cases = [
-      ['prompt blank text', 'POST', '/api/prompt', { text: '   ' }, 400, 'E_BAD_REQUEST'],
+    // whole-materials set (new material) + spawn + rename in one atomic batch
+    const materials = scene.scene.materials ?? {};
+    const nextMaterials = { ...materials, amber_metal: { base_color: [0.85, 0.55, 0.2, 1], metallic: 0.6, roughness: 0.35, emissive: [0, 0, 0] } };
+    r = await applyOk([
+      { op: 'set', path: 'materials', value: nextMaterials },
+      {
+        op: 'spawn',
+        id: 'studio_cube',
+        entity: {
+          name: 'Studio Cube',
+          tags: ['studio'],
+          mesh: { primitive: 'cube', material: 'amber_metal', cast_shadow: true },
+          transform: { translation: [1.2, 0.8, 0] },
+        },
+      },
+      { op: 'rename', id: 'hero_cube', name: 'Ember Cube' },
+    ]);
+    check('new material + spawn + rename batch accepted: rev 4 / gen 4', r.status === 200 && rev === 4 && gen === 4 && r.json.outcome.diff.added_entities.includes('studio_cube') && r.json.outcome.diff.added_materials.includes('amber_metal'), `rev=${rev} gen=${gen} status=${r.status}`);
+    scene = await getJson('/api/scene');
+    check('scene contains spawned entity + new material + material ref', scene.scene.entities.studio_cube?.mesh?.material === 'amber_metal' && scene.scene.materials.amber_metal?.metallic === 0.6 && scene.scene.entities.hero_cube.name === 'Ember Cube', `cube=${scene.scene.entities.studio_cube?.name}`);
+
+    // camera fov via set + active_camera null
+    r = await applyOk([
+      { op: 'set', path: 'entities.camera.camera.fov_deg', value: 60 },
+      { op: 'set', path: 'settings.active_camera', value: null },
+    ]);
+    check('camera fov + active_camera=null accepted: rev 5 / gen 5', r.status === 200 && rev === 5 && gen === 5 && r.json.outcome.diff.changed_entities.includes('camera') && r.json.outcome.diff.settings_changed === true && r.json.scene_summary.active_camera === null, `rev=${rev} gen=${gen} active=${r.json?.scene_summary?.active_camera}`);
+    scene = await getJson('/api/scene');
+    check('camera fov + active_camera reflected in scene', scene.scene.entities.camera.camera.fov_deg === 60 && (scene.scene.settings.active_camera === null || scene.scene.settings.active_camera === undefined), `fov=${scene.scene.entities.camera.camera.fov_deg} active=${JSON.stringify(scene.scene.settings.active_camera)}`);
+
+    r = await applyOk([{ op: 'set', path: 'settings.active_camera', value: 'camera' }]);
+    check('active_camera set back to camera: rev 6 / gen 6', r.status === 200 && rev === 6 && gen === 6 && r.json.scene_summary.active_camera === 'camera', `active=${r.json?.scene_summary?.active_camera}`);
+
+    // batch form carrying expected_generation
+    r = await request('POST', '/api/apply', {
+      batch: { expected_revision: 6, expected_generation: 6, dry_run: false, ops: [{ op: 'rename', id: 'studio_cube', name: 'Studio Cube 2' }] },
+    });
+    if (r.status === 200) track(r.json);
+    check('batch form accepts expected_generation: rev 7 / gen 7', r.status === 200 && rev === 7 && gen === 7 && r.json.scene_summary.entities === 6, `rev=${rev} gen=${gen}`);
+
+    // nested array path
+    r = await applyOk([{ op: 'set', path: 'entities.hero_cube.transform.translation.1', value: 1.25 }]);
+    check('set nested array path works: rev 8 / gen 8', r.status === 200 && rev === 8 && gen === 8);
+    scene = await getJson('/api/scene');
+    check('nested set updated translation[1] only', scene.scene.entities.hero_cube.transform.translation[1] === 1.25 && scene.scene.entities.hero_cube.transform.translation[0] === 0.5, `translation=${JSON.stringify(scene.scene.entities.hero_cube.transform.translation)}`);
+
+    // ── G. undo / redo ──────────────────────────────────────────────────────
+    r = await request('POST', '/api/undo', {});
+    if (r.status === 200) track(r.json);
+    check('undo after direct edit: rev 7 / gen 9, can_redo true', r.status === 200 && rev === 7 && gen === 9 && r.json.can_redo === true && r.json.outcome?.kind === 'undo' && r.json.outcome.revision_after === 7 && r.json.log.at(-1)?.event === 'undo', `rev=${rev} gen=${gen}`);
+    scene = await getJson('/api/scene');
+    check('undo restored scene + history flags', scene.scene.entities.hero_cube.transform.translation[1] === 0.75 && scene.history.can_undo === true && scene.history.can_redo === true, `t1=${scene.scene.entities.hero_cube.transform.translation[1]}`);
+
+    r = await request('POST', '/api/redo', {});
+    if (r.status === 200) track(r.json);
+    check('redo: rev 8 / gen 10, can_redo false, outcome.kind redo', r.status === 200 && rev === 8 && gen === 10 && r.json.can_redo === false && r.json.outcome?.kind === 'redo' && r.json.outcome.revision_after === 8 && r.json.log.at(-1)?.event === 'redo', `rev=${rev} gen=${gen}`);
+    scene = await getJson('/api/scene');
+    check('redo re-applied nested set', scene.scene.entities.hero_cube.transform.translation[1] === 1.25, `t1=${scene.scene.entities.hero_cube.transform.translation[1]}`);
+
+    r = await request('POST', '/api/redo', {});
+    check('redo with empty redo stack -> 409 C_NO_REDO', r.status === 409 && r.json?.code === 'C_NO_REDO', `status=${r.status} code=${r.json?.code}`);
+
+    // undo then apply clears redo branch
+    r = await request('POST', '/api/undo', {});
+    if (r.status === 200) track(r.json);
+    check('undo #2: rev 7 / gen 11', r.status === 200 && rev === 7 && gen === 11, `rev=${rev} gen=${gen}`);
+    r = await applyOk([{ op: 'rename', id: 'studio_cube', name: 'AfterUndo' }]);
+    check('apply after undo clears redo: rev 8 / gen 12, can_redo false', r.status === 200 && rev === 8 && gen === 12 && r.json.can_redo === false && r.json.redo_depth === 0, `rev=${rev} gen=${gen}`);
+    r = await request('POST', '/api/redo', {});
+    check('redo after new apply -> 409 C_NO_REDO', r.status === 409 && r.json?.code === 'C_NO_REDO');
+
+    // multi-level undo/redo
+    r = await applyOk([{ op: 'rename', id: 'studio_cube', name: 'M1' }]);
+    check('multi-apply #1: rev 9 / gen 13', r.status === 200 && rev === 9 && gen === 13, `rev=${rev} gen=${gen}`);
+    r = await applyOk([{ op: 'rename', id: 'studio_cube', name: 'M2' }]);
+    check('multi-apply #2: rev 10 / gen 14', r.status === 200 && rev === 10 && gen === 14, `rev=${rev} gen=${gen}`);
+    r = await request('POST', '/api/undo', {});
+    if (r.status === 200) track(r.json);
+    check('multi-undo #1: rev 9 / gen 15', r.status === 200 && rev === 9 && gen === 15, `rev=${rev} gen=${gen}`);
+    r = await request('POST', '/api/undo', {});
+    if (r.status === 200) track(r.json);
+    check('multi-undo #2: rev 8 / gen 16', r.status === 200 && rev === 8 && gen === 16, `rev=${rev} gen=${gen}`);
+    r = await request('POST', '/api/redo', {});
+    if (r.status === 200) track(r.json);
+    check('multi-redo #1: rev 9 / gen 17', r.status === 200 && rev === 9 && gen === 17, `rev=${rev} gen=${gen}`);
+    r = await request('POST', '/api/redo', {});
+    if (r.status === 200) track(r.json);
+    check('multi-redo #2: rev 10 / gen 18, can_redo false', r.status === 200 && rev === 10 && gen === 18 && r.json.can_redo === false, `rev=${rev} gen=${gen}`);
+    scene = await getJson('/api/scene');
+    check('multi undo/redo ends at M2', scene.scene.entities.studio_cube.name === 'M2', `name=${scene.scene.entities.studio_cube.name}`);
+
+    // ── H. checkpoints & restore ───────────────────────────────────────────
+    const preCpState = await getJson('/api/state');
+    r = await request('POST', '/api/checkpoint', { label: 'baseline' });
+    const cp1 = r.json?.checkpoint;
+    check('POST /api/checkpoint {label} -> checkpoint cp-1 at rev 10 / gen 18', r.status === 200 && cp1?.id === 'cp-1' && cp1?.label === 'baseline' && cp1?.revision === 10 && cp1?.generation === 18 && r.json?.state?.revision === 10 && r.json?.state?.generation === 18, `cp=${cp1?.id} label=${cp1?.label}`);
+    check('checkpoint does not change revision/generation/undo stacks', r.json.state.revision === preCpState.revision && r.json.state.generation === preCpState.generation && r.json.state.undo_depth === preCpState.undo_depth && r.json.state.redo_depth === preCpState.redo_depth, `undo=${r.json.state.undo_depth}/${preCpState.undo_depth} redo=${r.json.state.redo_depth}/${preCpState.redo_depth}`);
+
+    r = await request('POST', '/api/checkpoint', {});
+    const cp2 = r.json?.checkpoint;
+    check('POST /api/checkpoint (no label) -> cp-2 with default label', r.status === 200 && cp2?.id === 'cp-2' && typeof cp2?.label === 'string' && cp2.label.length > 0 && cp2.revision === 10 && cp2.generation === 18, `label=${cp2?.label}`);
+    scene = await getJson('/api/scene');
+    check('GET /api/scene lists checkpoints metadata only', Array.isArray(scene.checkpoints) && scene.checkpoints.length === 2 && scene.checkpoints[0].id === 'cp-1' && scene.checkpoints[0].label === 'baseline' && !('scene' in scene.checkpoints[0]), `checkpoints=${scene.checkpoints.map((c) => c.id).join(',')}`);
+
+    r = await applyOk([{ op: 'rename', id: 'studio_cube', name: 'Changed' }]);
+    check('edit after checkpoint: rev 11 / gen 19', r.status === 200 && rev === 11 && gen === 19, `rev=${rev} gen=${gen}`);
+    r = await applyOk([{ op: 'set_transform', id: 'hero_cube', translation: [9, 9, 9] }]);
+    check('second edit after checkpoint: rev 12 / gen 20', r.status === 200 && rev === 12 && gen === 20, `rev=${rev} gen=${gen}`);
+
+    r = await request('POST', '/api/restore', { id: cp1.id });
+    const restored = r.json;
+    if (r.status === 200) track(restored.state);
+    check('POST /api/restore {id} -> 200 {state, outcome}; revision advances 12 -> 13 (never rewinds/reuses)', r.status === 200 && restored?.state?.revision === 13 && restored?.outcome?.revision_before === 12 && restored?.outcome?.revision_after === 13, `status=${r.status} rev=${restored?.state?.revision}`);
+    check('restore advances generation 20 -> 21 + outcome.kind=restore + checkpoint_id', restored?.state?.generation === 21 && restored?.outcome?.kind === 'restore' && restored?.outcome?.generation_before === 20 && restored?.outcome?.generation_after === 21 && restored?.outcome?.checkpoint_id === 'cp-1', `gen=${restored?.state?.generation}`);
+    check('restore diff reverts both edits + restores snapshot content', restored?.outcome?.diff?.changed_entities?.includes('studio_cube') && restored?.outcome.diff.changed_entities.includes('hero_cube') && restored?.state?.scene_summary?.entities === 6, `changed=${restored?.outcome?.diff?.changed_entities?.join(',')}`);
+    scene = await getJson('/api/scene');
+    check('restored scene content equals checkpoint snapshot', scene.scene.entities.studio_cube.name === 'M2' && deepEq(scene.scene.entities.hero_cube.transform.translation, [0.5, 0.75, 0]) && scene.revision === 13 && scene.generation === 21, `name=${scene.scene.entities.studio_cube.name} rev=${scene.revision} gen=${scene.generation}`);
+    check('restore is undoable and clears redo branch', scene.history.can_undo === true && scene.history.can_redo === false && restored.state.redo_depth === 0 && scene.checkpoints.length === 2, `canUndo=${scene.history.can_undo} canRedo=${scene.history.can_redo}`);
+    check('restore appends audit log entry', restored.state.log.at(-1)?.event === 'restore' && restored.state.log.at(-1)?.checkpoint_id === 'cp-1' && restored.state.log.at(-1)?.revision === 13, `log=${restored.state.log.at(-1)?.event}`);
+
+    r = await request('POST', '/api/undo', {});
+    if (r.status === 200) track(r.json);
+    check('undo after restore returns to pre-restore content: rev 12 / gen 22, can_redo true', r.status === 200 && rev === 12 && gen === 22 && r.json.can_redo === true && r.json.scene_summary.entities === 6, `rev=${rev} gen=${gen}`);
+    scene = await getJson('/api/scene');
+    check('undo after restore restored pre-restore edits', scene.scene.entities.studio_cube.name === 'Changed' && deepEq(scene.scene.entities.hero_cube.transform.translation, [9, 9, 9]), `name=${scene.scene.entities.studio_cube.name}`);
+    r = await request('POST', '/api/redo', {});
+    if (r.status === 200) track(r.json);
+    check('redo after undo-restore re-applies checkpoint: rev 13 / gen 23', r.status === 200 && rev === 13 && gen === 23 && r.json.can_redo === false, `rev=${rev} gen=${gen}`);
+    scene = await getJson('/api/scene');
+    check('redo restored checkpoint content again (M2 / translation .75)', scene.scene.entities.studio_cube.name === 'M2' && scene.scene.entities.hero_cube.transform.translation[1] === 0.75, `name=${scene.scene.entities.studio_cube.name}`);
+
+    const beforeUnknownRestore = await getJson('/api/state');
+    r = await request('POST', '/api/restore', { id: 'cp-999' });
+    check('restore unknown id -> 404 E_CHECKPOINT_NOT_FOUND, state unchanged', r.status === 404 && r.json?.code === 'E_CHECKPOINT_NOT_FOUND' && typeof r.json?.error === 'string', `status=${r.status} code=${r.json?.code}`);
+    state = await getJson('/api/state');
+    check('unknown checkpoint restore left state untouched', state.revision === beforeUnknownRestore.revision && state.generation === beforeUnknownRestore.generation && state.log.length === beforeUnknownRestore.log.length, `rev=${state.revision}/${beforeUnknownRestore.revision} gen=${state.generation}/${beforeUnknownRestore.generation} logs=${state.log.length}/${beforeUnknownRestore.log.length}`);
+
+    r = await request('POST', '/api/restore', {});
+    check('restore missing id -> 400', r.status === 400 && typeof r.json?.error === 'string', `status=${r.status}`);
+    r = await request('POST', '/api/restore', { id: 7 });
+    check('restore non-string id -> 400', r.status === 400, `status=${r.status}`);
+    r = await request('POST', '/api/restore', { id: 'cp-1', extra: 1 });
+    check('restore unknown field -> 400', r.status === 400, `status=${r.status}`);
+    r = await request('POST', '/api/checkpoint', { label: 123 });
+    check('checkpoint non-string label -> 400', r.status === 400, `status=${r.status}`);
+    r = await request('POST', '/api/checkpoint', { label: 'x'.repeat(81) });
+    check('checkpoint label > 80 chars -> 400', r.status === 400, `status=${r.status}`);
+    r = await request('POST', '/api/checkpoint', { nope: 1 });
+    check('checkpoint unknown field -> 400', r.status === 400, `status=${r.status}`);
+
+    // FIFO capacity 64
+    for (let i = 0; i < 63; i += 1) {
+      const bulk = await request('POST', '/api/checkpoint', { label: `bulk ${i + 1}` });
+      if (bulk.status !== 200) {
+        check('bulk checkpoint creation failed', false, `i=${i} status=${bulk.status}`);
+        break;
+      }
+    }
+    scene = await getJson('/api/scene');
+    const cpIds = scene.checkpoints.map((c) => c.id);
+    check('checkpoint capacity is 64 FIFO (oldest dropped, newest kept)', scene.checkpoints.length === 64 && cpIds[0] === 'cp-2' && cpIds[63] === 'cp-65' && !cpIds.includes('cp-1'), `len=${scene.checkpoints.length} first=${cpIds[0]} last=${cpIds[63]}`);
+    state = await getJson('/api/state');
+    check('bulk checkpoints did not advance revision/generation', state.revision === 13 && state.generation === 23, `rev=${state.revision} gen=${state.generation}`);
+
+    // ── I. atomic rollback & validation on direct edits ────────────────────
+    const beforeAtomic = await getJson('/api/state');
+    const beforeScene = await request('GET', '/api/scene');
+    r = await request('POST', '/api/apply', {
+      expected_revision: 13,
+      expected_generation: 23,
+      ops: [
+        { op: 'rename', id: 'studio_cube', name: 'ShouldNotStick' },
+        { op: 'set_light', id: 'ghost', color: [1, 1, 1] },
+      ],
+    });
+    const afterAtomic = await getJson('/api/state');
+    const afterAtomicScene = await request('GET', '/api/scene');
+    check('mid-batch failure -> 422 op_index=1 + atomic rollback (rev/gen/log/undo/scene unchanged)', r.status === 422 && r.json?.op_index === 1 && afterAtomic.revision === beforeAtomic.revision && afterAtomic.generation === beforeAtomic.generation && afterAtomic.log.length === beforeAtomic.log.length && afterAtomic.undo_depth === beforeAtomic.undo_depth && afterAtomicScene.json.scene.entities.studio_cube.name === 'M2', `status=${r.status} op=${r.json?.op_index} rev=${afterAtomic.revision} gen=${afterAtomic.generation}`);
+    r = await request('POST', '/api/apply', { expected_revision: 13, expected_generation: 23, ops: [{ op: 'set_material', material: 'ground', base_color: [2, 0, 0, 1] }] });
+    check('scene validation failure on direct edit -> 422 C_VALIDATION + details', r.status === 422 && r.json?.code === 'C_VALIDATION' && Array.isArray(r.json?.details) && r.json.details.length >= 1, `status=${r.status} code=${r.json?.code}`);
+    state = await getJson('/api/state');
+    check('validation failure left state unchanged', state.revision === 13 && state.generation === 23, `rev=${state.revision} gen=${state.generation}`);
+
+    // empty ops batch mirrors nx_commands: revision +1, empty diff, undoable
+    r = await request('POST', '/api/apply', { ops: [], expected_revision: 13, expected_generation: 23 });
+    if (r.status === 200) track(r.json);
+    const emptyDiff = r.json?.outcome?.diff ?? {};
+    check('empty ops batch allowed: rev 14 / gen 24, empty diff', r.status === 200 && rev === 14 && gen === 24 && r.json.outcome.applied_ops === 0 && ['added_entities', 'removed_entities', 'changed_entities', 'added_materials', 'removed_materials', 'changed_materials'].every((k) => (emptyDiff[k] ?? []).length === 0), `rev=${rev} gen=${gen}`);
+    r = await request('POST', '/api/undo', {});
+    if (r.status === 200) track(r.json);
+    check('undo empty batch: rev 13 / gen 25, can_redo true', r.status === 200 && rev === 13 && gen === 25 && r.json.can_redo === true, `rev=${rev} gen=${gen}`);
+    r = await request('POST', '/api/redo', {});
+    if (r.status === 200) track(r.json);
+    check('redo empty batch: rev 14 / gen 26', r.status === 200 && rev === 14 && gen === 26, `rev=${rev} gen=${gen}`);
+
+    // ── J. usage (prompt counts), model switch isolation ───────────────────
+    usage = await getJson('/api/usage');
+    check('usage reflects 1 prompt request / 1 attempt so far', usage.requests === 1 && usage.attempts === 1 && usage.prompt_tokens === 0 && usage.reasoning_tokens === 0, JSON.stringify(usage));
+    r = await request('POST', '/api/prompt', { text: 'second prompt' });
+    check('second prompt -> 200', r.status === 200);
+    usage = await getJson('/api/usage');
+    check('second prompt increments requests/attempts to 2', usage.requests === 2 && usage.attempts === 2, JSON.stringify(usage));
+    r = await request('POST', '/api/prompt', { text: '   ' });
+    check('blank prompt -> 400 (does not increment usage)', r.status === 400);
+    usage = await getJson('/api/usage');
+    check('failed prompt left usage at 2/2', usage.requests === 2 && usage.attempts === 2, JSON.stringify(usage));
+
+    const beforeSwitch = await getJson('/api/state');
+    const beforeSwitchScene = await getJson('/api/scene');
+    r = await request('POST', '/api/model', { id: 'mock' });
+    const afterSwitch = await getJson('/api/state');
+    const afterSwitchScene = await getJson('/api/scene');
+    check('switching to ready mock does not touch scene/revision/generation/history', r.status === 200 && afterSwitch.revision === beforeSwitch.revision && afterSwitch.generation === beforeSwitch.generation && afterSwitchScene.revision === beforeSwitchScene.revision && afterSwitchScene.generation === beforeSwitchScene.generation && afterSwitchScene.history.undo_depth === beforeSwitchScene.history.undo_depth, `rev=${afterSwitch.revision} gen=${afterSwitch.generation}`);
+    check('model switch appends audit log event model', afterSwitch.log.at(-1)?.event === 'model' && afterSwitch.log.at(-1)?.model === 'mock', `log=${afterSwitch.log.at(-1)?.event}`);
+    r = await request('POST', '/api/model', { id: 'deepseek/deepseek-v4-pro' });
+    check('switching to not_configured deepseek rejected with structured error', r.status === 409 && r.json?.code === 'E_MODEL_NOT_READY' && r.json?.model?.id === 'deepseek/deepseek-v4-pro', `status=${r.status} code=${r.json?.code}`);
+    const afterFailedSwitch = await getJson('/api/state');
+    check('failed model switch left state unchanged', afterFailedSwitch.model.provider === 'mock' && afterFailedSwitch.revision === afterSwitch.revision && afterFailedSwitch.generation === afterSwitch.generation, `model=${afterFailedSwitch.model.provider}`);
+
+    // ── K. error / routing / safety (unchanged contract) ───────────────────
+    const errorCases = [
       ['prompt unknown field', 'POST', '/api/prompt', { text: 'x', extra: 1 }, 400, 'E_BAD_REQUEST'],
       ['apply ops not array', 'POST', '/api/apply', { ops: 'nope' }, 400, 'C_PARSE'],
       ['apply unknown op', 'POST', '/api/apply', { ops: [{ op: 'bogus' }] }, 400, 'C_PARSE'],
       ['apply unknown op field', 'POST', '/api/apply', { ops: [{ op: 'set_light', id: 'sun', color: [1, 1, 1], nope: 1 }] }, 400, 'C_PARSE'],
+      ['apply bad expected_generation type', 'POST', '/api/apply', { ops: [], expected_generation: 'x' }, 400, 'C_PARSE'],
       ['apply dry_run=true rejected', 'POST', '/api/apply', { ops: [{ op: 'rename', id: 'hero_cube', name: 'X' }], dry_run: true }, 400, 'E_DRY_RUN'],
       ['apply no-op set_light', 'POST', '/api/apply', { ops: [{ op: 'set_light', id: 'sun' }] }, 422, 'C_NO_CHANGES'],
       ['apply missing entity', 'POST', '/api/apply', { ops: [{ op: 'set_light', id: 'ghost', color: [1, 1, 1] }] }, 422, 'C_MISSING'],
-      ['apply validation failure', 'POST', '/api/apply', { ops: [{ op: 'set_material', material: 'ground', base_color: [2, 0, 0, 1] }] }, 422, 'C_VALIDATION'],
+      ['spawn invalid id', 'POST', '/api/apply', { ops: [{ op: 'spawn', id: 'bad id', entity: {} }] }, 422, 'C_ID'],
+      ['set revision forbidden', 'POST', '/api/apply', { ops: [{ op: 'set', path: 'revision', value: 99 }] }, 422, 'C_FORBIDDEN_PATH'],
     ];
-    for (const [name, method, pathname, body, expectedStatus, expectedCode] of cases) {
+    for (const [name, method, pathname, body, expectedStatus, expectedCode] of errorCases) {
       r = await request(method, pathname, body);
       check(`${name} -> ${expectedStatus} ${expectedCode}`, r.status === expectedStatus && r.json?.code === expectedCode && typeof r.json?.error === 'string', `status=${r.status} code=${r.json?.code}`);
     }
+    r = await request('POST', '/api/apply', { batch: { ops: [] }, ops: [], expected_revision: 0 });
+    check('mixing batch + ops -> 400 E_BAD_REQUEST', r.status === 400 && r.json?.code === 'E_BAD_REQUEST', `status=${r.status} code=${r.json?.code}`);
     r = await request('POST', '/api/apply', undefined, { 'Content-Type': 'application/json' });
     check('apply empty body -> 400 C_PARSE', r.status === 400 && r.json?.code === 'C_PARSE', `status=${r.status} code=${r.json?.code}`);
-    // malformed JSON body (send raw string)
     const rawBad = await fetch(`${base}/api/prompt`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{"text":' });
     const rawBadJson = await rawBad.json();
     check('malformed JSON -> 400 E_BAD_JSON', rawBad.status === 400 && rawBadJson.code === 'E_BAD_JSON', `status=${rawBad.status} code=${rawBadJson.code}`);
 
-    // atomic rollback: first op valid, second op fails -> nothing changes
-    const before = (await request('GET', '/api/state')).json;
-    r = await request('POST', '/api/apply', {
-      expected_revision: before.revision,
-      ops: [
-        { op: 'rename', id: 'hero_cube', name: 'ShouldNotStick' },
-        { op: 'set_light', id: 'ghost', color: [1, 1, 1] },
-      ],
-    });
-    const after = (await request('GET', '/api/state')).json;
-    check(
-      'mid-batch failure rolls back atomically',
-      r.status === 422 &&
-        r.json?.op_index === 1 &&
-        after.revision === before.revision &&
-        after.log.length === before.log.length &&
-        after.undo_depth === before.undo_depth &&
-        after.can_undo === before.can_undo,
-      `status=${r.status} op_index=${r.json?.op_index} revision=${after.revision} logs=${after.log.length}/${before.log.length}`,
-    );
-
-    // ── multi-level undo + extra ops ───────────────────────────────────────
-    r = await request('POST', '/api/apply', {
-      expected_revision: 0,
-      ops: [
-        { op: 'spawn', id: 'marker', entity: { name: 'Marker', mesh: { primitive: 'cube', material: 'steel' }, transform: { translation: [0, 2, 0] } } },
-        { op: 'set_transform', id: 'hero_cube', scale: [1.5, 1.5, 1.5] },
-      ],
-    });
-    check('spawn + set_transform accepted', r.status === 200 && r.json.revision === 1 && r.json.outcome.diff.added_entities.includes('marker') && r.json.outcome.diff.changed_entities.includes('hero_cube'), `status=${r.status}`);
-    r = await request('POST', '/api/apply', { expected_revision: 1, ops: [{ op: 'rename', id: 'marker', name: 'Marker 2' }] });
-    check('second apply -> revision 2, undo depth 2', r.status === 200 && r.json.revision === 2 && r.json.undo_depth === 2);
-    r = await request('POST', '/api/undo');
-    check('undo #1 -> revision 1, depth 1', r.status === 200 && r.json.revision === 1 && r.json.undo_depth === 1);
-    r = await request('POST', '/api/undo');
-    check('undo #2 -> revision 0, marker removed', r.status === 200 && r.json.revision === 0 && r.json.undo_depth === 0 && !r.json.scene_summary.entity_ids.includes('marker'), `entities=${r.json?.scene_summary?.entities}`);
-
-    r = await request('POST', '/api/apply', { ops: [{ op: 'spawn', id: 'bad id', entity: {} }] });
-    check('spawn invalid id -> 422 C_ID', r.status === 422 && r.json.code === 'C_ID');
-    r = await request('POST', '/api/apply', { ops: [{ op: 'set', path: 'revision', value: 99 }] });
-    check('set revision forbidden -> 422 C_FORBIDDEN_PATH', r.status === 422 && r.json.code === 'C_FORBIDDEN_PATH');
-    r = await request('POST', '/api/apply', { ops: [{ op: 'set', path: 'entities.hero_cube.transform.translation.1', value: 1.25 }] });
-    check('set nested path works -> revision 1', r.status === 200 && r.json.revision === 1);
-    r = await request('POST', '/api/undo');
-    check('final cleanup undo -> revision 0', r.status === 200 && r.json.revision === 0);
-
-    // ── routing / method errors ────────────────────────────────────────────
     r = await request('GET', '/api/apply');
     check('GET /api/apply -> 405 with Allow', r.status === 405 && r.json?.code === 'E_METHOD_NOT_ALLOWED' && (r.headers.get('allow') ?? '').includes('POST'), `status=${r.status}`);
+    r = await request('POST', '/api/scene', {});
+    check('POST /api/scene -> 405', r.status === 405 && r.json?.code === 'E_METHOD_NOT_ALLOWED', `status=${r.status}`);
+    r = await request('POST', '/api/models', {});
+    check('POST /api/models -> 405', r.status === 405, `status=${r.status}`);
+    r = await request('GET', '/api/model');
+    check('GET /api/model -> 405', r.status === 405, `status=${r.status}`);
+    r = await request('GET', '/api/checkpoint');
+    check('GET /api/checkpoint -> 405', r.status === 405, `status=${r.status}`);
+    r = await request('GET', '/api/restore');
+    check('GET /api/restore -> 405', r.status === 405, `status=${r.status}`);
+    r = await request('GET', '/api/redo');
+    check('GET /api/redo -> 405', r.status === 405, `status=${r.status}`);
+    r = await request('GET', '/api/usage');
+    check('GET /api/usage -> 200 with six counters', r.status === 200 && ['requests', 'attempts', 'prompt_tokens', 'completion_tokens', 'reasoning_tokens', 'cached_tokens'].every((k) => typeof r.json?.[k] === 'number'));
     r = await request('GET', '/api/nope');
     check('unknown API -> 404 JSON', r.status === 404 && r.json?.code === 'E_NOT_FOUND', `status=${r.status}`);
     r = await request('GET', '/server.mjs');
@@ -263,8 +493,16 @@ async function main() {
     r = await request('GET', '/nope.txt');
     check('unknown static -> 404 JSON', r.status === 404 && typeof r.json?.error === 'string', `status=${r.status}`);
 
-    const finalState = (await request('GET', '/api/state')).json;
-    check('final state back at revision 0 with audit history', finalState.revision === 0 && finalState.can_undo === false && finalState.log.some((e) => e.event === 'apply') && finalState.log.some((e) => e.event === 'undo'), `logs=${finalState.log.length}`);
+    // final consistency: state <-> scene <-> models <-> usage
+    state = await getJson('/api/state');
+    scene = await getJson('/api/scene');
+    models = await getJson('/api/models');
+    usage = await getJson('/api/usage');
+    check('final: state.revision/generation match /api/scene', state.revision === scene.revision && state.generation === scene.generation && state.revision === scene.scene.revision, `rev=${state.revision} gen=${state.generation}`);
+    check('final: state history flags match /api/scene.history', state.can_undo === scene.history.can_undo && state.can_redo === scene.history.can_redo && state.undo_depth === scene.history.undo_depth, `undo=${state.can_undo} redo=${state.can_redo}`);
+    check('final: models.current matches state.model provider/model', models.current.provider === state.model.provider && models.current.model === state.model.model && models.current.id === 'mock', `${models.current.provider}/${models.current.model}`);
+    check('final: usage has requests=2 attempts=2 and numeric token counters', usage.requests === 2 && usage.attempts === 2 && ['prompt_tokens', 'completion_tokens', 'reasoning_tokens', 'cached_tokens'].every((k) => usage[k] === 0), JSON.stringify(usage));
+    check('final: audit log recorded apply/undo/redo/checkpoint/restore/model events', ['apply', 'undo', 'redo', 'checkpoint', 'restore', 'model'].every((event) => state.log.some((entry) => entry.event === event)), `events=${[...new Set(state.log.map((e) => e.event))].join(',')}`);
   } finally {
     if (!exited) {
       child.kill();
@@ -291,6 +529,14 @@ async function main() {
   } else {
     console.log(`\nServer stopped. (started on http://127.0.0.1:${port})`);
   }
+}
+
+function isObj(value) {
+  return typeof value === 'object' && value !== null && !Array.isArray(value);
+}
+
+function deepEq(a, b) {
+  return JSON.stringify(a) === JSON.stringify(b);
 }
 
 main().catch((error) => {
