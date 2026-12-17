@@ -29,6 +29,17 @@
 .PARAMETER Stop
   Stop the server started by this script (reads out\studio\start-studio.pid).
 
+.PARAMETER Scene
+  Start from a specific scene JSON (e.g. demos\scenes\neon-studio.json). Implies
+  -Fresh (the persisted project state is ignored for this launch).
+
+.PARAMETER Fresh
+  Ignore any persisted project state (out\studio\project_state.json) and start
+  from the default scene (or -Scene).
+
+.PARAMETER NoPersist
+  Disable auto-save of project state (scene, checkpoints, audit log, usage).
+
 .PARAMETER Foreground
   Run the server in the current console (Ctrl+C stops it) instead of background.
 
@@ -39,6 +50,9 @@
 .EXAMPLE
   .\start-studio.ps1 -NoKey -Port 4180
   .\start-studio.ps1 -Stop
+
+.EXAMPLE
+  .\start-studio.ps1 -Scene demos\scenes\neon-studio.json   # open a demo scene fresh
 #>
 [CmdletBinding()]
 param(
@@ -47,6 +61,9 @@ param(
   [switch]$NoBrowser,
   [switch]$NoKey,
   [switch]$Stop,
+  [string]$Scene = '',
+  [switch]$Fresh,
+  [switch]$NoPersist,
   [switch]$Foreground
 )
 
@@ -153,10 +170,15 @@ if ([string]::IsNullOrWhiteSpace($env:DEEPSEEK_API_KEY)) {
 }
 
 $serverArguments = @('--port', "$Port")
+if ($Fresh -or $Scene) { $serverArguments += '--fresh' }
+if ($Scene) { $serverArguments += @('--scene', $Scene) }
+if ($NoPersist) { $serverArguments += '--no-persist' }
+$persistenceNote = if ($NoPersist) { 'disabled (-NoPersist)' } elseif ($Fresh -or $Scene) { 'fresh start' } else { 'auto-resume if a saved project exists' }
 
 if ($Foreground) {
   Write-Host "Starting NX Studio in the foreground at $Url"
   Write-Host "Provider: $providerLabel"
+  Write-Host "Project state: $persistenceNote"
   if (-not $NoBrowser) {
     Start-Job -ScriptBlock {
       param($TargetUrl, $TargetPort)
@@ -184,6 +206,7 @@ if ($Foreground) {
 
 Write-Host "Starting NX Studio at $Url"
 Write-Host "Provider: $providerLabel"
+Write-Host "Project state: $persistenceNote"
 $proc = Start-Process -FilePath $Exe -ArgumentList $serverArguments -WorkingDirectory $Root `
   -PassThru -WindowStyle Hidden -RedirectStandardOutput $StdOut -RedirectStandardError $StdErr
 Set-Content -Path $PidFile -Value $proc.Id -Encoding ascii

@@ -119,6 +119,8 @@ CI workflow exists at `.github/workflows/nx.yml` but has **not been run on GitHu
 
 ## Fork & license
 
-This repository is a fork of [Bevy](https://github.com/bevyengine/bevy) at **v0.20.1** (commit `a0577b5`), branch `nx/main` → `main`, with the `upstream` remote pointing to `bevyengine/bevy`. Original Bevy code and assets remain under their original licenses (MIT OR Apache-2.0; see `LICENSE-MIT`, `LICENSE-APACHE` and `CREDITS.md`). Our `nx_*` crates are MIT OR Apache-2.0.
+This repository is built on [Bevy](https://github.com/bevyengine/bevy) at **v0.20.1** (upstream commit `a0577b5`), default branch `main`, with the `upstream` remote pointing to `bevyengine/bevy`. Original Bevy code and assets remain under their original licenses (MIT OR Apache-2.0; see `LICENSE-MIT`, `LICENSE-APACHE` and `CREDITS.md`). Our `nx_*` crates are MIT OR Apache-2.0.
+
+**Publication note:** the development checkout was a shallow Bevy clone, which GitHub rejects on push because the boundary commit's parent is absent. For publication the Bevy v0.20.1 tree was imported as a parentless snapshot commit (message: *Import Bevy v0.20.1 base snapshot…*), and the NX commits were replayed on top. The commit hashes cited in phase reports have been updated to this published `main` history; Bevy's own git ancestry before that snapshot is not included in this repository (use `upstream` to fetch it).
 
 API keys are never stored in this repository. Local convenience scripts may read the current machine's DSH credentials into a child process environment only; nothing is logged or committed.
