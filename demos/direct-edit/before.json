@@ -1,0 +1,90 @@
+{
+  "version": 1,
+  "revision": 0,
+  "settings": {
+    "width": 640,
+    "height": 360,
+    "clear_color": [0.04, 0.05, 0.08],
+    "active_camera": "camera"
+  },
+  "materials": {
+    "ground": {
+      "base_color": [0.22, 0.24, 0.22, 1.0],
+      "metallic": 0.0,
+      "roughness": 0.95
+    },
+    "red_metal": {
+      "base_color": [0.75, 0.12, 0.08, 1.0],
+      "metallic": 0.55,
+      "roughness": 0.35
+    },
+    "steel": {
+      "base_color": [0.65, 0.7, 0.75, 1.0],
+      "metallic": 0.9,
+      "roughness": 0.25
+    }
+  },
+  "entities": {
+    "sun": {
+      "description": "warm key light",
+      "light": {
+        "type": "directional",
+        "color": [1.0, 0.93, 0.84],
+        "intensity": 10000.0
+      },
+      "transform": {
+        "rotation_euler_deg": [-50.0, 35.0, 0.0]
+      }
+    },
+    "camera": {
+      "description": "main camera looking down the -Z axis",
+      "camera": {
+        "fov_deg": 50.0,
+        "near": 0.1,
+        "far": 200.0,
+        "active": true
+      },
+      "transform": {
+        "translation": [0.0, 1.6, 5.2]
+      }
+    },
+    "ground": {
+      "mesh": {
+        "primitive": "plane",
+        "material": "ground",
+        "cast_shadow": false
+      },
+      "transform": {
+        "translation": [0.0, 0.0, 0.0],
+        "scale": [12.0, 1.0, 12.0]
+      }
+    },
+    "hero_cube": {
+      "name": "Hero Cube",
+      "description": "red metal cube; the main subject",
+      "tags": ["hero", "editable"],
+      "mesh": {
+        "primitive": "cube",
+        "material": "red_metal",
+        "cast_shadow": true
+      },
+      "transform": {
+        "translation": [0.0, 0.75, 0.0],
+        "rotation_euler_deg": [0.0, 25.0, 0.0],
+        "scale": [1.2, 1.2, 1.2]
+      }
+    },
+    "steel_sphere": {
+      "name": "Steel Sphere",
+      "description": "reflective sphere beside the cube",
+      "mesh": {
+        "primitive": "sphere",
+        "material": "steel",
+        "cast_shadow": true
+      },
+      "transform": {
+        "translation": [1.9, 0.5, 0.2]
+      }
+    }
+  }
+}

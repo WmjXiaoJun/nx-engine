@@ -1,0 +1,16 @@
+{
+  "width": 960,
+  "height": 540,
+  "total_pixels": 518400,
+  "changed_pixels": 518070,
+  "changed_ratio": 0.999363425925926,
+  "mean_abs_error": 116.82608121141975,
+  "max_abs_error": 240,
+  "bbox": {
+    "x": 0,
+    "y": 0,
+    "width": 960,
+    "height": 540
+  },
+  "threshold": 8
+}

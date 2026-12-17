@@ -1,0 +1,28 @@
+{
+  "revision": 1,
+  "generation": 1,
+  "dry_run": false,
+  "applied_ops": 6,
+  "changed": {
+    "revision_before": 0,
+    "revision_after": 1,
+    "version_changed": false,
+    "settings_changed": true,
+    "added_entities": [
+      "dusk_lamp"
+    ],
+    "changed_entities": [
+      "sky_fill",
+      "sun_key"
+    ],
+    "changed_materials": [
+      "backdrop",
+      "brushed",
+      "chalk",
+      "cobalt",
+      "ink",
+      "sand",
+      "vermilion"
+    ]
+  }
+}

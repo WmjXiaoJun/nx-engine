@@ -1,0 +1,174 @@
+{
+  "expected_revision": 0,
+  "dry_run": false,
+  "ops": [
+    {
+      "op": "set",
+      "path": "materials",
+      "value": {
+        "ground": {
+          "base_color": [
+            0.05,
+            0.075,
+            0.1,
+            1.0
+          ],
+          "metallic": 0.32,
+          "roughness": 0.36,
+          "emissive": [
+            0.0,
+            0.0,
+            0.0
+          ]
+        },
+        "red_metal": {
+          "base_color": [
+            0.035,
+            0.24,
+            0.3,
+            1.0
+          ],
+          "metallic": 0.68,
+          "roughness": 0.26,
+          "emissive": [
+            0.0,
+            0.012,
+            0.02
+          ]
+        },
+        "steel": {
+          "base_color": [
+            0.6,
+            0.74,
+            0.86,
+            1.0
+          ],
+          "metallic": 0.95,
+          "roughness": 0.14,
+          "emissive": [
+            0.0,
+            0.0,
+            0.0
+          ]
+        },
+        "glacier": {
+          "base_color": [
+            0.55,
+            0.86,
+            0.96,
+            1.0
+          ],
+          "metallic": 0.12,
+          "roughness": 0.1,
+          "emissive": [
+            0.008,
+            0.028,
+            0.045
+          ]
+        }
+      }
+    },
+    {
+      "op": "spawn",
+      "id": "tide_orb",
+      "entity": {
+        "name": "Tide Orb",
+        "description": "new high-gloss aqua orb added by the hand-written batch",
+        "tags": [
+          "hero",
+          "added"
+        ],
+        "transform": {
+          "translation": [
+            0.65,
+            0.66,
+            0.5
+          ],
+          "scale": [
+            1.32,
+            1.32,
+            1.32
+          ]
+        },
+        "mesh": {
+          "primitive": "sphere",
+          "material": "glacier",
+          "cast_shadow": true
+        }
+      }
+    },
+    {
+      "op": "spawn",
+      "id": "lantern",
+      "entity": {
+        "name": "Lantern",
+        "description": "warm point light balancing the cool key light",
+        "transform": {
+          "translation": [
+            1.65,
+            1.2,
+            1.9
+          ]
+        },
+        "light": {
+          "type": "point",
+          "color": [
+            1.0,
+            0.68,
+            0.4
+          ],
+          "intensity": 115000.0,
+          "range": 9.0
+        }
+      }
+    },
+    {
+      "op": "set_transform",
+      "id": "hero_cube",
+      "translation": [
+        -1.0,
+        0.55,
+        0.1
+      ],
+      "rotation_euler_deg": [
+        0.0,
+        -20.0,
+        0.0
+      ],
+      "scale": [
+        1.1,
+        1.1,
+        1.1
+      ]
+    },
+    {
+      "op": "set_transform",
+      "id": "steel_sphere",
+      "translation": [
+        2.12,
+        0.55,
+        0.1
+      ],
+      "scale": [
+        1.05,
+        1.05,
+        1.05
+      ]
+    },
+    {
+      "op": "set_light",
+      "id": "sun",
+      "color": [
+        0.48,
+        0.7,
+        1.0
+      ],
+      "intensity": 10500.0
+    },
+    {
+      "op": "rename",
+      "id": "hero_cube",
+      "name": "Tide Cube"
+    }
+  ]
+}
