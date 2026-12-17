@@ -43,7 +43,9 @@
 //!
 //! [`apply`]: SceneStore::apply
 
-use nx_scene::{Entity, Light, Material, Scene, SceneDiff, SceneError};
+use nx_scene::{
+    Entity, Light, Material, Motion, Orbit, RuntimeSettings, Scene, SceneDiff, SceneError,
+};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
@@ -85,12 +87,17 @@ pub enum Command {
     /// Path resolution is schema-aware: existing fields can be replaced, and
     /// optional/defaulted fields that are omitted from the serialized scene
     /// (`transform.rotation_euler_deg`, `entities.<id>.name/description`, the
-    /// `camera`/`light`/`mesh` components, `camera.aspect`, point-light
-    /// `range`, `settings.active_camera`) can be created. `null` clears
-    /// optional fields (including whole components), and they can be created
-    /// again later. New map entries (`entities.<new>`, `materials.<new>`) are
-    /// not created by `set`; use `spawn` or replace the whole map.
-    /// `revision`/`version` cannot be set directly.
+    /// `camera`/`light`/`mesh`/`motion` components, `camera.aspect`, point-light
+    /// `range`, `settings.active_camera`, the optional `runtime` block and
+    /// `motion.orbit`) can be created. `null` clears optional fields (including
+    /// whole components), and they can be created again later. Sub-paths of a
+    /// missing `runtime`, `motion`, `motion.orbit` or
+    /// `transform.rotation_euler_deg` materialize that block's defaults first
+    /// (e.g. `runtime.fps`, `entities.<id>.motion.spin_deg_per_s.0`,
+    /// `entities.<id>.motion.orbit.center.1`). New map entries
+    /// (`entities.<new>`, `materials.<new>`) are not created by `set`; use
+    /// `spawn` or replace the whole map. `revision`/`version` cannot be set
+    /// directly.
     Set { path: String, value: Value },
     /// Update one or more transform fields of an existing entity.
     SetTransform {
@@ -275,7 +282,8 @@ impl std::error::Error for CommandError {}
 /// schema, so optional/defaulted fields omitted from the serialized JSON are
 /// addressable; typos still fail.
 const SET_PATH_HINT: &str = "check the field name; `set` can create optional/defaulted schema fields \
-(transform.rotation_euler_deg, entities.<id>.name/description/camera/light/mesh, camera.aspect, \
+(runtime{fps,duration_s,loop}, entities.<id>.motion{spin_deg_per_s,orbit{center,speed_deg_per_s}}, \
+transform.rotation_euler_deg, entities.<id>.name/description/camera/light/mesh, camera.aspect, \
 point-light range, settings.active_camera) and clear optional fields with null, but it cannot \
 create new map entries; use `spawn` for new entities";
 
@@ -326,16 +334,20 @@ fn revision_overflow_error(counter: &str, current: u64, hint: &str) -> CommandEr
 enum SchemaNode {
     Root,
     Settings,
+    Runtime,
     Entities,
     Entity,
     Transform,
     Camera,
     Light,
     Mesh,
+    Motion,
+    Orbit,
     Materials,
     Material,
     /// Numeric `[f32; 3]` array (`translation`, `scale`, `clear_color`,
-    /// `emissive`, light `color`).
+    /// `emissive`, light `color`, `motion.spin_deg_per_s`,
+    /// `motion.orbit.center`).
     Vec3,
     /// Numeric `[f32; 4]` array (`base_color`).
     Vec4,
@@ -356,8 +368,27 @@ enum MissingField {
     OptionalComponent,
     /// Optional/defaulted field: may be created as the final segment, and its
     /// default value is materialized when a child path continues into it
-    /// (e.g. `transform.rotation_euler_deg.0`).
-    Defaulted(&'static [f32; 3]),
+    /// (e.g. `transform.rotation_euler_deg.0`, `runtime.fps`,
+    /// `entities.<id>.motion.orbit.center.0`). The function builds the default
+    /// JSON from the corresponding `nx_scene` type's `Default`/serde defaults
+    /// so it can never drift from the schema.
+    Defaulted(fn() -> Value),
+}
+
+fn default_zero_vec3() -> Value {
+    serde_json::json!([0.0, 0.0, 0.0])
+}
+
+fn default_runtime() -> Value {
+    serde_json::to_value(RuntimeSettings::default()).expect("runtime defaults serialize")
+}
+
+fn default_motion() -> Value {
+    serde_json::to_value(Motion::default()).expect("motion defaults serialize")
+}
+
+fn default_orbit() -> Value {
+    serde_json::to_value(Orbit::default()).expect("orbit defaults serialize")
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -377,6 +408,10 @@ fn field_spec(node: SchemaNode, field: &str, light_is_point: bool) -> Option<Fie
     match node {
         Root => match field {
             "settings" => spec(Settings, NotAllowed),
+            // `runtime` is optional; its sub-paths materialize the defaults
+            // (8 fps, 2 s, loop) so `set runtime.fps = 12` works on a scene
+            // without a runtime block.
+            "runtime" => spec(Runtime, Defaulted(default_runtime)),
             "entities" => spec(Entities, NotAllowed),
             "materials" => spec(Materials, NotAllowed),
             _ => None,
@@ -387,6 +422,10 @@ fn field_spec(node: SchemaNode, field: &str, light_is_point: bool) -> Option<Fie
             "active_camera" => spec(Scalar, OptionalScalar),
             _ => None,
         },
+        Runtime => match field {
+            "fps" | "duration_s" | "loop" => spec(Scalar, NotAllowed),
+            _ => None,
+        },
         Entity => match field {
             "name" | "description" => spec(Scalar, OptionalScalar),
             "tags" => spec(Tags, NotAllowed),
@@ -394,12 +433,16 @@ fn field_spec(node: SchemaNode, field: &str, light_is_point: bool) -> Option<Fie
             "camera" => spec(Camera, OptionalComponent),
             "light" => spec(Light, OptionalComponent),
             "mesh" => spec(Mesh, OptionalComponent),
+            // Motion/Orbit have full `Default` values, so a child path can
+            // materialize them before writing (unlike camera/light/mesh, whose
+            // required fields make an implicit default ambiguous).
+            "motion" => spec(Motion, Defaulted(default_motion)),
             "hidden" => spec(Scalar, NotAllowed),
             _ => None,
         },
         Transform => match field {
             "translation" => spec(Vec3, NotAllowed),
-            "rotation_euler_deg" => spec(Vec3, Defaulted(&[0.0, 0.0, 0.0])),
+            "rotation_euler_deg" => spec(Vec3, Defaulted(default_zero_vec3)),
             "scale" => spec(Vec3, NotAllowed),
             _ => None,
         },
@@ -416,6 +459,18 @@ fn field_spec(node: SchemaNode, field: &str, light_is_point: bool) -> Option<Fie
         },
         Mesh => match field {
             "primitive" | "material" | "cast_shadow" => spec(Scalar, NotAllowed),
+            _ => None,
+        },
+        Motion => match field {
+            // Both fields are omitted at their defaults: spin zero is skipped,
+            // orbit is Option. Materialize on child access.
+            "spin_deg_per_s" => spec(Vec3, Defaulted(default_zero_vec3)),
+            "orbit" => spec(Orbit, Defaulted(default_orbit)),
+            _ => None,
+        },
+        Orbit => match field {
+            "center" => spec(Vec3, NotAllowed),
+            "speed_deg_per_s" => spec(Scalar, NotAllowed),
             _ => None,
         },
         Material => match field {
@@ -443,7 +498,7 @@ fn unknown_field_error(node: SchemaNode, field: &str, point_light: bool, path: &
         );
     } else if node == SchemaNode::Root {
         error = error.with_hint(
-            "root fields are `settings`, `entities` and `materials`; `revision`/`version` are managed by the transaction system",
+            "root fields are `settings`, `runtime`, `entities` and `materials`; `revision`/`version` are managed by the transaction system",
         );
     }
     error
@@ -487,8 +542,8 @@ fn optional_component_absent_error(component_path: &str, path: &str) -> CommandE
 }
 
 /// Descends one non-final path segment, materializing defaulted fields
-/// (`transform.rotation_euler_deg`) when needed. Returns the child value and
-/// its schema node.
+/// (`transform.rotation_euler_deg`, `runtime`, `motion`, `motion.orbit`) when
+/// needed. Returns the child value and its schema node.
 fn descend<'a>(
     current: &'a mut Value,
     node: SchemaNode,
@@ -500,11 +555,14 @@ fn descend<'a>(
     match node {
         SchemaNode::Root
         | SchemaNode::Settings
+        | SchemaNode::Runtime
         | SchemaNode::Entity
         | SchemaNode::Transform
         | SchemaNode::Camera
         | SchemaNode::Light
         | SchemaNode::Mesh
+        | SchemaNode::Motion
+        | SchemaNode::Orbit
         | SchemaNode::Material => {
             let point_light = node == SchemaNode::Light && light_is_point(current);
             let Some(spec) = field_spec(node, segment, point_light) else {
@@ -524,9 +582,7 @@ fn descend<'a>(
                         return Err(optional_component_absent_error(&component_path, path));
                     }
                     MissingField::Defaulted(default) => {
-                        let default_value =
-                            serde_json::to_value(default).expect("numeric default serializes");
-                        map.insert(segment.to_string(), default_value);
+                        map.insert(segment.to_string(), default());
                     }
                 }
             }
@@ -574,11 +630,14 @@ fn assign(
     match node {
         SchemaNode::Root
         | SchemaNode::Settings
+        | SchemaNode::Runtime
         | SchemaNode::Entity
         | SchemaNode::Transform
         | SchemaNode::Camera
         | SchemaNode::Light
         | SchemaNode::Mesh
+        | SchemaNode::Motion
+        | SchemaNode::Orbit
         | SchemaNode::Material => {
             let point_light = node == SchemaNode::Light && light_is_point(current);
             let Some(spec) = field_spec(node, segment, point_light) else {

@@ -3,7 +3,7 @@ name = "nx_bevy_render"
 version = "0.1.0"
 edition = "2024"
 license = "MIT OR Apache-2.0"
-description = "Headless Bevy renderer for nx JSON scenes (P0 vertical slice)"
+description = "Headless Bevy renderer for nx JSON scenes (static PNG + baked runtime-preview frame sequences)"
 publish = false
 
 [dependencies]
@@ -19,7 +19,16 @@ bevy = { path = "../..", default-features = false, features = [
   "multi_threaded",
 ] }
 nx_scene = { path = "../nx_scene" }
+serde_json = "1"
+
+[dev-dependencies]
+# Only used by the ignored GPU smoke test to measure pixel diffs between frames.
+nx_image_diff = { path = "../nx_image_diff" }
 
 [[bin]]
 name = "nx_render_scene"
 path = "src/bin/nx_render_scene.rs"
+
+[[bin]]
+name = "nx_render_sequence"
+path = "src/bin/nx_render_sequence.rs"

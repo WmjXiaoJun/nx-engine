@@ -781,8 +781,8 @@ pub struct Motion {
 ///
 /// The radius is implicit: the distance between the entity's authored
 /// translation and `center` in the XZ plane. At `t = 0` the entity is at its
-/// authored position; positive `speed_deg_per_s` rotates it counter-clockwise
-/// when viewed from +Y (x → z for +90°).
+/// authored position; with positive `speed_deg_per_s`, a point on +X moves
+/// toward +Z as time grows (for +90°, +X maps to +Z).
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
 #[serde(deny_unknown_fields)]
 pub struct Orbit {
