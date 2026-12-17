@@ -111,4 +111,8 @@
 
 ## 10. 提交
 
-- 待填（见提交后 git log；本报告会随对应提交更新）。
+- `11002a8` P2: Studio v2 real backend — /api/scene, direct-edit ops with expected_generation, redo, checkpoint/restore, models/model, usage; resolution-change diff (94 tests, smoke 171, E2E 58, live 38)
+- `93778b7` P2: Studio v2 operable UI + Node mock — Scene panel direct edits, history/checkpoints, model picker, usage, dynamic copy (mock smoke 141)
+- `3cc0677` P2: DESIGN_V4 companion RFCs (Studio v2 API, local LLM interface), user guide + P2 report, screenshots; CI covers nx_llm_local
+- `02f3012` P2: nx_llm_local interface stub (interface-only, untested by design) + one-command Studio launcher with DSH key loader
+- `DESIGN_V4.md` is a workspace-root document (outside the `engine/` git repository); the two RFCs and this report are committed.
