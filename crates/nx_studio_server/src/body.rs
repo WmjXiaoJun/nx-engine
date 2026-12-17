@@ -329,6 +329,23 @@ pub fn parse_model_body(value: &Value) -> Result<String, StudioError> {
     parse_id_body(value, "model", r#"{"id": "mock"} 或 {"id": "deepseek/deepseek-flash"}（id 来自 GET /api/models）"#)
 }
 
+/// Validates `POST /api/runtime/preview`: the body is optional and must be
+/// either absent/empty, `{}` (an empty object), or whitespace only. The
+/// preview needs no parameters — the current scene's runtime/motion blocks
+/// drive everything. Anything else (unknown fields, arrays, null, scalars) is
+/// rejected with `400 E_BAD_REQUEST`.
+pub fn parse_runtime_preview_body(value: Option<&Value>) -> Result<(), StudioError> {
+    match value {
+        None => Ok(()),
+        Some(Value::Object(map)) if map.is_empty() => Ok(()),
+        Some(other) => Err(StudioError::bad_request(
+            "运行时预览不需要参数：请求体应为空或 {}（帧数/fps/时长来自当前场景的 runtime/motion）",
+        )
+        .hint(r#"POST /api/runtime/preview  Body: {} （或空 body）"#)
+        .with_extra("received", serde_json::json!(other))),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -570,6 +587,29 @@ mod tests {
             assert_eq!(error.code, expected, "value: {value}");
             let error = parse_model_body(&value).unwrap_err();
             assert_eq!(error.code, expected, "value: {value}");
+        }
+    }
+
+    #[test]
+    fn runtime_preview_body_is_optional_empty_or_empty_object_only() {
+        // Empty body (None) and `{}` are both accepted: the preview takes no parameters.
+        assert!(parse_runtime_preview_body(None).is_ok());
+        assert!(parse_runtime_preview_body(Some(&json!({}))).is_ok());
+
+        for value in [
+            json!({"fps": 12}),
+            json!({"frames": 16}),
+            json!({"x": 1, "y": 2}),
+            json!(null),
+            json!([]),
+            json!([1]),
+            json!("frames"),
+            json!(16),
+            json!(true),
+        ] {
+            let error = parse_runtime_preview_body(Some(&value)).unwrap_err();
+            assert_eq!(error.status, 400, "value: {value}");
+            assert_eq!(error.code, "E_BAD_REQUEST", "value: {value}");
         }
     }
 }

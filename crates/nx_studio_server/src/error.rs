@@ -174,6 +174,24 @@ impl StudioError {
             .hint("nx_image_diff 计算 before/after 差异失败；场景、revision、generation、undo 与已有渲染图均未改变。")
     }
 
+    /// `422 E_NO_RUNTIME`: the current scene has neither a `runtime` block nor
+    /// any entity `motion`, so there is nothing to preview.
+    pub fn runtime_unavailable(reason: &str) -> Self {
+        Self::new(422, "E_NO_RUNTIME", format!("当前场景不支持运行时预览：{reason}"))
+            .hint("为场景添加 runtime 块或给实体添加 motion（例如 demos/scenes/orbit-showcase.json）后重试 POST /api/runtime/preview。")
+            .with_extra("reason", json!(reason))
+    }
+
+    /// `500 E_RUNTIME_RENDER`: the preview frame-sequence render failed (child
+    /// process error, timeout, or incomplete frame set). Scene, revision,
+    /// generation, undo/redo and checkpoints are unchanged; old preview frames
+    /// are no longer valid (dirty=true, frames=[]).
+    pub fn runtime_render_failed(summary: &str, detail: &str) -> Self {
+        Self::new(500, "E_RUNTIME_RENDER", format!("运行时预览渲染失败：{summary}"))
+            .hint("检查 GPU/渲染环境、场景可渲染性与服务器 stderr 日志；旧预览帧已清除（dirty=true），修复后可重试 POST /api/runtime/preview。")
+            .with_extra("detail", json!(detail))
+    }
+
     /// Maps an `nx_commands::CommandError` to the documented HTTP status.
     ///
     /// * `C_PARSE` → 400 (`batch`/op shape errors)

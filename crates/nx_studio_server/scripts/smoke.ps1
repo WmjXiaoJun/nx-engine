@@ -644,6 +644,43 @@ if ($StateFile -ne '') {
   Check 'final state file: checkpoints cp-1..cp-3; original scene (Hero Cube, 0.93, 640x360)' (@($sfEnd.checkpoints)[0].id -eq 'cp-1' -and @($sfEnd.checkpoints)[2].id -eq 'cp-3' -and $sfEnd.scene.entities.hero_cube.name -eq 'Hero Cube' -and $sfEnd.scene.entities.sun.light.color[1] -eq 0.93 -and [int]$sfEnd.scene.settings.width -eq 640)
 }
 
+# ================================================================ P2-1 runtime preview: minimal scene (available=false, 422) - read-only for the scene
+Write-Output '--- P2-1 runtime preview (minimal scene: unavailable; full orbit bake is in runtime-smoke.ps1)'
+$rtMain = Get-Json '/api/runtime'
+$rtKeys = (@($rtMain.PSObject.Properties.Name | Sort-Object) -join ',')
+Check 'GET /api/runtime -> frozen 15-field descriptor on minimal scene' ($rtKeys -eq 'available,dirty,duration_s,fps,frame_count,frames,loop,preview_ms,reason,rendered,rendered_at,rendered_generation,rendered_revision,scene_generation,scene_revision')
+Check 'GET /api/runtime minimal: available=false + reason + frames=[], dirty=false, rendered=false, defaults 8/2/true/16' ($rtMain.available -eq $false -and $rtMain.reason -eq 'scene has no runtime or motion' -and @($rtMain.frames).Count -eq 0 -and $rtMain.dirty -eq $false -and $rtMain.rendered -eq $false -and $rtMain.rendered_revision -eq $null -and $rtMain.rendered_generation -eq $null -and $rtMain.rendered_at -eq $null -and $rtMain.preview_ms -eq $null -and $rtMain.fps -eq 8 -and $rtMain.duration_s -eq 2 -and $rtMain.loop -eq $true -and [int]$rtMain.frame_count -eq 16 -and [int]$rtMain.scene_revision -eq $rev0 -and [int]$rtMain.scene_generation -eq $gen)
+$rtStateBefore = Get-State
+Check 'state.runtime mirrors GET /api/runtime; links.runtime=/api/runtime' ((($rtStateBefore.runtime | ConvertTo-Json -Depth 8 -Compress) -eq ($rtMain | ConvertTo-Json -Depth 8 -Compress)) -and $rtStateBefore.links.runtime -eq '/api/runtime' -and $rtStateBefore.runtime.available -eq $false)
+$rtPreviewEmpty = Invoke-Studio -Method 'POST' -Path '/api/runtime/preview' -Body ''
+Check 'POST /api/runtime/preview (empty body) on minimal scene -> 422 E_NO_RUNTIME + reason' ($rtPreviewEmpty.Status -eq 422 -and $rtPreviewEmpty.Json.code -eq 'E_NO_RUNTIME' -and $rtPreviewEmpty.Json.reason -eq 'scene has no runtime or motion' -and $rtPreviewEmpty.Json.error -is [string])
+$rtPreviewEmptyObj = Invoke-Studio -Method 'POST' -Path '/api/runtime/preview' -Body '{}'
+Check 'POST /api/runtime/preview {} on minimal scene -> 422 E_NO_RUNTIME' ($rtPreviewEmptyObj.Status -eq 422 -and $rtPreviewEmptyObj.Json.code -eq 'E_NO_RUNTIME')
+$rtPreviewBad = Invoke-Studio -Method 'POST' -Path '/api/runtime/preview' -Body '{"fps":8}'
+Check 'POST /api/runtime/preview with a non-empty object -> 400 E_BAD_REQUEST' ($rtPreviewBad.Status -eq 400 -and $rtPreviewBad.Json.code -eq 'E_BAD_REQUEST')
+$rtPreviewArr = Invoke-Studio -Method 'POST' -Path '/api/runtime/preview' -Body '[]'
+Check 'POST /api/runtime/preview with an array body -> 400 E_BAD_REQUEST' ($rtPreviewArr.Status -eq 400 -and $rtPreviewArr.Json.code -eq 'E_BAD_REQUEST')
+$rtPreviewJson = Invoke-Studio -Method 'POST' -Path '/api/runtime/preview' -Body '{not-json'
+Check 'POST /api/runtime/preview with malformed JSON -> 400 E_BAD_JSON' ($rtPreviewJson.Status -eq 400 -and $rtPreviewJson.Json.code -eq 'E_BAD_JSON')
+$rtStateAfter = Get-State
+Check 'runtime attempts (422/400) leave scene/rev/gen/undo/log/checkpoints/usage unchanged; no runtime.* log entry' ([int]$rtStateAfter.revision -eq [int]$rtStateBefore.revision -and [int]$rtStateAfter.generation -eq [int]$rtStateBefore.generation -and @($rtStateAfter.log).Count -eq @($rtStateBefore.log).Count -and @($rtStateAfter.log | Where-Object { $_.event -like 'runtime.*' }).Count -eq 0 -and @($rtStateAfter.checkpoints).Count -eq 3 -and [int]$rtStateAfter.usage.requests -eq [int]$usageEnd.requests -and $rtStateAfter.runtime.available -eq $false)
+$rtFrame404 = Invoke-Studio -Method 'GET' -Path '/files/preview/frame-000.png'
+Check 'GET /files/preview/frame-000.png on minimal scene -> 404 E_NOT_FOUND' ($rtFrame404.Status -eq 404 -and $rtFrame404.Json.code -eq 'E_NOT_FOUND')
+# Note: HttpWebRequest normalizes literal `..` segments before sending, so traversal is covered by raw-request
+# unit tests (`/files/preview/../before.png` etc. in server.rs); here use non-normalizing whitelist violations.
+foreach ($badPath in @('/files/preview/frame-abc.png', '/files/preview/frame-0000.png', '/files/preview/frame-000.png/extra', '/files/preview/nope.png', '/files/preview/')) {
+  $badFrame = Invoke-Studio -Method 'GET' -Path $badPath
+  Check ("GET {0} -> 404 JSON (frame whitelist)" -f $badPath) ($badFrame.Status -eq 404 -and $badFrame.Json.code -eq 'E_NOT_FOUND')
+}
+$rtPostFrame = Invoke-Studio -Method 'POST' -Path '/files/preview/frame-000.png' -Body '{}'
+Check 'POST /files/preview/frame-000.png -> 405 + Allow GET (GET-only)' ($rtPostFrame.Status -eq 405 -and $rtPostFrame.Json.code -eq 'E_METHOD_NOT_ALLOWED' -and $rtPostFrame.Headers['allow'] -eq 'GET')
+$rtGetPreview = Invoke-Studio -Method 'GET' -Path '/api/runtime/preview'
+Check 'GET /api/runtime/preview -> 405 + Allow POST' ($rtGetPreview.Status -eq 405 -and $rtGetPreview.Json.code -eq 'E_METHOD_NOT_ALLOWED' -and $rtGetPreview.Headers['allow'] -eq 'POST')
+$rtPostRuntime = Invoke-Studio -Method 'POST' -Path '/api/runtime' -Body '{}'
+Check 'POST /api/runtime -> 405 + Allow GET (GET-only descriptor)' ($rtPostRuntime.Status -eq 405 -and $rtPostRuntime.Json.code -eq 'E_METHOD_NOT_ALLOWED' -and $rtPostRuntime.Headers['allow'] -eq 'GET')
+$rtDiag = Get-Json '/api/diagnostics'
+Check 'diagnostics: runtime summary available=false, dirty=false; runtime attempts counted in errors.total' ($rtDiag.runtime.available -eq $false -and $rtDiag.runtime.dirty -eq $false -and [int]$rtDiag.errors.total -ge 1 -and $rtDiag.errors.last.code -ne $null)
+
 # ================================================================ P2-1 restart-resume / --fresh / corrupt / --no-persist / failing save
 Write-Output '--- P2-1 persistence lifecycle (isolated servers, state-file, out-dir)'
 $mainBase = $Base

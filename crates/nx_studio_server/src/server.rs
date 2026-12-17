@@ -28,6 +28,7 @@ use serde_json::{json, Value};
 
 use crate::body::{
     parse_apply_body, parse_checkpoint_body, parse_model_body, parse_prompt_body, parse_restore_body,
+    parse_runtime_preview_body,
 };
 use crate::config::{
     Config, MAX_ATTEMPTS, MAX_BODY_BYTES, MAX_HEADER_BYTES, SERVER_VERSION, WARM_BATCH_LABEL,
@@ -336,7 +337,7 @@ fn require_method(method: &str, expected: &str) -> Result<(), StudioError> {
     }
 }
 
-const API_ENDPOINTS_HINT: &str = "可用端点：GET /api/state · GET /api/scene · GET /api/models · GET /api/usage · GET /api/persistence · GET /api/diagnostics · POST /api/prompt · POST /api/apply · POST /api/undo · POST /api/redo · POST /api/checkpoint · POST /api/restore · POST /api/model";
+const API_ENDPOINTS_HINT: &str = "可用端点：GET /api/state · GET /api/scene · GET /api/models · GET /api/usage · GET /api/persistence · GET /api/diagnostics · GET /api/runtime · POST /api/runtime/preview · POST /api/prompt · POST /api/apply · POST /api/undo · POST /api/redo · POST /api/checkpoint · POST /api/restore · POST /api/model";
 
 fn route(req: &HttpRequest, shared: &Shared) -> Result<HttpResponse, StudioError> {
     let path = req.path.as_str();
@@ -392,6 +393,18 @@ fn route_api(req: &HttpRequest, shared: &Shared) -> Result<HttpResponse, StudioE
                 guard.diagnostics_json()
             };
             Ok(HttpResponse::json(200, &payload))
+        }
+        "/api/runtime" => {
+            require_method(method, "GET")?;
+            let payload = {
+                let guard = lock_state(&shared.state);
+                guard.runtime_json()
+            };
+            Ok(HttpResponse::json(200, &payload))
+        }
+        "/api/runtime/preview" => {
+            require_method(method, "POST")?;
+            handle_runtime_preview(req, shared)
         }
         "/api/prompt" => {
             require_method(method, "POST")?;
@@ -580,8 +593,24 @@ fn handle_model(req: &HttpRequest, shared: &Shared) -> Result<HttpResponse, Stud
     Ok(HttpResponse::json(200, &payload))
 }
 
+/// `POST /api/runtime/preview`: body must be absent/empty or `{}`; the current
+/// scene's runtime/motion drives the render. Holds the state lock across the
+/// sequence render; scene/revision/generation/undo/checkpoints are untouched.
+fn handle_runtime_preview(req: &HttpRequest, shared: &Shared) -> Result<HttpResponse, StudioError> {
+    let value = parse_json_body(&req.body)?;
+    parse_runtime_preview_body(value.as_ref())?;
+    let payload = {
+        let mut guard = lock_state(&shared.state);
+        guard.runtime_preview()?
+    };
+    Ok(HttpResponse::json(200, &payload))
+}
+
 fn route_files(req: &HttpRequest, shared: &Shared) -> Result<HttpResponse, StudioError> {
     require_method(&req.method, "GET")?;
+    if req.path.starts_with("/files/preview/") {
+        return route_preview_frame(req, shared);
+    }
     let key = match req.path.as_str() {
         "/files/before.png" => "before",
         "/files/after.png" => "after",
@@ -607,6 +636,62 @@ fn route_files(req: &HttpRequest, shared: &Shared) -> Result<HttpResponse, Studi
         )),
         _ => Err(StudioError::not_found(format!("渲染图尚未生成：{display}"))
             .hint("先执行 apply（或确认启动日志里的 render.initial 成功）；/files/* 只在渲染成功后存在。")),
+    }
+}
+
+/// Parses the exact runtime-preview frame whitelist:
+/// `/files/preview/frame-NNN.png` where `NNN` is exactly three ASCII digits.
+/// Anything else (wrong width, non-digits, `..`, backslashes, extra segments,
+/// query-less names, other extensions) returns `None` → 404 JSON.
+fn preview_frame_index(path: &str) -> Option<u32> {
+    let name = path.strip_prefix("/files/preview/")?;
+    let digits = name.strip_prefix("frame-")?.strip_suffix(".png")?;
+    if digits.len() != 3 || !digits.bytes().all(|byte| byte.is_ascii_digit()) {
+        return None;
+    }
+    digits.parse::<u32>().ok()
+}
+
+/// `GET /files/preview/frame-NNN.png`: serves one frame of the *currently
+/// valid* baked preview (whitelist only; GET-only; 404 JSON when unknown,
+/// invalidated, or missing on disk). After any scene change or restart the
+/// preview is invalid, so every frame returns 404 until a new
+/// `POST /api/runtime/preview` succeeds.
+fn route_preview_frame(req: &HttpRequest, shared: &Shared) -> Result<HttpResponse, StudioError> {
+    let Some(index) = preview_frame_index(&req.path) else {
+        return Err(StudioError::not_found(format!("未知预览帧路径：{}", req.path)).hint(
+            "预览帧路径为 /files/preview/frame-NNN.png（NNN 为 3 位帧号，000..frame_count-1）；先用 GET /api/runtime 查看 frames 列表，并 POST /api/runtime/preview 生成。",
+        ));
+    };
+    let (valid, frame_count) = {
+        let guard = lock_state(&shared.state);
+        guard.runtime_frame_state()
+    };
+    if !valid || index >= frame_count {
+        return Err(StudioError::not_found(format!(
+            "预览帧 {index} 不存在或预览已失效（available=false / dirty=true / frames=[]）"
+        ))
+        .hint("先 POST /api/runtime/preview 重新生成；任何场景变更（apply/undo/redo/restore）或重启后旧帧都会失效。")
+        .with_extra("index", json!(index))
+        .with_extra("valid_frame_count", json!(if valid { frame_count } else { 0 })));
+    }
+    // `index` is a validated 3-digit number and `name` is derived from it (the
+    // raw request path is never joined to the filesystem).
+    let name = format!("frame-{index:03}.png");
+    let path = shared.config.out_path("preview").join(&name);
+    match std::fs::read(&path) {
+        Ok(bytes) if !bytes.is_empty() => Ok(HttpResponse::bytes(
+            200,
+            "image/png",
+            bytes,
+            vec![
+                ("X-Studio-Media-Key".to_string(), format!("preview-{index:03}")),
+                ("X-Studio-Media-Source".to_string(), "nx_bevy_render".to_string()),
+                ("X-Studio-Media-File".to_string(), shared.config.engine_relative(&path)),
+            ],
+        )),
+        _ => Err(StudioError::not_found(format!("预览帧文件缺失：{name}（请重新 POST /api/runtime/preview）"))
+            .hint("GET /api/runtime 查看 dirty/rendered；预览帧不持久化，重启或场景变更后需重新生成。")),
     }
 }
 
@@ -920,6 +1005,8 @@ fn print_banner(shared: &Shared) {
     println!("           GET  /api/scene          完整场景 JSON + history(can_undo/can_redo/undo_depth) + checkpoints");
     println!("           GET  /api/persistence    state 文件 enabled/path/exists/resumed_on_start/saved_at/note");
     println!("           GET  /api/diagnostics    version/pid/uptime/build/scene/model/timings/history/usage/errors");
+    println!("           GET  /api/runtime        运行时预览描述符（available/reason/dirty/rendered/frames/fps/duration/frame_count）");
+    println!("           POST /api/runtime/preview  烘焙帧序列 → out-dir/preview/frame-NNN.png（不改 scene/rev/gen/undo；不持久化）");
     println!("           POST /api/prompt         provider/mock → apply 批（expected_revision + expected_generation；仅累计 usage）");
     println!("           POST /api/apply          CAS(rev+gen) → 渲染 + diff（分辨率变化自动按新尺寸重渲染 before）→ 提交");
     println!("           POST /api/undo|redo      SceneStore::undo/redo → 重渲染当前场景 → 返回 state + outcome");
@@ -928,6 +1015,7 @@ fn print_banner(shared: &Shared) {
     println!("           GET  /api/models         模型目录/readiness；POST /api/model 切换（仅 ready；不改 scene/history）");
     println!("           GET  /api/usage          会话累计 requests/attempts/tokens");
     println!("           GET  /files/{{before,after,diff}}.png  最新渲染产物（缺失 404 JSON）");
+    println!("           GET  /files/preview/frame-NNN.png  运行时预览帧（3 位数字白名单；失效/缺失 404 JSON）");
     println!("  Stop     Ctrl+C");
     println!();
     if !config.static_dir.join("index.html").is_file() {
@@ -2040,5 +2128,253 @@ mod tests {
         drop(shared3);
 
         let _ = std::fs::remove_dir_all(&root);
+    }
+
+    // ── P2-1 runtime preview over HTTP ───────────────────────────────────────
+
+    fn orbit_scene() -> Scene {
+        Scene::from_json_str(include_str!("../../../demos/scenes/orbit-showcase.json"))
+            .expect("orbit-showcase scene")
+    }
+
+    /// Shared state around an arbitrary scene with a scratch out-dir and
+    /// `--no-persist` (never touches the workspace state file).
+    fn shared_with_scene(scene: Scene, tag: &str) -> Arc<Shared> {
+        let args = vec![
+            "--out-dir".to_string(),
+            scratch_out_dir(tag),
+            "--no-persist".to_string(),
+        ];
+        let config = match parse_cli(&args, &EnvInputs::default()).expect("scene shared config") {
+            CliParse::Run(config) => config,
+            CliParse::Help => panic!("unexpected help"),
+        };
+        let config = Arc::new(config);
+        let state = StudioState::new(config.clone(), SceneStore::new(scene));
+        Arc::new(Shared {
+            config,
+            state: Mutex::new(state),
+        })
+    }
+
+    #[test]
+    fn runtime_minimal_scene_http_contract_and_frame_whitelist_rejections() {
+        let shared = shared_for_tests(); // minimal scene: no runtime, no motion
+        let (status, _, before_state) = roundtrip(shared.clone(), &get("/api/state"));
+        assert_eq!(status, 200);
+        let log_len = before_state["log"].as_array().expect("log").len();
+
+        // GET /api/runtime: frozen 15-field descriptor; unavailable minimal scene.
+        let (status, _, runtime) = roundtrip(shared.clone(), &get("/api/runtime"));
+        assert_eq!(status, 200);
+        let mut keys: Vec<String> = runtime.as_object().expect("descriptor").keys().cloned().collect();
+        keys.sort();
+        assert_eq!(
+            keys,
+            vec![
+                "available", "dirty", "duration_s", "fps", "frame_count", "frames", "loop",
+                "preview_ms", "reason", "rendered", "rendered_at", "rendered_generation",
+                "rendered_revision", "scene_generation", "scene_revision",
+            ]
+        );
+        assert_eq!(runtime["available"], false);
+        assert_eq!(runtime["reason"], "scene has no runtime or motion");
+        assert_eq!(runtime["frames"], json!([]));
+        assert_eq!(runtime["rendered"], false);
+        assert_eq!(runtime["dirty"], false);
+        assert_eq!(runtime["rendered_revision"], Value::Null);
+        assert_eq!(runtime["rendered_generation"], Value::Null);
+        assert_eq!(runtime["rendered_at"], Value::Null);
+        assert_eq!(runtime["preview_ms"], Value::Null);
+        assert_eq!(runtime["fps"], 8);
+        assert_eq!(runtime["duration_s"].as_f64(), Some(2.0));
+        assert_eq!(runtime["loop"], true);
+        assert_eq!(runtime["frame_count"], 16);
+        assert_eq!(runtime["scene_revision"], 0);
+        assert_eq!(runtime["scene_generation"], 0);
+
+        // /api/state embeds the same descriptor and links to the endpoint.
+        assert_eq!(before_state["runtime"], runtime);
+        assert_eq!(before_state["links"]["runtime"], "/api/runtime");
+
+        // Method guards.
+        let (status, headers, body) = roundtrip(shared.clone(), &post("/api/runtime", "{}"));
+        assert_eq!(status, 405);
+        assert!(headers.contains("allow: get"));
+        assert_eq!(body["code"], "E_METHOD_NOT_ALLOWED");
+        let (status, headers, body) = roundtrip(shared.clone(), &get("/api/runtime/preview"));
+        assert_eq!(status, 405);
+        assert!(headers.contains("allow: post"));
+        assert_eq!(body["code"], "E_METHOD_NOT_ALLOWED");
+
+        // POST preview on a scene without runtime/motion → 422 E_NO_RUNTIME.
+        for body in ["", "{}", "  {}  "] {
+            let (status, _, error) = roundtrip(shared.clone(), &post("/api/runtime/preview", body));
+            assert_eq!(status, 422, "body: {body:?}");
+            assert_eq!(error["code"], "E_NO_RUNTIME");
+            assert_eq!(error["reason"], "scene has no runtime or motion");
+            assert!(error["error"].as_str().expect("error message").contains("scene has no runtime or motion"));
+            assert!(error["hint"].as_str().expect("hint").contains("/api/runtime/preview"));
+        }
+        // Non-empty / non-object bodies → 400; malformed JSON → 400 E_BAD_JSON; oversized → 413.
+        for body in ["{\"fps\":12}", "{\"x\":1}", "null", "[]", "42", "\"frames\""] {
+            let (status, _, error) = roundtrip(shared.clone(), &post("/api/runtime/preview", body));
+            assert_eq!(status, 400, "body: {body}");
+            assert_eq!(error["code"], "E_BAD_REQUEST", "body: {body}");
+        }
+        let (status, _, error) = roundtrip(shared.clone(), &post("/api/runtime/preview", "{not json"));
+        assert_eq!(status, 400);
+        assert_eq!(error["code"], "E_BAD_JSON");
+        let huge = format!("{{\"pad\":\"{}\"}}", "a".repeat(70_000));
+        let (status, _, error) = roundtrip(shared.clone(), &post("/api/runtime/preview", &huge));
+        assert_eq!(status, 413);
+        assert_eq!(error["code"], "E_BODY_TOO_LARGE");
+
+        // None of the above changed scene/revision/generation/undo/log/usage.
+        let (_, _, after_state) = roundtrip(shared.clone(), &get("/api/state"));
+        assert_eq!(after_state["revision"], 0);
+        assert_eq!(after_state["generation"], 0);
+        assert_eq!(after_state["undo_depth"], 0);
+        assert_eq!(after_state["can_undo"], false);
+        assert_eq!(after_state["checkpoints"], json!([]));
+        assert_eq!(after_state["usage"]["requests"], 0);
+        assert_eq!(after_state["log"].as_array().expect("log").len(), log_len);
+        assert_eq!(after_state["runtime"]["available"], false);
+        // Errors were counted for diagnostics only.
+        let (_, _, diag) = roundtrip(shared.clone(), &get("/api/diagnostics"));
+        assert!(diag["errors"]["total"].as_u64().expect("errors.total") >= 1);
+        assert_eq!(diag["runtime"]["available"], false);
+
+        // Frame whitelist: everything is 404 JSON on an unavailable/unrendered scene.
+        for path in [
+            "/files/preview/frame-000.png",
+            "/files/preview/frame-015.png",
+            "/files/preview/frame-999.png",
+            "/files/preview/frame-abc.png",
+            "/files/preview/frame-0000.png",
+            "/files/preview/frame-16.png",
+            "/files/preview/frame-000.PNG",
+            "/files/preview/frame-000.png/extra",
+            "/files/preview/",
+            "/files/preview",
+            "/files/preview/../before.png",
+            "/files/preview/%2e%2e/../server.mjs",
+            "/files/preview/frame-000.png%00.jpg",
+        ] {
+            let (status, _, error) = roundtrip(shared.clone(), &get(path));
+            assert_eq!(status, 404, "path: {path}");
+            assert_eq!(error["code"], "E_NOT_FOUND", "path: {path}");
+        }
+        // GET-only: POST and HEAD are rejected with 405 + Allow: GET.
+        let (status, headers, body) = roundtrip(shared.clone(), &post("/files/preview/frame-000.png", "{}"));
+        assert_eq!(status, 405);
+        assert!(headers.contains("allow: get"));
+        assert_eq!(body["code"], "E_METHOD_NOT_ALLOWED");
+        let head = b"HEAD /files/preview/frame-000.png HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\n\r\n";
+        let (status, headers, _) = roundtrip(shared.clone(), head);
+        assert_eq!(status, 405, "HEAD is not GET: frame route is GET-only");
+        assert!(headers.contains("allow: get"));
+
+        // Unknown API hint lists the runtime endpoints.
+        let (status, _, body) = roundtrip(shared.clone(), &get("/api/nope"));
+        assert_eq!(status, 404);
+        let hint = body["hint"].as_str().expect("hint");
+        assert!(hint.contains("/api/runtime"));
+        assert!(hint.contains("/api/runtime/preview"));
+    }
+
+    #[test]
+    fn runtime_orbit_scene_simulated_preview_serves_only_valid_current_frames() {
+        let shared = shared_with_scene(orbit_scene(), "runtime_http_orbit");
+        let (status, _, runtime) = roundtrip(shared.clone(), &get("/api/runtime"));
+        assert_eq!(status, 200);
+        assert_eq!(runtime["available"], true);
+        assert_eq!(runtime["reason"], Value::Null);
+        assert_eq!(runtime["fps"], 8);
+        assert_eq!(runtime["duration_s"].as_f64(), Some(2.0));
+        assert_eq!(runtime["loop"], true);
+        assert_eq!(runtime["frame_count"], 16);
+        assert_eq!(runtime["frames"], json!([]));
+        assert_eq!(runtime["rendered"], false);
+        assert_eq!(runtime["dirty"], true);
+        assert_eq!(runtime["rendered_revision"], Value::Null);
+        assert_eq!(runtime["preview_ms"], Value::Null);
+
+        // Simulate a successful bake for the current revision/generation:
+        // two files on disk, but only frame-000 is covered by frame_count=1.
+        let preview_dir = shared.config.out_dir.join("preview");
+        std::fs::create_dir_all(&preview_dir).expect("preview dir");
+        let fake_png: Vec<u8> = b"\x89PNG\r\n\x1a\nfake-preview-frame-0".to_vec();
+        std::fs::write(preview_dir.join("frame-000.png"), &fake_png).expect("write frame 0");
+        std::fs::write(preview_dir.join("frame-001.png"), b"not-counted").expect("write frame 1");
+        {
+            let mut guard = lock_state(&shared.state);
+            let revision = guard.store.revision();
+            let generation = guard.store.generation();
+            guard.runtime_preview.active = true;
+            guard.runtime_preview.frame_count = 1;
+            guard.runtime_preview.rendered_revision = Some(revision);
+            guard.runtime_preview.rendered_generation = Some(generation);
+            guard.runtime_preview.rendered_at = Some("2026-12-17T14:00:00.000Z".to_string());
+            guard.runtime_preview.preview_ms = Some(50.0);
+        }
+
+        let (_, _, runtime) = roundtrip(shared.clone(), &get("/api/runtime"));
+        assert_eq!(runtime["rendered"], true);
+        assert_eq!(runtime["dirty"], false);
+        assert_eq!(runtime["frames"], json!(["/files/preview/frame-000.png"]));
+        assert_eq!(runtime["rendered_revision"], 0);
+        assert_eq!(runtime["rendered_generation"], 0);
+        assert_eq!(runtime["rendered_at"], "2026-12-17T14:00:00.000Z");
+        assert_eq!(runtime["preview_ms"], 50.0);
+        let (_, _, state) = roundtrip(shared.clone(), &get("/api/state"));
+        assert_eq!(state["runtime"]["rendered"], true);
+        assert_eq!(state["runtime"]["frames"], json!(["/files/preview/frame-000.png"]));
+        let (_, _, diag) = roundtrip(shared.clone(), &get("/api/diagnostics"));
+        assert_eq!(diag["runtime"]["rendered"], true);
+        assert_eq!(diag["runtime"]["frame_urls"], 1);
+        assert_eq!(diag["runtime"]["dirty"], false);
+
+        // Valid frame → 200 image/png with the exact bytes + media headers.
+        let (status, headers, _) = roundtrip(shared.clone(), &get("/files/preview/frame-000.png"));
+        assert_eq!(status, 200);
+        assert!(headers.contains("content-type: image/png"));
+        assert!(headers.contains("x-studio-media-key: preview-000"));
+        assert!(headers.contains("x-studio-media-source: nx_bevy_render"));
+        // frame-001 exists on disk but is beyond frame_count → 404 (only valid frames are served).
+        let (status, _, error) = roundtrip(shared.clone(), &get("/files/preview/frame-001.png"));
+        assert_eq!(status, 404);
+        assert_eq!(error["code"], "E_NOT_FOUND");
+        // Out-of-range / malformed names stay 404.
+        for path in ["/files/preview/frame-002.png", "/files/preview/frame-999.png", "/files/preview/../before.png"] {
+            let (status, _, error) = roundtrip(shared.clone(), &get(path));
+            assert_eq!(status, 404, "path: {path}");
+            assert_eq!(error["code"], "E_NOT_FOUND", "path: {path}");
+        }
+
+        // Invalidate (what apply/undo/redo/restore do): frames are removed and
+        // both the descriptor and the frame route become invalid immediately.
+        {
+            let mut guard = lock_state(&shared.state);
+            guard.invalidate_runtime_preview();
+        }
+        assert!(!preview_dir.join("frame-000.png").exists(), "invalidation removes frames");
+        let (_, _, runtime) = roundtrip(shared.clone(), &get("/api/runtime"));
+        assert_eq!(runtime["available"], true);
+        assert_eq!(runtime["rendered"], false);
+        assert_eq!(runtime["dirty"], true);
+        assert_eq!(runtime["frames"], json!([]));
+        assert_eq!(runtime["rendered_revision"], 0, "last successful render metadata kept for diagnostics");
+        assert_eq!(runtime["rendered_generation"], 0);
+        assert_eq!(runtime["rendered_at"], "2026-12-17T14:00:00.000Z");
+        assert_eq!(runtime["preview_ms"], 50.0);
+        for path in ["/files/preview/frame-000.png", "/files/preview/frame-001.png"] {
+            let (status, _, error) = roundtrip(shared.clone(), &get(path));
+            assert_eq!(status, 404, "invalidated path: {path}");
+            assert_eq!(error["code"], "E_NOT_FOUND");
+        }
+        let (_, _, state) = roundtrip(shared.clone(), &get("/api/state"));
+        assert_eq!(state["runtime"]["dirty"], true);
+        assert_eq!(state["runtime"]["frames"], json!([]));
     }
 }

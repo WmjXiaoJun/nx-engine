@@ -32,9 +32,13 @@ use nx_studio_server::state::StudioState;
 
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
-    // Hidden child mode used by the parent for before/after/undo renders.
+    // Hidden child modes used by the parent for before/after/undo renders and
+    // for runtime-preview frame sequences (one Bevy `App` per child process).
     if args.first().map(String::as_str) == Some("--render-only") {
         return render_only(&args[1..]);
+    }
+    if args.first().map(String::as_str) == Some("--render-sequence-only") {
+        return render_sequence_only(&args[1..]);
     }
 
     let env = EnvInputs::from_process();
@@ -108,6 +112,47 @@ fn load_scene(config: &Config) -> Result<Scene, String> {
     Scene::from_json_str(strip_bom(&text)).map_err(|errors| {
         format!("场景 `{}` 校验失败：\n{errors}", config.scene_label)
     })
+}
+
+/// `--render-sequence-only <scene.json> <out_dir>`: headless runtime-preview
+/// frame sequence render in a child process. Calls the frozen renderer API
+/// `nx_bevy_render::render_scene_sequence` (one Bevy `App`, sampling
+/// `Scene::preview_times()` with per-entity `motion` transforms) and writes
+/// `frame-000.png` … into `<out_dir>`. Used only by the server itself (the
+/// parent clears old frames, enforces the timeout and removes the key env).
+fn render_sequence_only(args: &[String]) -> ExitCode {
+    if args.len() != 2 {
+        eprintln!("usage: nx-studio-server --render-sequence-only <scene.json> <out_dir>");
+        return ExitCode::from(2);
+    }
+    let (scene_path, out_dir) = (&args[0], &args[1]);
+    let text = match std::fs::read_to_string(scene_path) {
+        Ok(text) => text,
+        Err(error) => {
+            eprintln!("failed to read `{scene_path}`: {error}");
+            return ExitCode::from(2);
+        }
+    };
+    let scene = match Scene::from_json_str(strip_bom(&text)) {
+        Ok(scene) => scene,
+        Err(errors) => {
+            eprintln!("scene validation failed for `{scene_path}`:\n{errors}");
+            return ExitCode::from(3);
+        }
+    };
+    match nx_bevy_render::render_scene_sequence(&scene, out_dir) {
+        Ok(frames) => {
+            println!(
+                "rendered {} preview frames -> {out_dir}",
+                frames.len()
+            );
+            ExitCode::SUCCESS
+        }
+        Err(error) => {
+            eprintln!("sequence render failed for `{scene_path}`: {error}");
+            ExitCode::from(4)
+        }
+    }
 }
 
 /// `--render-only <scene.json> <out.png>`: headless Bevy render in a child

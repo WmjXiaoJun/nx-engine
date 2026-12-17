@@ -19,12 +19,21 @@
   （临时文件 + rename；写失败只记日志/状态、不影响已成功请求）。state 文件损坏/不兼容 → 明确日志并回退
   `--scene`。新端点 `GET /api/persistence`、`GET /api/diagnostics`；`/api/state` 增加**精确 5 字段**
   `persistence: {enabled, path, resumed_on_start, saved_at, note}`（saved_at 可为 null）与 `links`。详见 §5.10、§6.6。
+- **P2-1 运行时预览（烘焙帧序列，task-17）**：`GET /api/runtime` 描述符（`available/reason/.../fps/duration_s/loop/
+  frame_count/frames/rendered/dirty/rendered_revision/rendered_generation/rendered_at/preview_ms`）；
+  `POST /api/runtime/preview` 用自子进程（`--render-sequence-only` → `nx_bevy_render::render_scene_sequence`，一个
+  Bevy App、180 s 超时、子进程 env 去掉 key）把当前场景的 `runtime`/`motion` 采样烘焙为 `<out-dir>/preview/
+  frame-000.png…`；`GET /files/preview/frame-NNN.png` 只服务**当前有效**预览的帧；**不改** scene/revision/generation/
+  undo/checkpoint；**不持久化**帧。任何场景变更（apply/undo/redo/restore）或重启后预览失效：`dirty=true`、
+  `rendered=false`、`frames=[]`、旧帧被删/404；只有再次 `POST /api/runtime/preview` 才恢复。无 runtime/motion 的
+  场景 `available=false`，preview → `422 E_NO_RUNTIME`；渲染失败/超时/缺帧 → `500 E_RUNTIME_RENDER`。详见 §5.13、§6.7。
 
 > **前端归属**：`apps/studio/`（v2 前端、mock server、其 smoke）由 `studio-web` 并行维护，本 crate 不改它。
-> 后端按 task-8/task-9 的 v2 契约 + task-12 的 P2-1 契约实现，并兼容 P1 前端：apply/undo/redo/restore/checkpoint
-> 的响应同时带**顶层 state 字段**（P1 `applyServerState(payload)`）与**嵌套 `state` 副本**（v2 `payload.state`）；
-> checkpoint/restore 另带 `checkpoint` / `outcome`。详见 §5.12。P2-1 对现有字段只做**增量**（`/api/state` 新增
-> `persistence`/`links`，新端点只读），不破坏 v2 前端与既有脚本。
+> 后端按 task-8/task-9 的 v2 契约 + task-12 的 P2-1 持久化契约 + task-17 的 runtime 契约实现，并兼容 P1 前端：
+> apply/undo/redo/restore/checkpoint 的响应同时带**顶层 state 字段**（P1 `applyServerState(payload)`）与**嵌套
+> `state` 副本**（v2 `payload.state`）；checkpoint/restore 另带 `checkpoint` / `outcome`。详见 §5.12。P2-1 对现有
+> 字段只做**增量**（`/api/state` 新增 `persistence`/`runtime`/`links`，新端点只读或只烘焙预览），不破坏 v2 前端与
+> 既有脚本；`runtime` 预览不写 state 文件、不改 revision/undo。
 >
 > **写范围**：只改 `engine/crates/nx_studio_server/**` 与 `engine/out/studio/**`。未改其它 crate 与 `apps/studio`。
 > 未引入新的外部依赖（HTTP 层仍是 std-only HTTP/1.1；`tokio`/`serde`/`async-trait`/`futures-util` 已在
@@ -37,20 +46,21 @@
 
 | 路径 | 作用 |
 | --- | --- |
-| `src/main.rs` | 二进制入口：CLI、`--render-only` 子进程模式、BOM 容错、加载场景、绑定、启动 |
+| `src/main.rs` | 二进制入口：CLI、`--render-only` / `--render-sequence-only` 子进程模式、BOM 容错、加载场景、绑定、启动 |
 | `src/config.rs` | CLI/env 解析、路径解析、`SensitiveKey`（`Debug` 脱敏）、常量（`CHECKPOINT_LIMIT=64` 等）、`ModelInfo` |
-| `src/error.rs` | `StudioError` + `CommandError` → HTTP 状态映射（`C_*` / `E_*`；含 `C_GENERATION`/`C_NO_REDO`/`C_REVISION_OVERFLOW`） |
-| `src/body.rs` | `prompt` / `apply`（含 `expected_generation`）/ `checkpoint` / `restore` / `model` 请求体校验 |
+| `src/error.rs` | `StudioError` + `CommandError` → HTTP 状态映射（`C_*` / `E_*`；含 `C_GENERATION`/`C_NO_REDO`/`C_REVISION_OVERFLOW`、`E_NO_RUNTIME` 422、`E_RUNTIME_RENDER` 500） |
+| `src/body.rs` | `prompt` / `apply`（含 `expected_generation`）/ `checkpoint` / `restore` / `model` / `runtime/preview`（空 body 或 `{}`）请求体校验 |
 | `src/prompt.rs` | system prompt（revision + generation + 双 CAS 规则）、`apply` 工具 JSON Schema、op 中文描述 |
 | `src/mock_provider.rs` | 离线 `ProviderAdapter`：流式发出 `apply` 工具调用（`warm_light_batch.json`） |
 | `src/planner.rs` | provider 选择 + 审核门控 tool loop（在 store 克隆上真实 `apply` 预检；最多 3 次；token 累计） |
 | `src/models.rs` | 模型目录 / readiness / 选择校验 / `?probe=1` provider `/models` 探测 / `model_info` |
 | `src/usage.rs` | `UsageTotals`：requests / attempts / prompt/completion/reasoning/cached tokens |
-| `src/media.rs` | 渲染子进程、场景 JSON 写盘、copy、`nx_image_diff`、输出裁剪 |
+| `src/media.rs` | 渲染子进程（单图 + **序列帧**：临时 scene → `--render-sequence-only` → 180 s 超时/杀子进程/stderr 裁剪/清 key env；`clear_preview_frames`）、场景 JSON 写盘、copy、`nx_image_diff`、输出裁剪 |
 | `src/persistence.rs` | **P2-1** state 文件 v1：`PersistedState`/`PersistedCheckpoint`、严格加载校验（版本/scene/snapshot/唯一 id/裁剪日志≤200、检查点≤64）、原子保存（临时文件 + rename）、`PersistenceInfo`（`/api/state.persistence` 5 字段 + `/api/persistence` 详情） |
-| `src/state.rs` | `StudioState`：store、日志、指标、usage、检查点、模型选择、**持久化状态/恢复/自动保存/redo_depth/错误计数**、apply/undo/redo/checkpoint/restore 编排、diagnostics |
-| `src/server.rs` | std-only HTTP/1.1 解析/路由/响应、静态与 `/files/*`、13 个 API 处理器（+`/api/persistence`、`/api/diagnostics`）、prompt 响应组装、错误诊断计数 |
-| `scripts/smoke.ps1` | mock 模式 v2 + P2-1 契约冒烟：主流程 **228** 条断言（含 persistence/diagnostics/state 文件内容）+ 自起隔离服务器的 restart-resume 生命周期（默认/暂停/恢复/损坏/--fresh/--no-persist/写失败；见 §8.2）。要求主 server 用 `--fresh --state-file out/studio/verify/smoke-state.json` 启动 |
+| `src/state.rs` | `StudioState`：store、日志、指标、usage、检查点、模型选择、**持久化状态/恢复/自动保存/redo_depth/错误计数**、**runtime 预览状态/描述符/烘焙/失效**、apply/undo/redo/checkpoint/restore 编排、diagnostics |
+| `src/server.rs` | std-only HTTP/1.1 解析/路由/响应、静态与 `/files/*`（含 `/files/preview/frame-NNN.png` 白名单）、15 个 API 处理器（+`/api/persistence`、`/api/diagnostics`、`/api/runtime`、`/api/runtime/preview`）、prompt 响应组装、错误诊断计数 |
+| `scripts/smoke.ps1` | mock 模式 v2 + P2-1 契约冒烟：主流程 **247** 条断言（含 persistence/diagnostics/state 文件内容 + minimal 场景 runtime 不可用/422/白名单）+ 自起隔离服务器的 restart-resume 生命周期（默认/暂停/恢复/损坏/--fresh/--no-persist/写失败）。要求主 server 用 `--fresh --state-file out/studio/verify/smoke-state.json` 启动 |
+| `scripts/runtime-smoke.ps1` | **P2-1 runtime 真 GPU 验证**（自起停隔离 server：orbit-showcase 16 帧烘焙、16 帧互异 640×360、apply→dirty→再 preview、checkpoint 保持/undo/redo/restore 失效、重启不恢复、minimal 422/白名单/405；**62** 条断言，见 §8.7）。`-Port 4187`（占用时自动找空闲端口，本轮用 4192）；不碰默认 state |
 | `scripts/live.ps1` | 真实 DeepSeek v2 验证：models/probe → flash prompt→apply→undo/redo → checkpoint → 切 v4-pro prompt→apply → restore → undo/redo → 切 mock prompt → 切回 flash → usage（**38** 条断言，保存证据；P2 前实测；启动命令见 §8.4） |
 | `scripts/browser-e2e.mjs` | headless Chrome（CDP，零 npm 依赖）驱动 v2 前端走完整 UI 流程（**58** 条断言 + 5 张截图；P2 后重跑通过） |
 | `README.md` | 本文档 |
@@ -193,7 +203,10 @@ Remove-Item Env:\DEEPSEEK_API_KEY
 | GET | `/api/models` | 模型目录 + current；`?probe=1` 可选探测 provider `/models`（v2） |
 | GET | `/api/usage` | 会话累计使用量（v2） |
 | GET | `/api/persistence` | **P2-1** state 文件：`{enabled, path, exists, resumed_on_start, saved_at, note}` + 诊断附加字段 `state_version/save_count/last_save_error/last_load_error` |
-| GET | `/api/diagnostics` | **P2-1** 最小运行诊断：版本/api/pid/uptime/build/场景/state 文件/模型/历史深度（含 redo_depth）/checkpoint_count/usage/timings/errors/notes（不含 key） |
+| GET | `/api/diagnostics` | **P2-1** 最小运行诊断：版本/api/pid/uptime/build/场景/state 文件/模型/历史深度（含 redo_depth）/checkpoint_count/usage/timings/errors/notes（不含 key）；含 `runtime` 摘要 |
+| GET | `/api/runtime` | **P2-1 runtime** 运行时预览描述符（15 字段；不渲染、只读；`available=false` 时 reason） |
+| POST | `/api/runtime/preview` | **P2-1 runtime** 烘焙当前场景的预览帧序列（空 body 或 `{}`）→ 200 描述符；422 `E_NO_RUNTIME`；500 `E_RUNTIME_RENDER` |
+| GET | `/files/preview/frame-NNN.png` | **P2-1 runtime** 当前有效预览的单帧（3 位数字白名单、GET-only；无效/缺失 → 404 JSON） |
 | POST | `/api/prompt` | 真实/mock provider → 待审核 `apply` 批（双 CAS 守卫；不提交；仅累计 usage，并自动保存 usage） |
 | POST | `/api/apply` | 直接编辑/提交批：CAS(revision+generation) → 渲染/diff → 提交（支持分辨率修改） |
 | POST | `/api/undo` | `SceneStore::undo()` + 重渲染；空栈 409 `C_NO_UNDO` |
@@ -578,6 +591,8 @@ revision/generation；模型乱写的 `expected_revision`/`expected_generation` 
 | 413 | `E_BODY_TOO_LARGE` | 请求体 > 64 KiB |
 | 422 | `C_MISSING`/`C_EXISTS`/`C_ID`/`C_NO_CHANGES`/`C_NO_COMPONENT`/`C_FORBIDDEN_PATH`/`C_PATH_NOT_FOUND`/`C_VALIDATION`/`C_DESERIALIZE` | 命令执行/场景校验失败；`C_VALIDATION` 的 `details` 为 `[{code,message,path?,hint?}]`，`op_index` 由 `nx_commands` 归因；`set revision`/`version` → `C_FORBIDDEN_PATH`，`set generation` → `C_PATH_NOT_FOUND`（generation 是 store 本地量、不在场景 JSON 中，hint 说明） |
 | 422 | `E_PLAN_FAILED` | 模型 3 次尝试都未给出可通过预检的批（`attempts`、`last_tool_result`、`details`、hint） |
+| 422 | `E_NO_RUNTIME` | `POST /api/runtime/preview` 当前场景既无 `runtime` 块也无实体 `motion`（`reason: "scene has no runtime or motion"`；不渲染、不写日志、不改状态） |
+| 500 | `E_RUNTIME_RENDER` | 预览序列渲染失败：子进程非 0 退出/超时（180 s 杀子进程）/帧缺失或为空；`error` 为截断摘要、`detail` 为截断 stderr；scene/rev/gen/undo/cp 不变，旧帧已清、`dirty=true` |
 | 500 | `E_ASSET_MISSING` | 静态白名单文件缺失 |
 | 500 | `E_RENDER` / `E_IMAGE_DIFF` | 渲染子进程/差异计算失败（**提交前失败，状态不变**） |
 | 500 | `E_INTERNAL` | 未预期错误；提交后产物 swap 失败（带说明）；provider 无法初始化 |
@@ -602,6 +617,80 @@ revision/generation；模型乱写的 `expected_revision`/`expected_generation` 
   消息展示）。
 - 本次 v2 前端 E2E 针对 studio-web 的 v2 前端（`apps/studio/app.js` 2026-12-17 17:17 工作树版本）实测 58/58；
   前端仍在并行演进，若其选择器/文案变化，需同步 `scripts/browser-e2e.mjs`（后端契约不变）。
+- **P2-1 runtime（task-17）**：`/api/state` 新增 `runtime`（与 `GET /api/runtime` 相同的描述符）与
+  `links.runtime: "/api/runtime"`；`/api/diagnostics.runtime` 为精简摘要（无 frames URL 数组，给 `frame_urls` 计数）。
+  均为纯增量；现有前端/脚本忽略即可。前端由 studio-web 的 task-18 消费。
+
+### 5.13 运行时预览：`GET /api/runtime`、`POST /api/runtime/preview`、`/files/preview/frame-NNN.png`（P2-1 runtime）
+
+**`GET /api/runtime`**（200，只读、不渲染）返回**冻结的 15 字段**描述符：
+
+```json
+{
+  "available": true,
+  "reason": null,
+  "scene_revision": 0,
+  "scene_generation": 0,
+  "fps": 8,
+  "duration_s": 2.0,
+  "loop": true,
+  "frame_count": 16,
+  "frames": ["/files/preview/frame-000.png", "…", "/files/preview/frame-015.png"],
+  "rendered": true,
+  "dirty": false,
+  "rendered_revision": 0,
+  "rendered_generation": 0,
+  "rendered_at": "2026-12-17T14:12:34.567Z",
+  "preview_ms": 12345.6
+}
+```
+
+| 字段 | 含义 |
+| --- | --- |
+| `available` | `scene.supports_runtime_preview()`：场景有 `runtime` 块**或**任一实体有 `motion` |
+| `reason` | `available=false` 时为字符串 `"scene has no runtime or motion"`；可用时 `null` |
+| `scene_revision` / `scene_generation` | 当前 store 的 revision / generation |
+| `fps` / `duration_s` / `loop` | 来自 `scene.runtime_settings()`（缺省 8 / 2.0 / true；`duration_s` 用 f32 短表示 JSON 数字，`2.0` 可能输出 `2`） |
+| `frame_count` | `runtime_settings().frame_count()` = `ceil(duration_s * fps).max(2)`（1..=4 s × 1..=12 fps → 2..=48 帧；orbit-showcase 16） |
+| `frames` | 仅当 `rendered=true` 时为 `["/files/preview/frame-000.png", … "/files/preview/frame-{frame_count-1:03}.png"]`；否则 `[]` |
+| `rendered` | **当前 revision+generation 是否有有效帧**（内存中 preview active 且渲染时的 rev/gen == 当前） |
+| `dirty` | `available && !rendered`：可用但当前状态尚无有效预览（未生成、已失效、刚重启/恢复）。不可用时 `dirty=false` |
+| `rendered_revision` / `rendered_generation` | **本进程最近一次成功 preview** 时的 scene revision/generation；可能落后于当前（dirty 时仍保留作诊断）；不可用/从未 preview → `null` |
+| `rendered_at` | 最近一次成功 preview 的 ISO 8601 UTC 时间；同上 |
+| `preview_ms` | 最近一次成功 preview 的墙钟耗时（ms，含子进程）；同上 |
+
+**状态语义**（`available=false` 时 `frames=[]`、`rendered=false`、`dirty=false`、`rendered_*`/`preview_ms` 均为
+`null`）：
+
+| 时机 | available | rendered | dirty | frames | 说明 |
+| --- | --- | --- | --- | --- | --- |
+| 启动/恢复/`--fresh`，可用场景 | true | false | **true** | [] | 预览不持久化；启动会清掉旧帧目录（旧帧 404） |
+| `POST /api/runtime/preview` 成功 | true | **true** | false | 16 条 URL | rendered_* = 当前 rev/gen；`rendered_at`/`preview_ms` 更新 |
+| `apply` / `undo` / `redo` / `restore` 提交（rev 或 gen 改变） | true | false | **true** | [] | 旧帧被删除 → `/files/preview/*` 404；`rendered_*`/`rendered_at`/`preview_ms` 保留“上次成功”值（可能与当前 rev/gen 不同） |
+| `checkpoint` / `model.switch` / 成功 `prompt` / 失败的 apply 等（不改场景） | true | 不变（有效则仍 true） | 不变 | 不变 | checkpoint 不改变场景，预览保持有效 |
+| `POST /api/runtime/preview` 失败/超时/缺帧 | true | false | **true** | [] | 先清旧帧；`500 E_RUNTIME_RENDER`；`rendered_*` 保留上次成功值；scene/rev/gen/undo/cp 不变 |
+| 场景变为不可用（移除 runtime/motion 的 apply） | false | false | false | [] | `rendered_*`/`preview_ms` 返回 null（不显示） |
+| 预览失败后 fix + 再 preview | true | true | false | 16 条 URL | 重试即可；`preview_failed` 日志保留 |
+
+- **`POST /api/runtime/preview`**：请求体必须是**空**或 `{}`（`parse_runtime_preview_body`；非空对象/数组/`null`/
+  标量 → `400 E_BAD_REQUEST`，非法 JSON → `400 E_BAD_JSON`，>64 KiB → `413 E_BODY_TOO_LARGE`）。成功 → `200` +
+  与 GET 相同的描述符（已渲染）。**不改变** scene/revision/generation/undo/redo/checkpoint/usage；只改预览状态、
+  `<out-dir>/preview/` 帧文件与审计日志：成功 `runtime.preview`（info，含帧数/尺寸/fps/duration/loop/耗时 +
+  revision/generation，`render_ms` 同时写入），失败 `runtime.preview_failed`（warn，含截断错误）。`422 E_NO_RUNTIME`
+  **不**写日志、不渲染（`reason` extra 字段）。渲染失败/超时/缺帧 → `500 E_RUNTIME_RENDER`，`error` 为截断摘要、
+  `detail` 为截断 stderr/原因；**旧帧已清、dirty=true**。渲染在状态锁内进行（与 apply/undo/redo/restore 串行）。
+  每次 preview 开始前会先清空 `preview/` 旧文件（`clear_preview_frames`），渲染后再校验 `frame-000..N-1` 全部
+  存在且非空，缺一帧即失败并清除残留帧。
+- **`GET /files/preview/frame-NNN.png`**：`NNN` 必须**恰好 3 位 ASCII 数字**（`000..`），GET-only。仅当预览**当前有效**
+  （`rendered=true`）且 `index < frame_count` 且文件存在非空时返回 `200 image/png`（带 `X-Studio-Media-Key:
+  preview-NNN`、`X-Studio-Media-Source: nx_bevy_render`、`X-Studio-Media-File`）；否则 `404 E_NOT_FOUND`。
+  `frame-016`（越界）、`frame-abc`、`frame-0000`、`frame-16`、`frame-000.PNG`、`frame-000.png/extra`、
+  `/files/preview/`、`/files/preview`、`/files/preview/../before.png`、`%2e%2e` 路径等一律 404 JSON；POST/HEAD
+  等非 GET → `405 E_METHOD_NOT_ALLOWED` + `Allow: GET`（帧路由是 GET-only）。失效/重启后旧帧不服务（同时被删）。
+- `GET /api/state.runtime` = 完整描述符；`GET /api/state.links.runtime = "/api/runtime"`；`GET /api/diagnostics.runtime`
+  = `{available,reason,dirty,rendered,frame_count,frame_urls,scene_revision,scene_generation,rendered_revision,
+  rendered_generation,rendered_at,preview_ms}`（无 URL 数组）。`GET /api/runtime` 同时支持 `GET /api/runtime`
+  （POST → 405 Allow GET）；`GET /api/runtime/preview` → 405 Allow POST。
 
 ---
 
@@ -740,6 +829,62 @@ revision/generation；模型乱写的 `expected_revision`/`expected_generation` 
   不随 `--out-dir` 变；`--scene` 始终必须先存在并校验通过；未实现 `POST /api/reset`（用 `--fresh` 或 `--no-persist`
   即可）；默认 state 文件不含 key，但含场景/日志（提示截断 160 字）/usage——按项目数据看待。
 
+### 6.7 运行时预览实现（P2-1 runtime，烘焙帧序列）
+
+- **前置**：`nx_scene`（commit `399423a`）提供 `runtime: Option<RuntimeSettings>{fps,duration_s,loop}`、实体
+  `motion{spin_deg_per_s, orbit{center,speed_deg_per_s}}`，以及 `Scene::supports_runtime_preview / has_motion /
+  runtime_settings / preview_times / entity_transform_at(id,t)`；`demos/scenes/orbit-showcase.json` 为示例
+  （7 实体/5 材质，640×360，fps 8，2 s → 16 帧，相机 orbit+spin、cube spin、sphere/ice/lantern orbit）。
+- **渲染器**（由 runtime-renderer 在 `nx_bevy_render` 提供；本 crate 不改它）：
+  `pub fn render_scene_sequence(scene: &Scene, out_dir: impl AsRef<Path>) -> Result<Vec<PathBuf>, String>` —— 一个
+  headless Bevy App 复用全部帧，逐采样 `t=k/fps` 把每个实体的 Bevy Transform 替换为 `entity_transform_at(id,t)`
+  （t=0 == authored），写出 `out_dir/frame-000.png…`（3 位、与 `preview_times().len()` 一致，640×360 等场景尺寸）；
+  自己会删除旧的严格 `frame-NNN.png` 并保留其它文件；失败时清理本次已写帧并返回带帧号的错误。
+- **本 crate 子进程**：`nx-studio-server --render-sequence-only <scene.json> <out_dir>`（隐藏模式，`main.rs`）读
+  场景 → `Scene::from_json_str`（BOM 容错）→ `nx_bevy_render::render_scene_sequence(&scene, out_dir)`；成功打印一行
+  `rendered N preview frames -> <out_dir>` 并 exit 0；读/解析/校验失败 exit 2/3，渲染失败 exit 4（stderr 含错误；
+  Bevy 日志走 stderr）。
+- **`media::render_sequence_via_subprocess(scene, temp_scene, out_dir)`**：写临时场景
+  `<out-dir>/_pending_sequence.scene.json` → `current_exe --render-sequence-only <temp> <preview/>`，`.env_remove(
+  "DEEPSEEK_API_KEY")`、stdin null、stdout/stderr 用线程并发排空（避免管道写满死锁）→ 每 50 ms `try_wait` + 墙钟
+  **180 s 超时**（超时 `kill` + `wait` 子进程）→ 非 0 退出/超时把 stderr 尾部 700 字符（错误）裁剪进原因；无论成败都删
+  临时场景；返回后由 state 校验 `frame-000..N-1` **全部存在且非空**，缺任一帧 → `E_RUNTIME_RENDER` 并清理残留帧。
+- **`StudioState.runtime_preview: RuntimePreview`**（纯内存）：`active`、`frame_count`、`rendered_revision`、
+  `rendered_generation`、`rendered_at`、`preview_ms`。`runtime_preview_matches()` = `active && frame_count>0 &&
+  supports_runtime_preview() && rendered_revision==当前 rev && rendered_generation==当前 gen`（即使 invalidation 被
+  绕过，generation 不等也绝不会把旧帧当有效）。`runtime_json()` 按 §5.13 生成描述符；`runtime_frame_state()` 给
+  帧路由 `(valid, frame_count)`。
+- **失效（invalidation）**：`invalidate_runtime_preview()` → `active=false`、`frame_count=0`、删除
+  `<out-dir>/preview/*` 普通文件；保留 `rendered_*`/`preview_ms`“上次成功”元数据（诊断用）。调用点：`apply_batch`
+  包装器（revision 或 generation 实际改变时；含“已提交但产物 swap 失败”的错误路径）、`history_wrapper`（undo/redo
+  实际改变时）、`restore` 包装器（改变时）；**失败/409/渲染失败不改 scene 的路径不失效**。`checkpoint`（不改场景）、
+  `model.switch`、成功/失败的 `prompt` 都不失效。启动 `bootstrap`（清 `preview/`、重置状态）与 `init_persistence`
+  重置；恢复/`--fresh`/无 state 后 `dirty=true`、`rendered_*` null。
+- **preview 流程**（`runtime_preview` → `runtime_preview_with`）：锁内取当前场景 → 不支持 → `422 E_NO_RUNTIME`
+  （不渲染、不写日志）→ 先 `invalidate_runtime_preview()` 清旧帧 → 写临时 scene → 子进程 → 校验帧 → 成功设置
+  active/metadata/`rendered_at`/`preview_ms`、写 `runtime.preview` 日志（info；`.with_render_ms(preview_ms)`）、返回
+  `runtime_json()`；失败清残留帧、写 `runtime.preview_failed`（warn）、返回 `500 E_RUNTIME_RENDER`。**不调用
+  `persist_now`**（预览不是自动保存触发；不写 state 文件；若之后有 apply 等保存，内存日志里的 runtime 条目会随
+  日志持久化，但帧/元数据永不进 state 文件）。
+- **帧目录**：`<out-dir>/preview/`（默认 `out/studio/preview/`）。启动、每次 preview 前、每次失效都会清理；因此
+  `out/studio/preview/` 只在当前有效预览期间存在帧（不持久化）。`GET /files/preview/frame-NNN.png` 先查内存有效性
+  与帧号范围再读文件（双重保护）。
+- **锁/串行**：preview 全程持 `StudioState` 锁（与 apply/undo/redo/restore 同一锁）；烘焙期间 `/api/state` 等请求
+  等待；并发 preview 串行。`GET /api/runtime` 只是读描述符（很快）。
+- **审计日志**：成功 `runtime.preview`（info；消息含帧数/尺寸/fps/duration/loop/耗时/rev/gen，`render_ms` 字段）；
+  失败 `runtime.preview_failed`（warn；截断原因）；`E_NO_RUNTIME`、400、405 不写日志（错误只计入 diagnostics）。
+  两者都不改 scene/rev/gen/undo/cp/usage；不触发保存。
+- **性能/限制**：烘焙帧是**离线预览**，不是实时 60 fps 视口；每帧 = 同步 headless 截图 + PNG 编码，debug 构建
+  每帧约数百 ms 到数秒；16 帧实测耗时见 §8.7（`preview_ms` 同时记录在描述符与日志）。`frame_count` 2..=48
+  （fps 1..=12、duration 1..=4 s），`frame-NNN` 三位足够（≤047）。超时 180 s（`SEQUENCE_RENDER_TIMEOUT_SECONDS`）；
+  超时/失败后旧帧已清、需重试。没有逐帧进度/取消端点（同一锁内完成或 180 s 超时）；预览不进入 undo 历史、
+  不持久化、不参与 checkpoint。
+- **已知渲染器问题（实测记录）**：首次 22:05 的 renderer 版本在 orbit-showcase 的 frame 2 触发 Bevy 0.20.1 渲染线程
+  panic（`bevy_pbr ... Failed to get point light visible entities: QueryDoesNotMatch`，源于逐帧移动 point light
+  `lantern`），子进程 exit 4、60 s 帧超时；本后端按设计返回 `500 E_RUNTIME_RENDER`、旧帧清空、状态不变（证据
+  `verify/runtime-after-failed-preview*.json`）。runtime-renderer 修复/规避后重新实测通过（见 §8.7）。这是渲染器
+  侧问题，本 crate 不改 `nx_bevy_render`。
+
 ---
 
 ## 7. 安全
@@ -762,6 +907,12 @@ revision/generation；模型乱写的 `expected_revision`/`expected_generation` 
   不加密、未做共享机器隔离；显式 `--state-file` 可指向任意本地路径（由调用者负责）；损坏/手改 → 回退 `--scene`，
   不会执行其中内容（纯 JSON 解析 + `Scene::validate`）。`--fresh`/`--no-persist` 是清理/隔离手段。诊断 `errors.last`
   只存 message 前缀 200 字符（可能含 prompt 片段），不存请求体全文或 key。
+- **P2-1 runtime**：序列渲染子进程与单图渲染一样 `.env_remove("DEEPSEEK_API_KEY")`、stdin null；临时场景文件只含
+  当前场景 JSON（`<out-dir>/_pending_sequence.scene.json`，结束即删）；`E_RUNTIME_RENDER` 的 `detail` 为截断
+  stderr/原因（900 字符，Bevy/渲染器输出，不含 key；仍按潜在敏感做截断）；帧路由只接受 3 位 ASCII 数字白名单，
+  磁盘文件名由解析后的数字重建（请求路径从不拼进文件系统），只服务**内存中当前有效**预览的帧；`preview/` 不提供
+  目录列表；`--render-sequence-only` 是隐藏子模式（不读 state 文件/不监听端口；仍不接触 key）；`runtime.preview`
+  日志只含帧数/尺寸/fps/时长/耗时/rev/gen。预览不写 state 文件。
 
 ---
 
@@ -769,23 +920,23 @@ revision/generation；模型乱写的 `expected_revision`/`expected_generation` 
 
 环境：Windows 11 / PowerShell 5.1 / Rust 1.97.1 / Node v24.15.0 / Chrome 158 headless / RTX 3080 Ti。
 
-**本轮 = P2-1（持久化 + 诊断）**：单元测试 111、smoke **228**、E2E 58（P2-1 后重跑）、live 模型持久化检查（无付费）。
-§8.4 的 live prompt 实测表来自 task-8 轮（P2-1 之前的代码，真实 DeepSeek 2 次 prompt）；P2-1 改动后未再次发起付费
-prompt，改做无 prompt 的真实 key 模型持久化验证（§8.4b）。**默认 `out/studio/project_state.json` 未被创建**；全部
-持久化验证用 `out/studio/verify/` 下的隔离 state 文件（`smoke-state.json`、`e2e-state.json`、`live-persist-state*.json`、
-`resume/`），默认项目状态保持干净。验证后我的 `nx-studio-server` 全部已停（4180/4181/4188 无监听）；Chrome profile、
-`_unit_tests` 与临时日志已清；`out/studio` 全文件 key 扫描 0 命中。验证用前端为 studio-web 的 v2 前端
-（`apps/studio/app.js` 当前工作树版本；P2-1 后 E2E 重跑 58/58）。
+**本轮追加 = P2-1 runtime 预览（task-17）**：单元测试 **118**、smoke **247**、`runtime-smoke.ps1` 真 GPU 生命周期
+（§8.7）。P2-1 持久化/诊断轮的数据（持久化 smoke 228、E2E 58、live 模型持久化）仍保留在 §8.2–§8.4b；E2E/浏览器与
+付费 prompt 本轮未重跑（无前端/planner 改动；App 的 runtime 预览由 studio-web task-18 接入）。§8.4 的 live prompt
+实测表来自 task-8 轮。**默认 `out/studio/project_state.json` 未被创建**；所有验证用 `out/studio/verify/` 下的隔离
+state/out-dir（`smoke-state.json`、`resume/`、`runtime/`、`runtime-lead-state.json`、`runtime-out/` 等），默认项目
+状态保持干净。验证后我的 `nx-studio-server` 全部已停（4180/4181/4187/4188 无监听）；`_unit_tests` 与临时日志已清；
+`out/studio` 全文件 key 扫描 0 命中。
 
 ### 8.1 单元测试（无需 GPU/网络）
 
 ```powershell
 cd engine
 cargo test -q -p nx_studio_server --lib
-# running 111 tests ... test result: ok. 111 passed; 0 failed; 0 ignored
+# running 118 tests ... test result: ok. 118 passed; 0 failed; 0 ignored
 ```
 
-覆盖（原有 94 条 + P2-1 新增 17 条）：CLI/env/端口/路径/密钥脱敏、`CommandError`→状态映射（含 `C_GENERATION`/`C_NO_REDO`/`C_REVISION_OVERFLOW`）、
+覆盖（原有 94 + P2-1 持久化/诊断 17 + **runtime 7**）：CLI/env/端口/路径/密钥脱敏、`CommandError`→状态映射（含 `C_GENERATION`/`C_NO_REDO`/`C_REVISION_OVERFLOW`）、
 新错误构造（model/checkpoint）、body 校验（apply 双 CAS 字段/整数值浮点/混合形状/`E_DRY_RUN`/`op_index`；
 checkpoint/restore/model 形状）、prompt（generation 占位/工具 schema）、mock provider、planner（revision+generation
 对齐、模型乱写值归一、dry_run 归一、预检重试/耗尽/provider 不重试、**多尝试 token 累计**、不触碰真实 store）、
@@ -805,15 +956,29 @@ scene 无效/版本不支持）与启动保存修复；`--no-persist` 不读不�
 redo_depth/usage/timings/errors/notes）与 `record_error` 不改日志；HTTP `/api/persistence` 形状/附加字段、`/api/diagnostics`、
 `/api/state.persistence` 5 字段+`links`、405+错误计入、checkpoint 自动保存计数、resume+新 cp-2、`--fresh` 覆盖、
 错误计数；`shared_with`/测试 helper 用 `--no-persist` 保证单测永不读写 workspace state 文件。
+**P2-1 runtime 新增（body 1 + state 4 + server 2）**：`parse_runtime_preview_body`（空/`{}` 接受；非空对象/数组/
+null/标量 → 400 E_BAD_REQUEST）；描述符 15 字段精确（minimal：available=false/reason/defaults/null 字段；
+state.runtime + links.runtime + diagnostics.runtime）；orbit：dirty=true/frames=[]/元数据 null、模拟 preview 后
+rendered=true/16 URL/元数据、generation 不匹配即失效（安全网）、显式 invalidate 后保留最后成功元数据、仅 motion
+（无 runtime 块 → 默认 8/2/true/16）与仅 runtime（4 fps / 1.5 s / loop=false → 6 帧）；fake-renderer 成功（16 URL、
+rev/gen/undo/usage/checkpoints 不变、log +1 `runtime.preview`、state.runtime/diagnostics 更新）、失败（500
+`E_RUNTIME_RENDER` + detail、旧帧清除、dirty=true、log `runtime.preview_failed`、最后成功元数据保留）、缺帧（错误
+提 `frame-003.png`、残留清理）、不支持场景（422 且不调用 renderer、不写日志）；**预览不持久化**（state 文件无
+rendered_revision/preview_ms/frame URL；同 state 恢复后 available=true/dirty=true/frames=[]/meta null，旧帧即使
+留在磁盘也不算有效；日志可含旧 runtime.preview 但不代表有效）；HTTP：GET /api/runtime 15 字段/不可用/405、
+POST preview 空/`{}`→422、非空对象 400、坏 JSON 400、413、状态/日志/usage 不变、错误计数；帧白名单
+（frame-016/999/abc/0000/16/PNG/extra/空/`../before`/`%2e%2e`/`%00` → 404；POST/HEAD → 405 Allow GET）；模拟有效
+预览（frame-000 200 bytes+headers；frame-001 存在但越界 → 404；invalidate 后 404 + 文件删除 + 元数据保留）；
+orbit HTTP 描述符可用/初始 dirty；`/api/state.runtime` 镜像。**真 GPU 16 帧烘焙见 §8.7 的 `runtime-smoke.ps1`。**
 
-### 8.2 mock 模式契约冒烟（228 条断言，含 restart-resume 生命周期）
+### 8.2 mock 模式契约冒烟（247 条断言，含 restart-resume 生命周期与 minimal runtime 检查）
 
 ```powershell
 # 终端 A（从 engine 目录；fresh + 隔离 state 文件，避免触碰默认 out/studio/project_state.json）
 .\target\debug\nx-studio-server.exe --port 4180 --fresh --state-file out/studio/verify/smoke-state.json
 # 终端 B（-StateFile 可选，提供后额外校验 state 文件内容；脚本会自己起停 4188 上的隔离服务器）
 powershell -NoProfile -ExecutionPolicy Bypass -File crates\nx_studio_server\scripts\smoke.ps1 -Base http://127.0.0.1:4180 -EngineRoot . -StateFile out/studio/verify/smoke-state.json -ResumePort 4188
-# RESULT pass=228 fail=0   (旧 v2 171 条 + P2-1 57 条)
+# RESULT pass=247 fail=0   (旧 v2 171 条 + P2-1 持久化/诊断 57 条 + runtime minimal/白名单/405 19 条)
 ```
 
 日志：`out/studio/verify/smoke-mock.log`；生命周期证据：`out/studio/verify/resume/`（`project_state.json`、`out/`、
@@ -894,6 +1059,14 @@ powershell -NoProfile -ExecutionPolicy Bypass -File crates\nx_studio_server\scri
     非空且 `note` 含该错误、saved_at null、`/api/persistence.exists=false`；**prompt 200 + checkpoint 201 仍成功**
     （内存 usage 1、cp-1），saved_at 仍 null、diagnostics state_file.exists=false/last_save_error 非空、≥2 条
     `persistence.save_failed`。
+- **P2-1 runtime（主 server = minimal 场景，只读/不可用路径；19 条）**：`GET /api/runtime` 15 字段（available=false、
+  reason="scene has no runtime or motion"、frames=[]、dirty=false、rendered=false、rendered_* null、defaults 8/2/true/16、
+  scene rev0/gen=$gen）；`state.runtime` 镜像 + `links.runtime`；空 body 与 `{}` → 422 `E_NO_RUNTIME`（含 reason）、
+  `{"fps":8}`/`[]` → 400 `E_BAD_REQUEST`、坏 JSON → 400 `E_BAD_JSON`；全部不改 scene/rev/gen/log/checkpoints/usage、
+  无 `runtime.*` 日志；`/files/preview/frame-000.png` → 404 `E_NOT_FOUND`；`frame-abc.png`/`frame-0000.png`/
+  `frame-000.png/extra`/`nope.png`/`/files/preview/` → 404；POST frame → 405+Allow GET；GET /api/runtime/preview → 405+
+  Allow POST；POST /api/runtime → 405+Allow GET；diagnostics.runtime available=false；errors 计数增加。真 GPU 的
+  16 帧烘焙在 `scripts/runtime-smoke.ps1`（§8.7），不放进此主流程（避免因环境无 GPU 使 v2 契约冒烟失败）。
 
 ### 8.3 浏览器 E2E（v2 前端 × 真后端，58 条断言 + 5 张截图）
 
@@ -1022,12 +1195,66 @@ key 扫描 0 命中；三次服务器均已停止（4181 无监听）。
 
 ### 8.6 清理
 
-- 验证后：`Get-NetTCPConnection -LocalPort 4180,4181,4188 -State Listen` → 无（我启动的服务器均已停；包括 smoke 自起停的
-  6 个隔离服务器）。无我启动的 headless Chrome/profile 残留；`out/studio` 临时日志（`_server.*`、`_smoke.log`、
-  `_e2e.log`、`_check.log`、`_test.log`、`_build.log`）与 `_unit_tests` 已清理。**默认 `out/studio/project_state.json`
-  未创建**；隔离 state/日志保留在 `out/studio/verify/`（`smoke-state.json` 30 KB、`e2e-state.json` 18 KB、
-  `live-persist-*.json`、`resume/`）。当前产物（`before/after/diff.png`、`scene_after.json`）为 E2E 结束后的
-  rev0 原场景。lead 的 `start-studio.*`/`_lead_server.*`、`studio-v2-deepseek.png` 与其它 agent 的进程/文件未动。
+- 验证后：`Get-NetTCPConnection -LocalPort 4180,4181,4187,4188,4192 -State Listen` → 无（**我**启动的服务器均已停；
+  包括 smoke 自起停的 6 个隔离服务器与 runtime-smoke 的 2 个隔离服务器）。无我启动的 headless Chrome/profile 残留；
+  `out/studio` 临时日志（`_server.*`、`_smoke.log`、`_e2e.log`、`_check.log`、`_test.log`、`_build.log`）与
+  `_unit_tests` 已清理。**默认 `out/studio/project_state.json` 未创建**；隔离 state/日志保留在
+  `out/studio/verify/`（`smoke-state.json`、`e2e-state.json`、`live-persist-*.json`、`resume/`、`runtime/`、
+  `runtime-*.json/.log`、`runtime-cli-out/`）。`out/studio` 顶层渲染产物（`before/after/diff.png`、`scene_after.json`）
+  仍是 E2E 结束后的 rev0 原场景（runtime 验证全用隔离 out-dir）。lead 的 `start-studio.*`/`_lead_server.*`、
+  `studio-v2-deepseek.png` 与其它 agent 的进程/文件未动（studio-web 自己的 4187 联调 server 属于其进程，不在
+  “我的进程”内；最终状态以交付时实际检查为准，详见交付报告）。
+
+### 8.7 runtime 预览真 GPU 验证（`scripts/runtime-smoke.ps1`，**62 条断言全过**）
+
+```powershell
+cd engine
+powershell -NoProfile -ExecutionPolicy Bypass -File crates\nx_studio_server\scripts\runtime-smoke.ps1 -Port 4192
+# RESULT pass=62 fail=0
+```
+
+（默认 `-Port 4187`，被占用时自动 +1；本轮用 4192 避开 studio-web 并行联调的 4187 —— 第一次用 4187 时被其 UI 的
+并发 preview 干扰，初始 descriptor 已 rendered、日志多出一条 `runtime.preview`，故换隔离端口重跑，62/62 干净
+通过。脚本自起停隔离 server，state/out/log 在 `out/studio/verify/runtime/`（`orbit-state.json`、`orbit-out/`、
+`minimal-state.json`、`minimal-out/`、`orbit.out.log`、`minimal.out.log`）；不触碰默认 state。）
+
+证据：`verify/runtime-smoke.log`、`runtime-smoke-result.json`（checks/耗时/16 个 hash）、
+`runtime-orbit-initial.json`、`runtime-preview-orbit-1.json`、`runtime-preview-orbit-2.json`、
+`runtime-frames.json`、`runtime-after-apply.json`、`runtime-after-restart.json`、`runtime-minimal.json`；
+直接子进程 CLI 另测：`nx-studio-server.exe --render-sequence-only demos/scenes/orbit-showcase.json
+out/studio/verify/runtime-cli-out` → exit 0、**16 帧 / 8.8 s / 16 distinct hashes**（`runtime-cli.out.log` /
+`runtime-cli.err.log` / `runtime-cli-out/`）。
+
+实测（RTX 3080 Ti / Vulkan / debug build 22:18:32 = renderer 22:17:24 修复版；orbit-showcase 7 实体 / 5 材质 / 640×360）：
+
+| 项 | 实测 |
+| --- | --- |
+| 启动后 `GET /api/runtime` | available=true、reason=null、**dirty=true**、rendered=false、frames=[]、fps=8、duration_s=2、loop=true、frame_count=16、scene_rev=0 / scene_gen=0、rendered_* 与 preview_ms 全 null；`/api/state.runtime` 相同；log 无 `runtime.preview` |
+| **preview #1** | HTTP 200，**4655 ms**（描述符 `preview_ms=4285.8`）；rendered=true、dirty=false、frames=16 条（`frame-000.png`…`frame-015.png`）；rendered_revision/generation=0/0；`rendered_at=2026-12-17T14:20:35.350Z`；rev0/gen0/undo 空/undo_depth 0/cp 0/usage 0 均不变；log **+1 `runtime.preview`**（info，render_ms=4285.8）；preview 目录 16 个文件 |
+| 16 帧取回 | 全部 `GET /files/preview/frame-NNN.png` → 200 image/png；均 **640×360**；**16 个互异 SHA-256**；总 **1,614,137 bytes**（≈1.54 MiB，~100.9 KB/帧）；frame-000 / frame-008 / frame-015 两两不同；headers `X-Studio-Media-Key: preview-000` 等 |
+| 白名单/方法 | `frame-016`、`frame-999`、`frame-abc`、`frame-0000`、`frame-000.png/extra`、`/files/preview/` → 404 `E_NOT_FOUND`；POST frame → 405 Allow GET；GET `/api/runtime/preview` → 405 Allow POST；POST `/api/runtime` → 405 Allow GET |
+| **apply** `set_transform hero_cube` `[1.2,0.9,0.3]`（expected rev0/gen0） | 200 → rev1/gen1；GET /api/runtime：**dirty=true、rendered=false、frames=[]**、scene rev1/gen1；上一轮元数据保留（rendered_rev/gen 0/0、rendered_at、preview_ms=4285.8）；旧 `frame-000.png` → **404**；preview 目录 0 文件；undo_depth 1 |
+| **preview #2** | HTTP 200，**4282 ms**（`preview_ms=4280.5`）；rendered=true、dirty=false、16 帧；rendered_revision/generation=1/1；`rendered_at=2026-12-17T14:20:42.433Z`；16 个互异 hash；frame-000、frame-008 的 hash 均与 preview #1 不同（新场景已重烘） |
+| checkpoint `cp-1` @ rev1/gen1 | 201；`runtime.rendered=true`、frames=16、dirty=false（**checkpoint 不改场景 → 预览仍有效**）；frame-008 仍 200 |
+| **undo** → rev0/gen2 | dirty=true、rendered=false、frames=[]；rendered_* 仍 1/1（last）；`frame-000` → 404；preview 目录 0 文件 |
+| **redo** → rev1/gen3 | dirty=true、rendered=false、frames=[]；scene rev1/gen3 |
+| **restore cp-1** → rev2/gen4 | dirty=true、rendered=false、frames=[]；`frame-000` → 404；rendered_* 仍 1/1；cp-1 保留；usage 0；log 含 runtime.preview ×2 + checkpoint/undo/redo/restore |
+| **重启**（同 state，无 `--fresh`） | 恢复 rev2 / gen0 / cp-1；runtime：available=true、**dirty=true**、rendered=false、frames=[]；rendered_rev/gen、rendered_at、preview_ms **全 null**；旧 `frame-000` → 404；preview 目录被启动清空；恢复的 log 含旧 `runtime.preview` ×2（仅日志，不代表有效）；resumed_on_start=true |
+| **minimal 场景** | GET /api/runtime：available=false、reason=`scene has no runtime or motion`、frames=[]、dirty=false、rendered=false、rendered_* 全 null、defaults fps8/duration 2/loop true/frame_count 16；`POST preview` 空 body 与 `{}` → **422 `E_NO_RUNTIME`**（reason）；`{"fps":8}`/`[]` → 400 `E_BAD_REQUEST`；坏 JSON → 400 `E_BAD_JSON`；state/log/usage 不变、无 `runtime.*` 日志；frame-000 → 404；405 守卫；diagnostics errors 计数增加、runtime.available=false |
+
+**失败路径实测（旧 renderer 22:05，22:06 build）**：orbit-showcase `POST /api/runtime/preview` → **500
+`E_RUNTIME_RENDER` after 62.6 s**（child exit 4；detail: `failed to render frame 2 (t=0.25s …): screenshot was not
+written within 60s`；stderr 内有 Bevy Render thread panic `Failed to get point light visible entities:
+QueryDoesNotMatch(...)`）；之后 `GET /api/runtime`：available=true、**dirty=true、rendered=false、frames=[]**、
+metadata null；state rev0/gen0/undo 0/cp 0/usage 0 不变；log 有 `runtime.preview_failed`（warn）；preview 目录空。
+证据：`runtime-after-failed-preview.json`、`runtime-after-failed-preview-state.json`、
+`runtime-preview-failed-note.txt`。runtime-renderer 先试了主世界手动 `set_changed`（22:12）仍失败（CLI exit 4，
+65.2 s），最终改为 sequence app 内每帧对灯 `set_changed()` 的 system（22:17:24）后通过（本表）。`runtime-cli.err.log`
+为修复后成功版本（不含 panic）；失败细节见上述 note 与 `runtime-after-failed-preview*.json`。
+**demo 数据注意**：runtime-renderer 发现 `orbit-showcase.json` 的相机 spin 方向疑似反了（中段帧可能只看到地面/
+背景）并报给 lead；lead 已在 22:18:29 把相机 `spin_deg_per_s` 从 `[0,90,0]` 改为 `[0,-90,0]`。上表 22:20 的
+runtime-smoke 用的是**修正后的 demo**（16 帧均有效且互异）；若之后 demo 再变，以 `runtime-smoke.ps1` 重跑为准，
+不影响本后端 API 语义。
 
 ---
 
@@ -1104,6 +1331,32 @@ key 扫描 0 命中；三次服务器均已停止（4181 无监听）。
     `exists`/`note`/`save_count`/`last_*_error` 为运行态，`/api/state.persistence` 只给精确 5 字段摘要。
 19. **状态文件位置与文档**：默认 `project_state.json` 位于 `out/studio/`（通常被仓库忽略）；不要把它当 source of truth
     提交或跨机器搬运（含本机产物的 rev/检查点）；跨机/跨版本用 `--scene` + `--fresh` 或导出的场景 JSON。
+20. **runtime 预览是烘焙帧，不是实时播放器（P2-1 runtime）**：`POST /api/runtime/preview` 串行烘焙 ≤48 帧（每帧一次
+    同步 headless 截图 + PNG 编码）；16 帧实测耗时见 §8.7（`preview_ms`，几十秒级）；没有 60 fps 实时循环/物理/
+    动画播放头；无逐帧进度、无取消端点（同一状态锁内完成或 180 s 超时杀子进程）；烘焙期间 `/api/state` 等请求等待；
+    `GET /api/runtime` 与 `/files/preview/*` 很快。超时 180 s（`SEQUENCE_RENDER_TIMEOUT_SECONDS`）对很慢的机器可能
+    仍需放宽（当前仅文档/常量，无 CLI 覆盖）；无手动取消。帧仅在当前进程有效、不持久化。
+21. **预览失效语义**：启动/恢复/`--fresh` 后必为 `dirty=true`、`frames=[]`、`rendered=false`、`rendered_*`/`preview_ms`
+    为 null；`apply`/`undo`/`redo`/`restore` 提交（rev 或 gen 改变）→ 旧帧删除、`dirty=true`、`frames=[]`；
+    `checkpoint`/`model.switch`/`prompt`/失败的操作不失效；`rendered_revision/generation/rendered_at/preview_ms` 是
+    **最近一次成功** preview（dirty 时可能落后于当前 scene_revision/generation，仅作诊断/显示“上次渲染”）；权威
+    字段是 `rendered`/`frames`/`dirty`。`rendered=false` 时旧帧被删且 `/files/preview/*` 一律 404。失败的 preview
+    会清旧帧并使 `dirty=true`（即使此前有有效预览）；`--no-persist` 与预览无关（预览从不写 state 文件）。
+22. **预览渲染的限制/历史**：需要可用的 GPU 与可渲染场景（无 active camera → `E_RUNTIME_RENDER`）；实际渲染由
+    runtime-renderer 的 `nx_bevy_render::render_scene_sequence` 完成（本 crate 不改/不重写它）；已知 Bevy 0.20.1
+    point-light 可见实体 query 问题曾使 orbit-showcase frame 2 在首次实现中 panic/超时（本后端正确返回
+    `E_RUNTIME_RENDER`、清旧帧、状态不变；见 `verify/runtime-after-failed-preview*.json`），runtime-renderer 修复后
+    实测通过（§8.7）；若以后更换/升级 Bevy，请重跑 `runtime-smoke.ps1`。`preview/` 目录在 out-dir 下（默认
+    `out/studio/preview/`）；启动、每次 preview 前与每次失效都会清空它；不提供目录列表；帧名 3 位（最多 48 帧）。
+    预览成功只写内存日志（之后若发生 apply 等保存，`runtime.preview` 日志条目会随审计日志进入 state 文件；帧 URL/
+    元数据永不进 state 文件）。`--render-sequence-only` 是隐藏内部子模式（不读 state/不监听端口；子进程 env 去掉
+    key）；`GET /api/runtime`、`POST /api/runtime/preview` 无鉴权（与其它 API 一样仅 loopback，任何本地进程可触发
+    烘焙/占用 GPU）。
+23. **runtime 是纯增量契约**：`/api/state.runtime` = 与 `GET /api/runtime` 相同的 15 字段（含 16 条 URL）；`links.runtime`；
+    `diagnostics.runtime` 摘要（`frame_urls` 计数，不含 URL 数组）；错误码 `E_NO_RUNTIME`(422)/`E_RUNTIME_RENDER`(500)
+    计入 diagnostics `errors`（422 记一次；成功 preview 不记错误）；成功/失败 preview 各写一条审计日志（`runtime.preview`/
+    `runtime.preview_failed`），因此会影响日志条数与（若之后保存）日志内容；不改变 scene/revision/generation/undo/
+    checkpoint/usage。旧前端/脚本不读这些字段不受影响；消费端由 studio-web 的 task-18 实现（本 crate 未改 `apps/studio`）。
 
 ---
 
@@ -1122,7 +1375,10 @@ key 扫描 0 命中；三次服务器均已停止（4181 无监听）。
   形状稳定，可继续作为 Studio 契约。Gateway 可把 `GET /api/persistence`、`GET /api/diagnostics` 汇总为健康/状态面板。
 - 后续增量：`/api/stream`、`/api/validate`、`/api/eval`、`DELETE /api/checkpoint`、`POST /api/reset`、state 版本迁移/
   备份/锁（多实例）、多项目切换与远程存储、`expected_generation` 已接入（P1 遗留限制已解决）、本地
-  `nx_llm_local` 运行时接入（当前仅目录占位）。
+  `nx_llm_local` 运行时接入（当前仅目录占位）。**runtime 预览**在本机同步烘焙（自己起 `--render-sequence-only`
+  子进程、GPU、180 s 超时、不持久化帧）；Gateway/远程部署若要多人共享/后台任务，可把 `POST /api/runtime/preview`
+  作为渲染 worker 作业排队、用 `GET /api/runtime` 轮询，并把帧 URL 代理/缓存到 CDN——本服务的帧 URL 只在当前进程
+  有效（`dirty`/重启后 404），不是持久媒体存储。
 - 本 crate 不依赖 Bevy runtime/App 启动：服务器进程不创建 Bevy `App`，只在 `--render-only` 子进程调用
   `nx_bevy_render`；删掉 Studio/本 crate 不影响引擎本体构建。
 
@@ -1155,14 +1411,29 @@ key 扫描 0 命中；三次服务器均已停止（4181 无监听）。
 | 改分辨率 apply 变慢 | 正常：before 按新尺寸重渲染（`before_rendered=true`、`resolution_changed=true`） |
 | 前端仍显示旧文案/选择器变化 | 前端由 studio-web 维护；后端契约见 §5；若 E2E 选择器失效需同步 `scripts/browser-e2e.mjs` |
 | `smoke.ps1` 报 "starts at revision 0" / cp-1 / persistence 检查失败 | 主 server 必须用 **`--fresh --state-file out/studio/verify/smoke-state.json`** 启动（不能带旧状态/不能 `--no-persist`）；`-StateFile` 与启动参数一致；`browser-e2e.mjs` 同样要用 `--fresh`（+隔离 state） |
+| `GET /api/runtime` `available=false` | 场景既无 `runtime` 块也无实体 `motion`（minimal 场景默认如此）；`POST /api/runtime/preview` → `422 E_NO_RUNTIME` 是预期；用 `demos/scenes/orbit-showcase.json` 或给场景加 runtime/motion |
+| `dirty=true` 但 `frames=[]` | 还没烘焙或已失效（apply/undo/redo/restore、重启/恢复、上次失败）→ 重新 `POST /api/runtime/preview`；checkpoint/model 切换/prompt 不会让它 dirty |
+| `GET /files/preview/frame-NNN.png` → 404 | 帧路由 GET-only（POST/HEAD 405）；仅当 `rendered=true` 且 `NNN < frame_count` 且文件存在才 200；失效/重启后旧帧被删；先 `GET /api/runtime` 看 `rendered/dirty/frames`；`NNN` 必须恰好 3 位数字 |
+| `POST /api/runtime/preview` → 500 `E_RUNTIME_RENDER` | 看 `error`（摘要）/`detail`（截断 stderr）与服务器日志、`out/studio/preview`；常见：无 GPU/无 active camera、子进程 exit 4、180 s 超时、缺帧；scene/rev/gen/undo/cp 未变、旧帧已清（dirty=true）；修好后重试。orbit-showcase 的第一次 Bevy point-light panic 已由 runtime-renderer 修复（§6.7/§8.7） |
+| 烘焙 preview 时 `/api/state` 等待、耗时数十秒 | 正常：preview 持状态锁串行烘焙（16 帧，见 §8.7），是离线烘焙不是实时流；等 `POST` 返回后 `rendered=true` 再播帧 |
+| 重启/恢复后要重新点播放/生成 | 预期：预览帧与元数据不持久化；启动清 `preview/`，`available=true` 场景为 `dirty=true/frames=[]/rendered=false`；重新 `POST /api/runtime/preview` |
+| 有有效预览时创建 checkpoint 后还能播吗 | 能：checkpoint 不改场景/rev/gen，预览保持有效；`apply`/`undo`/`redo`/`restore` 后失效（旧帧 404） |
+| `runtime-smoke.ps1` 失败/找不到端口 | 需要可用的 GPU 与 debug 二进制 `target/debug/nx-studio-server.exe`；脚本自起停隔离 server（默认 4187，占用自动 +1..）；看 `verify/runtime/*.out.log/.err.log` 与 `runtime-smoke.log` |
 
 **证据索引**（`engine/out/studio/verify/`）：
 
-- **mock 冒烟（P2-1 后 228/228）**：`smoke-mock.log`；隔离生命周期证据在 `resume/`（`project_state.json`、`out/`、
+- **mock 冒烟（runtime 后 247/247）**：`smoke-mock.log`；隔离生命周期证据在 `resume/`（`project_state.json`、`out/`、
   `server-{a,b,fresh,corrupt,nopersist,failing}.out.log`、`blocked_state_dir/`、`out_blocked/`）；主 server 的隔离
   state 文件 `smoke-state.json`（运行结束：rev0、cp-1..3、usage 3、log 22 条、model mock）。
-- **浏览器 E2E（58/58，P2-1 后重跑）**：`e2e.log`、`e2e-result.json`、`e2e-pending.png`、`e2e-accepted.png`、
-  `e2e-checkpoint.png`、`e2e-restored.png`、`e2e-final.png`、`e2e-state.json`（v2 前端）。
+- **runtime 真 GPU（62/62，task-17）**：`runtime-smoke.log`、`runtime-smoke-result.json`（62 checks + 耗时 + 16×2 hashes）、
+  `runtime-orbit-initial.json`、`runtime-preview-orbit-1.json`、`runtime-preview-orbit-2.json`、`runtime-frames.json`、
+  `runtime-after-apply.json`、`runtime-after-restart.json`、`runtime-minimal.json`、`runtime/`（隔离 server 的
+  `orbit-state.json`、`orbit-out/`、`minimal-state.json`、`minimal-out/`、`orbit.out.log`、`minimal.out.log`）；
+  直接 CLI：`runtime-cli.out.log`、`runtime-cli.err.log`、`runtime-cli-out/`（16 帧 / 8.8 s）；
+  **失败路径证据（旧 renderer）**：`runtime-after-failed-preview.json`、`runtime-after-failed-preview-state.json`、
+  `runtime-preview-failed-note.txt`。
+- **浏览器 E2E（58/58，P2-1 后重跑；runtime 轮未重跑）**：`e2e.log`、`e2e-result.json`、`e2e-pending.png`、
+  `e2e-accepted.png`、`e2e-checkpoint.png`、`e2e-restored.png`、`e2e-final.png`、`e2e-state.json`（v2 前端）。
 - **真实 DeepSeek v2 prompt 流程（38/38，task-8 轮）**：`live-run.log`、`live-state-before.json`、`live-models.json`、
   `live-models-probe.json`、`live-prompt-flash.json`、`live-apply-flash.json`、`live-scene-after-flash.json`、
   `live-undo.json`、`live-redo.json`、`live-checkpoint.json`、`live-model-switch.json`、`live-prompt-v4.json`、
@@ -1174,7 +1445,7 @@ key 扫描 0 命中；三次服务器均已停止（4181 无监听）。
   `live-persist-{a,fallback,resumed}.out.log/.err.log`（v4-pro 有 key → 无 key 回退 mock+fallback 日志 → 有 key 恢复
   v4-pro ready）。
 - 运行产物：`engine/out/studio/{before,after,diff}.png`、`scene_after.json`；**默认 `project_state.json` 未创建**。
-- 测试命令：`cargo test -q -p nx_studio_server --lib`（**111/111**）；脚本见 §8；`_unit_tests` 与临时日志已清，
-  `out/studio` key 扫描 0 命中。
+- 测试命令：`cargo test -q -p nx_studio_server --lib`（**118/118**）；`smoke.ps1`（247/247）；`runtime-smoke.ps1`
+  （62/62）；脚本见 §8；`_unit_tests` 与临时日志已清，`out/studio` key 扫描 0 命中。
 - 非本 crate 文件（其他 agent 生成，未动）：`apps/studio/**`（studio-web）、`start-studio.*`/`_lead_server.*`、
   `studio-v2-deepseek.png`、`demos/`。

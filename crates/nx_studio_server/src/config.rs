@@ -274,15 +274,25 @@ environment:
   NX_DEEPSEEK_MODEL      default DeepSeek model id (default: deepseek-flash)
   PORT                   default port when --port is not given
 
-HTTP API (v2, loopback only):
+HTTP API (v2 + P2-1 runtime preview, loopback only):
   GET  /api/state  GET /api/scene  GET /api/models  GET /api/usage
   GET  /api/persistence  GET /api/diagnostics
+  GET  /api/runtime  POST /api/runtime/preview   runtime preview descriptor / bake frame sequence
   POST /api/prompt  POST /api/apply  POST /api/undo  POST /api/redo
   POST /api/checkpoint  POST /api/restore  POST /api/model
-  GET  /files/{before,after,diff}.png   GET / (studio static files)
+  GET  /files/{before,after,diff}.png   GET /files/preview/frame-NNN.png   GET / (studio static files)
 
-hidden child mode (used by the server itself):
+runtime preview (P2-1 runtime; in-memory, NOT persisted):
+  GET /api/runtime reports available/dirty/rendered/frames/fps/duration_s/loop/frame_count for the
+  current scene (a `runtime` block or any entity `motion` enables it). POST /api/runtime/preview bakes
+  frame-000.png.. into <out-dir>/preview/ (one child process, 180 s timeout, no LLM key in its env)
+  without changing scene/revision/generation/undo/checkpoints. Every scene change or restart
+  invalidates the frames (dirty=true, frames=[]) and removes them; only the POST re-enables them.
+  Scenes without runtime/motion: GET reports available=false; POST returns 422 E_NO_RUNTIME.
+
+hidden child modes (used by the server itself):
   nx-studio-server --render-only <scene.json> <out.png>   render one scene with nx_bevy_render and exit
+  nx-studio-server --render-sequence-only <scene.json> <out_dir>   render the runtime preview frame sequence
 ";
 
 fn take_value(args: &[String], index: &mut usize, flag: &str) -> Result<String, String> {
@@ -531,6 +541,10 @@ mod tests {
         // The v2 endpoints are documented in the usage text.
         for endpoint in ["/api/scene", "/api/redo", "/api/checkpoint", "/api/restore", "/api/models", "/api/model", "/api/usage"] {
             assert!(USAGE.contains(endpoint), "usage is missing {endpoint}");
+        }
+        // P2-1 runtime preview endpoints + hidden sequence child mode.
+        for needle in ["/api/runtime", "/api/runtime/preview", "/files/preview/frame-NNN.png", "--render-sequence-only", "E_NO_RUNTIME"] {
+            assert!(USAGE.contains(needle), "usage is missing {needle}");
         }
     }
 

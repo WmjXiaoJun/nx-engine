@@ -497,6 +497,36 @@ impl HistoryKind {
     }
 }
 
+// ── runtime preview (P2-1 runtime) ───────────────────────────────────────────
+
+/// Reason string used when the current scene cannot be previewed at runtime.
+pub const RUNTIME_UNAVAILABLE_REASON: &str = "scene has no runtime or motion";
+
+/// In-memory runtime-preview bookkeeping (P2-1 runtime).
+///
+/// Frames live in `<out-dir>/preview/frame-NNN.png` and are **never persisted**:
+/// a restart starts with `active=false` and clears the preview directory. A
+/// preview is valid only for the exact `(rendered_revision, rendered_generation)`
+/// it was rendered for; every committed scene change advances generation and
+/// explicitly invalidates + removes the frames (`dirty=true, frames=[]`).
+#[derive(Clone, Debug, Default)]
+pub struct RuntimePreview {
+    /// Frames were rendered for exactly the stored rendered_revision/generation
+    /// and have not been invalidated since.
+    pub active: bool,
+    /// Number of frames of the last successful preview (0 when invalid).
+    pub frame_count: u32,
+    /// Last successful preview's scene revision (kept as "last rendered" info
+    /// even after invalidation; `runtime_json` hides it when unavailable).
+    pub rendered_revision: Option<u64>,
+    /// Last successful preview's scene generation.
+    pub rendered_generation: Option<u64>,
+    /// ISO 8601 UTC time of the last successful preview.
+    pub rendered_at: Option<String>,
+    /// Wall-clock duration of the last successful preview render.
+    pub preview_ms: Option<f64>,
+}
+
 // ── StudioState ──────────────────────────────────────────────────────────────
 
 /// Everything behind one `Mutex` in the HTTP server: the real store plus
@@ -551,6 +581,9 @@ pub struct StudioState {
     pub errors_total: u64,
     /// Summary of the most recent error response (diagnostics only).
     pub last_error: Option<Value>,
+    /// Runtime-preview (baked frame sequence) state — in memory only, never
+    /// persisted; invalidated by every committed scene change and at startup.
+    pub runtime_preview: RuntimePreview,
 }
 
 impl StudioState {
@@ -584,6 +617,7 @@ impl StudioState {
             persistence,
             errors_total: 0,
             last_error: None,
+            runtime_preview: RuntimePreview::default(),
         };
         let source = format!("已加载 {}", state.config.scene_label);
         state.log_startup(&source);
@@ -696,6 +730,9 @@ impl StudioState {
     ///   reason, keeps the `--scene` store; the startup save overwrites it.
     pub fn init_persistence(&mut self) {
         let config = self.config.clone();
+        // Runtime preview frames are never persisted/resumed: a restart always
+        // starts with no valid preview (dirty=true for previewable scenes).
+        self.runtime_preview = RuntimePreview::default();
         self.persistence.enabled = config.persist;
         self.persistence.path = config.state_file.clone();
         self.persistence.path_label = config.state_file_label.clone();
@@ -989,6 +1026,7 @@ impl StudioState {
             },
             "resumed_on_start": self.persistence.resumed_on_start,
             "persistence": self.persistence.detail_json(),
+            "runtime": self.runtime_summary_json(),
             "model": {
                 "id": model.id,
                 "provider": model.provider,
@@ -1049,6 +1087,220 @@ impl StudioState {
         }));
     }
 
+    // ── runtime preview (P2-1 runtime) ───────────────────────────────────────
+
+    /// Whether the in-memory preview frames are valid for the *current* scene
+    /// state: the scene supports runtime preview, the preview is active, and it
+    /// was rendered for the exact current revision + generation.
+    fn runtime_preview_matches(&self) -> bool {
+        let preview = &self.runtime_preview;
+        preview.active
+            && preview.frame_count > 0
+            && self.store.scene().supports_runtime_preview()
+            && preview.rendered_revision == Some(self.store.revision())
+            && preview.rendered_generation == Some(self.store.generation())
+    }
+
+    /// `(valid, frame_count)` for the `/files/preview/frame-NNN.png` whitelist.
+    pub fn runtime_frame_state(&self) -> (bool, u32) {
+        if self.runtime_preview_matches() {
+            (true, self.runtime_preview.frame_count)
+        } else {
+            (false, 0)
+        }
+    }
+
+    /// Drops the current preview: invalidates the descriptor (`rendered=false`,
+    /// `dirty=true`, `frames=[]`) and removes the frame files. The "last
+    /// rendered" metadata (`rendered_revision/generation/rendered_at/preview_ms`)
+    /// is kept for diagnostics. Called after every committed scene change and
+    /// around startup/restore.
+    pub fn invalidate_runtime_preview(&mut self) {
+        self.runtime_preview.active = false;
+        self.runtime_preview.frame_count = 0;
+        media::clear_preview_frames(&self.config.out_path("preview"));
+    }
+
+    /// `GET /api/runtime`: the frozen runtime-preview descriptor.
+    ///
+    /// * `available` is `scene.supports_runtime_preview()` (a `runtime` block or
+    ///   any entity `motion`); `reason` is `null` when available, otherwise
+    ///   [`RUNTIME_UNAVAILABLE_REASON`];
+    /// * `fps` / `duration_s` / `loop` / `frame_count` always come from
+    ///   `scene.runtime_settings()` (defaults 8 / 2.0 / true / 16);
+    /// * `frames` lists `/files/preview/frame-NNN.png` only while `rendered`;
+    /// * `rendered` = the frames are valid for the current revision+generation;
+    ///   `dirty` = available but not rendered for the current state;
+    /// * `rendered_revision` / `rendered_generation` / `rendered_at` /
+    ///   `preview_ms` are the last successful preview's metadata in this
+    ///   process (may be stale while `dirty`; all null when unavailable or
+    ///   never previewed). They are **not persisted**.
+    pub fn runtime_json(&self) -> Value {
+        let scene = self.store.scene();
+        let revision = self.store.revision();
+        let generation = self.store.generation();
+        let available = scene.supports_runtime_preview();
+        let settings = scene.runtime_settings();
+        let valid = self.runtime_preview_matches();
+        let frames: Vec<String> = if valid {
+            (0..self.runtime_preview.frame_count)
+                .map(|index| format!("/files/preview/frame-{index:03}.png"))
+                .collect()
+        } else {
+            Vec::new()
+        };
+        let (rendered_revision, rendered_generation, rendered_at, preview_ms) = if available {
+            (
+                self.runtime_preview.rendered_revision,
+                self.runtime_preview.rendered_generation,
+                self.runtime_preview.rendered_at.clone(),
+                self.runtime_preview.preview_ms,
+            )
+        } else {
+            (None, None, None, None)
+        };
+        json!({
+            "available": available,
+            "reason": if available { Value::Null } else { json!(RUNTIME_UNAVAILABLE_REASON) },
+            "scene_revision": revision,
+            "scene_generation": generation,
+            "fps": settings.fps,
+            "duration_s": json_f32(settings.duration_s),
+            "loop": settings.looping,
+            "frame_count": settings.frame_count(),
+            "frames": frames,
+            "rendered": valid,
+            "dirty": available && !valid,
+            "rendered_revision": rendered_revision,
+            "rendered_generation": rendered_generation,
+            "rendered_at": rendered_at,
+            "preview_ms": preview_ms,
+        })
+    }
+
+    /// Compact runtime-preview summary embedded in `/api/diagnostics`.
+    pub fn runtime_summary_json(&self) -> Value {
+        let descriptor = self.runtime_json();
+        json!({
+            "available": descriptor["available"],
+            "reason": descriptor["reason"],
+            "dirty": descriptor["dirty"],
+            "rendered": descriptor["rendered"],
+            "frame_count": descriptor["frame_count"],
+            "frame_urls": descriptor["frames"].as_array().map(Vec::len).unwrap_or(0),
+            "scene_revision": descriptor["scene_revision"],
+            "scene_generation": descriptor["scene_generation"],
+            "rendered_revision": descriptor["rendered_revision"],
+            "rendered_generation": descriptor["rendered_generation"],
+            "rendered_at": descriptor["rendered_at"],
+            "preview_ms": descriptor["preview_ms"],
+        })
+    }
+
+    /// `POST /api/runtime/preview`: bake the frame sequence for the current
+    /// scene into `<out-dir>/preview/` and return the descriptor.
+    ///
+    /// Holds the state lock for the whole render (serialised with
+    /// apply/undo/redo/restore). It never changes the scene, revision,
+    /// generation, undo/redo stacks, checkpoints or usage — only the preview
+    /// state, the preview files, and the audit log (`runtime.preview`, or
+    /// `runtime.preview_failed` on error) change.
+    ///
+    /// * Unsupported scene → `422 E_NO_RUNTIME` (no render is attempted and no
+    ///   audit entry is written);
+    /// * child/spawn/timeout failure or an incomplete frame set → the previous
+    ///   preview is invalidated first (old frames removed), then
+    ///   `500 E_RUNTIME_RENDER` is returned with a trimmed error summary.
+    pub fn runtime_preview(&mut self) -> Result<Value, StudioError> {
+        let config = self.config.clone();
+        let temp_scene = config.out_path("_pending_sequence.scene.json");
+        let result = self.runtime_preview_with(&config, move |scene, out_dir| {
+            media::render_sequence_via_subprocess(scene, &temp_scene, out_dir)
+        });
+        if result.is_err() {
+            let _ = std::fs::remove_file(config.out_path("_pending_sequence.scene.json"));
+        }
+        result
+    }
+
+    /// Core of `runtime_preview` with an injectable render step (unit tests use
+    /// a fake renderer that writes frame files without a GPU; the real one is
+    /// [`Self::runtime_preview`]).
+    fn runtime_preview_with<F>(&mut self, config: &Config, render: F) -> Result<Value, StudioError>
+    where
+        F: FnOnce(&Scene, &Path) -> Result<(), String>,
+    {
+        let scene = self.store.scene().clone();
+        if !scene.supports_runtime_preview() {
+            return Err(StudioError::runtime_unavailable(RUNTIME_UNAVAILABLE_REASON));
+        }
+        let settings = scene.runtime_settings();
+        let expected_frames = settings.frame_count().max(2);
+        let preview_dir = config.out_path("preview");
+        let revision = self.store.revision();
+        let generation = self.store.generation();
+        // Any previous frames are invalid for this attempt: clear them first so
+        // a failure leaves no stale frames behind (dirty=true, frames=[]).
+        self.invalidate_runtime_preview();
+        let started = Instant::now();
+        let mut failure = match render(&scene, &preview_dir) {
+            Ok(()) => None,
+            Err(message) => Some(message),
+        };
+        if failure.is_none() {
+            failure = first_missing_preview_frame(&preview_dir, expected_frames);
+        }
+        let preview_ms = round_ms(started.elapsed());
+        match failure {
+            None => {
+                self.runtime_preview.active = true;
+                self.runtime_preview.frame_count = expected_frames;
+                self.runtime_preview.rendered_revision = Some(revision);
+                self.runtime_preview.rendered_generation = Some(generation);
+                self.runtime_preview.rendered_at = Some(iso8601_now());
+                self.runtime_preview.preview_ms = Some(preview_ms);
+                self.add_log(
+                    LogEntry::new(
+                        "info",
+                        "runtime.preview",
+                        format!(
+                            "运行时预览已渲染：{expected_frames} 帧（{}×{}，fps {}，duration {} s，loop {}），耗时 {:.2} ms；scene revision {revision} · generation {generation}。烘焙帧不持久化：场景变更/重启后需重新 POST /api/runtime/preview。",
+                            scene.settings.width,
+                            scene.settings.height,
+                            settings.fps,
+                            settings.duration_s,
+                            settings.looping,
+                            preview_ms
+                        ),
+                    )
+                    .with_revision(revision)
+                    .with_generation(generation)
+                    .with_render_ms(preview_ms),
+                );
+                Ok(self.runtime_json())
+            }
+            Some(reason) => {
+                // Never leave a partial/old frame set behind on failure: the
+                // descriptor stays dirty=true / frames=[] and /files/preview/* 404.
+                media::clear_preview_frames(&preview_dir);
+                let summary = truncate_chars(&reason, 300);
+                let detail = truncate_chars(&reason, 900);
+                self.add_log(
+                    LogEntry::new(
+                        "warn",
+                        "runtime.preview_failed",
+                        format!(
+                            "运行时预览渲染失败：{summary}；旧预览帧已清除（dirty=true）；scene/revision/generation/undo/checkpoint 未变；修复后可重试 POST /api/runtime/preview。"
+                        ),
+                    )
+                    .with_revision(revision)
+                    .with_generation(generation),
+                );
+                Err(StudioError::runtime_render_failed(&summary, &detail))
+            }
+        }
+    }
+
     /// Model facts for the currently selected model.
     pub fn current_model_info(&self) -> ModelInfo {
         models::model_info(&self.config, &self.selected_model_id)
@@ -1100,6 +1352,7 @@ impl StudioState {
             "checkpoint_limit": CHECKPOINT_LIMIT,
             "usage": self.usage.to_json(),
             "persistence": self.persistence.summary_json(),
+            "runtime": self.runtime_json(),
             "metrics": {
                 "applies": self.applies,
                 "undos": self.undos,
@@ -1134,6 +1387,7 @@ impl StudioState {
             "links": {
                 "persistence": "/api/persistence",
                 "diagnostics": "/api/diagnostics",
+                "runtime": "/api/runtime",
             },
         })
     }
@@ -1190,6 +1444,10 @@ impl StudioState {
             let _ = std::fs::remove_file(config.out_path(name));
         }
         cleanup_pending(&config);
+        // Runtime preview frames are never resumed: drop any frames from a
+        // previous run and start invalid (dirty=true when the scene supports it).
+        self.runtime_preview = RuntimePreview::default();
+        media::clear_preview_frames(&config.out_path("preview"));
         let revision = self.store.revision();
         let generation = self.store.generation();
         match self.render_initial(&config) {
@@ -1293,6 +1551,9 @@ impl StudioState {
         }
         if self.store.revision() != revision_before || self.store.generation() != generation_before {
             self.redo_depth = 0;
+            // A committed scene change makes any baked runtime preview stale:
+            // remove its frames and expose dirty=true / frames=[] (never persisted).
+            self.invalidate_runtime_preview();
             self.persist_now("apply");
         }
         result
@@ -1475,6 +1736,9 @@ impl StudioState {
             } else {
                 self.redo_depth = self.redo_depth.saturating_sub(1);
             }
+            // undo/redo restore an earlier scene state: a baked preview belongs
+            // to the old scene/generation and is invalidated.
+            self.invalidate_runtime_preview();
             self.persist_now(if is_undo { "undo" } else { "redo" });
         }
         result
@@ -1702,6 +1966,8 @@ impl StudioState {
         }
         if self.store.revision() != revision_before || self.store.generation() != generation_before {
             self.redo_depth = 0;
+            // A restored scene is a new revision+generation: invalidate the preview.
+            self.invalidate_runtime_preview();
             self.persist_now("restore");
         }
         result
@@ -1871,6 +2137,30 @@ impl StudioState {
         }
         Ok(self.models_json())
     }
+}
+
+/// Formats an `f32` as a JSON number using its short `f32` representation
+/// (`2.0` → 2, `1.3` → 1.3) instead of the widened f64 noise
+/// (`1.2999999523162842`). Used for `duration_s` in the runtime descriptor.
+fn json_f32(value: f32) -> Value {
+    serde_json::from_str::<Value>(&value.to_string()).unwrap_or(Value::Null)
+}
+
+/// Returns a human-readable error when any expected `frame-NNN.png` is missing
+/// or empty after a sequence render (the renderer is expected to write exactly
+/// `frame-000.png` … `frame-{count-1:03}.png`).
+fn first_missing_preview_frame(preview_dir: &Path, count: u32) -> Option<String> {
+    for index in 0..count {
+        let path = preview_dir.join(format!("frame-{index:03}.png"));
+        if !media::file_exists_nonempty(&path) {
+            return Some(format!(
+                "序列帧不完整：缺少或为空 `{}`（期望 {count} 帧：frame-000.png…frame-{:03}.png）",
+                path.display(),
+                count.saturating_sub(1)
+            ));
+        }
+    }
+    None
 }
 
 /// Truncated audit prompt helper.
@@ -3015,5 +3305,422 @@ mod tests {
         assert_eq!(state_json["links"]["persistence"], "/api/persistence");
         assert_eq!(state_json["links"]["diagnostics"], "/api/diagnostics");
         assert!(state_json["persistence"]["note"].as_str().expect("note").contains("--no-persist"));
+    }
+
+    // ── P2-1 runtime preview tests ───────────────────────────────────────────
+
+    fn orbit_scene() -> Scene {
+        Scene::from_json_str(include_str!("../../../demos/scenes/orbit-showcase.json"))
+            .expect("embedded orbit-showcase scene")
+    }
+
+    /// A state around `scene` with a self-cleaning scratch out-dir and
+    /// `--no-persist` (unit tests never touch the workspace state file).
+    fn runtime_state(scratch: &PersistScratch, scene: Scene) -> StudioState {
+        let args = persistence_args(scratch, &["--no-persist"]);
+        let args_ref: Vec<&str> = args.iter().map(String::as_str).collect();
+        StudioState::new(
+            Arc::new(config_for(EnvInputs::default(), &args_ref)),
+            SceneStore::new(scene),
+        )
+    }
+
+    #[test]
+    fn runtime_descriptor_for_scene_without_runtime_is_unavailable_with_frozen_shape() {
+        let state = state_for_tests(); // minimal_scene: no runtime block, no motion
+        let descriptor = state.runtime_json();
+        let mut keys: Vec<&str> = descriptor
+            .as_object()
+            .expect("descriptor object")
+            .keys()
+            .map(String::as_str)
+            .collect();
+        keys.sort_unstable();
+        assert_eq!(
+            keys,
+            vec![
+                "available",
+                "dirty",
+                "duration_s",
+                "fps",
+                "frame_count",
+                "frames",
+                "loop",
+                "preview_ms",
+                "reason",
+                "rendered",
+                "rendered_at",
+                "rendered_generation",
+                "rendered_revision",
+                "scene_generation",
+                "scene_revision",
+            ]
+        );
+        assert_eq!(descriptor["available"], false);
+        assert_eq!(descriptor["reason"], "scene has no runtime or motion");
+        assert_eq!(descriptor["frames"].as_array().expect("frames array").len(), 0);
+        assert_eq!(descriptor["rendered"], false);
+        assert_eq!(descriptor["dirty"], false);
+        assert_eq!(descriptor["rendered_revision"], Value::Null);
+        assert_eq!(descriptor["rendered_generation"], Value::Null);
+        assert_eq!(descriptor["rendered_at"], Value::Null);
+        assert_eq!(descriptor["preview_ms"], Value::Null);
+        // fps / duration / loop / frame_count still come from runtime_settings() (defaults).
+        assert_eq!(descriptor["fps"], 8);
+        assert_eq!(descriptor["duration_s"].as_f64(), Some(2.0));
+        assert_eq!(descriptor["loop"], true);
+        assert_eq!(descriptor["frame_count"], 16);
+        assert_eq!(descriptor["scene_revision"], 0);
+        assert_eq!(descriptor["scene_generation"], 0);
+
+        // /api/state embeds the same descriptor + a link; diagnostics has a summary.
+        let state_json = state.state_json();
+        assert_eq!(state_json["runtime"], descriptor);
+        assert_eq!(state_json["links"]["runtime"], "/api/runtime");
+        let diagnostics = state.diagnostics_json();
+        assert_eq!(diagnostics["runtime"]["available"], false);
+        assert_eq!(diagnostics["runtime"]["dirty"], false);
+        assert_eq!(diagnostics["runtime"]["frame_count"], 16);
+        assert_eq!(diagnostics["runtime"]["frame_urls"], 0);
+        assert_eq!(diagnostics["runtime"]["rendered"], false);
+        assert_eq!(state.runtime_frame_state(), (false, 0));
+
+        // No preview possible → 422 E_NO_RUNTIME, no render attempted, no log/state change.
+        let mut state = state;
+        let log_len = state.log.len();
+        let before = (state.store.revision(), state.store.generation(), state.store.undo_depth());
+        let config = state.config.clone();
+        let called = std::cell::Cell::new(false);
+        let error = state
+            .runtime_preview_with(&config, |_scene, _out_dir| {
+                called.set(true);
+                Ok(())
+            })
+            .expect_err("minimal scene has no runtime preview");
+        assert!(!called.get(), "render must not be invoked for an unsupported scene");
+        assert_eq!(error.status, 422);
+        assert_eq!(error.code, "E_NO_RUNTIME");
+        assert!(error.message.contains("scene has no runtime or motion"));
+        assert!(error.extra.iter().any(|(key, value)| key == "reason" && value == "scene has no runtime or motion"));
+        assert_eq!(state.log.len(), log_len, "422 E_NO_RUNTIME does not write an audit entry");
+        assert_eq!(
+            (state.store.revision(), state.store.generation(), state.store.undo_depth()),
+            before
+        );
+        assert_eq!(state.state_json()["runtime"]["available"], false);
+    }
+
+    #[test]
+    fn runtime_descriptor_for_orbit_scene_tracks_dirty_frames_and_last_render_metadata() {
+        let scratch = PersistScratch::new("runtime_orbit");
+        let mut state = runtime_state(&scratch, orbit_scene());
+
+        // Freshly loaded previewable scene: available, dirty, no frames yet.
+        let d = state.runtime_json();
+        assert_eq!(d["available"], true);
+        assert_eq!(d["reason"], Value::Null);
+        assert_eq!(d["fps"], 8);
+        assert_eq!(d["duration_s"].as_f64(), Some(2.0));
+        assert_eq!(d["loop"], true);
+        assert_eq!(d["frame_count"], 16);
+        assert_eq!(d["frames"].as_array().expect("frames").len(), 0);
+        assert_eq!(d["rendered"], false);
+        assert_eq!(d["dirty"], true);
+        assert_eq!(d["rendered_revision"], Value::Null);
+        assert_eq!(d["rendered_generation"], Value::Null);
+        assert_eq!(d["rendered_at"], Value::Null);
+        assert_eq!(d["preview_ms"], Value::Null);
+        assert_eq!(d["scene_revision"], 0);
+        assert_eq!(d["scene_generation"], 0);
+
+        // Simulate a successful preview for the current revision/generation.
+        state.runtime_preview.active = true;
+        state.runtime_preview.frame_count = 16;
+        state.runtime_preview.rendered_revision = Some(0);
+        state.runtime_preview.rendered_generation = Some(0);
+        state.runtime_preview.rendered_at = Some("2026-12-17T14:00:00.000Z".to_string());
+        state.runtime_preview.preview_ms = Some(123.5);
+        let d = state.runtime_json();
+        assert_eq!(d["rendered"], true);
+        assert_eq!(d["dirty"], false);
+        let frames: Vec<&str> = d["frames"]
+            .as_array()
+            .expect("frames")
+            .iter()
+            .map(|frame| frame.as_str().expect("frame url"))
+            .collect();
+        assert_eq!(frames.len(), 16);
+        assert_eq!(frames[0], "/files/preview/frame-000.png");
+        assert_eq!(frames[8], "/files/preview/frame-008.png");
+        assert_eq!(frames[15], "/files/preview/frame-015.png");
+        assert_eq!(d["rendered_revision"], 0);
+        assert_eq!(d["rendered_generation"], 0);
+        assert_eq!(d["rendered_at"], "2026-12-17T14:00:00.000Z");
+        assert_eq!(d["preview_ms"], 123.5);
+        assert_eq!(state.runtime_frame_state(), (true, 16));
+
+        // A generation mismatch alone makes the preview stale (safety net even
+        // before/without explicit invalidation): rendered=false, dirty=true, no frames.
+        state.runtime_preview.rendered_generation = Some(1);
+        let d = state.runtime_json();
+        assert_eq!(d["rendered"], false);
+        assert_eq!(d["dirty"], true);
+        assert_eq!(d["frames"].as_array().expect("frames").len(), 0);
+        assert_eq!(d["rendered_revision"], 0);
+        assert_eq!(d["rendered_generation"], 1);
+        assert_eq!(state.runtime_frame_state(), (false, 0));
+
+        // Explicit invalidation (what apply/undo/redo/restore call): active off,
+        // frames empty, last-render metadata kept for diagnostics.
+        state.runtime_preview.rendered_generation = Some(0);
+        assert_eq!(state.runtime_frame_state(), (true, 16));
+        state.invalidate_runtime_preview();
+        assert!(!state.runtime_preview.active);
+        assert_eq!(state.runtime_preview.frame_count, 0);
+        let d = state.runtime_json();
+        assert_eq!(d["rendered"], false);
+        assert_eq!(d["dirty"], true);
+        assert_eq!(d["frames"].as_array().expect("frames").len(), 0);
+        assert_eq!(d["rendered_revision"], 0);
+        assert_eq!(d["rendered_generation"], 0);
+        assert_eq!(d["rendered_at"], "2026-12-17T14:00:00.000Z");
+        assert_eq!(d["preview_ms"], 123.5);
+        assert_eq!(state.runtime_frame_state(), (false, 0));
+
+        // Available via motion alone (no runtime block) → runtime_settings() defaults.
+        let mut motion_only = orbit_scene();
+        motion_only.runtime = None;
+        assert!(motion_only.has_motion());
+        assert!(motion_only.supports_runtime_preview());
+        let state = runtime_state(&PersistScratch::new("runtime_motion_only"), motion_only);
+        let d = state.runtime_json();
+        assert_eq!(d["available"], true);
+        assert_eq!(d["reason"], Value::Null);
+        assert_eq!(d["fps"], 8);
+        assert_eq!(d["duration_s"].as_f64(), Some(2.0));
+        assert_eq!(d["loop"], true);
+        assert_eq!(d["frame_count"], 16);
+        assert_eq!(d["dirty"], true);
+
+        // Runtime block alone (no motion) with custom fps/duration/loop → frame_count 6.
+        let mut runtime_only = minimal_scene();
+        runtime_only.runtime = Some(nx_scene::RuntimeSettings {
+            fps: 4,
+            duration_s: 1.5,
+            looping: false,
+        });
+        assert!(runtime_only.supports_runtime_preview());
+        assert!(!runtime_only.has_motion());
+        let state = runtime_state(&PersistScratch::new("runtime_block_only"), runtime_only);
+        let d = state.runtime_json();
+        assert_eq!(d["available"], true);
+        assert_eq!(d["fps"], 4);
+        assert_eq!(d["duration_s"].as_f64(), Some(1.5));
+        assert_eq!(d["loop"], false);
+        assert_eq!(d["frame_count"], 6);
+        assert_eq!(d["dirty"], true);
+    }
+
+    #[test]
+    fn runtime_preview_with_fake_renderer_success_failure_incomplete_and_state_invariance() {
+        let scratch = PersistScratch::new("runtime_fake");
+        let mut state = runtime_state(&scratch, orbit_scene());
+        let config = state.config.clone();
+        let preview_dir = scratch.out_dir().join("preview");
+        let before_revision = state.store.revision();
+        let before_generation = state.store.generation();
+        let before_log_len = state.log.len();
+        let before_usage = state.usage.clone();
+
+        // ---- success: fake renderer writes all expected frames (no GPU needed)
+        let preview = state
+            .runtime_preview_with(&config, |scene, out_dir| {
+                let count = scene.runtime_settings().frame_count();
+                std::fs::create_dir_all(out_dir).map_err(|error| error.to_string())?;
+                for index in 0..count {
+                    std::fs::write(
+                        out_dir.join(format!("frame-{index:03}.png")),
+                        format!("fake-frame-{index}"),
+                    )
+                    .map_err(|error| error.to_string())?;
+                }
+                Ok(())
+            })
+            .expect("fake preview succeeds");
+        assert_eq!(preview["available"], true);
+        assert_eq!(preview["rendered"], true);
+        assert_eq!(preview["dirty"], false);
+        assert_eq!(preview["frame_count"], 16);
+        assert_eq!(preview["frames"].as_array().expect("frames").len(), 16);
+        assert_eq!(preview["frames"][0], "/files/preview/frame-000.png");
+        assert_eq!(preview["frames"][15], "/files/preview/frame-015.png");
+        assert_eq!(preview["scene_revision"], before_revision);
+        assert_eq!(preview["scene_generation"], before_generation);
+        assert_eq!(preview["rendered_revision"], before_revision);
+        assert_eq!(preview["rendered_generation"], before_generation);
+        assert!(preview["rendered_at"].as_str().expect("rendered_at").ends_with('Z'));
+        assert!(preview["preview_ms"].as_f64().expect("preview_ms") >= 0.0);
+        assert!(preview_dir.join("frame-000.png").is_file());
+        assert!(preview_dir.join("frame-015.png").is_file());
+        assert_eq!(state.runtime_frame_state(), (true, 16));
+
+        // Preview never changes the scene, revision, generation, undo/redo,
+        // checkpoints or usage; only one `runtime.preview` audit entry is added.
+        assert_eq!(state.store.revision(), before_revision);
+        assert_eq!(state.store.generation(), before_generation);
+        assert_eq!(state.store.undo_depth(), 0);
+        assert!(!state.store.can_undo());
+        assert!(!state.store.can_redo());
+        assert_eq!(state.usage, before_usage);
+        assert!(state.checkpoints.is_empty());
+        assert_eq!(state.log.len(), before_log_len + 1);
+        let entry = state.log.last().expect("audit entry");
+        assert_eq!(entry.event, "runtime.preview");
+        assert_eq!(entry.level, "info");
+        assert_eq!(entry.revision, Some(before_revision));
+        assert_eq!(entry.generation, Some(before_generation));
+        assert!(entry.render_ms.is_some());
+        assert!(entry.message.contains("16"));
+        assert_eq!(state.state_json()["runtime"]["rendered"], true);
+        assert_eq!(state.state_json()["runtime"]["frames"].as_array().expect("frames").len(), 16);
+        let diagnostics = state.diagnostics_json();
+        assert_eq!(diagnostics["runtime"]["rendered"], true);
+        assert_eq!(diagnostics["runtime"]["dirty"], false);
+        assert_eq!(diagnostics["runtime"]["frame_urls"], 16);
+        assert_eq!(diagnostics["runtime"]["preview_ms"], preview["preview_ms"]);
+
+        // ---- failure: old frames are cleared, E_RUNTIME_RENDER, state unchanged
+        let log_len_before_failure = state.log.len();
+        let error = state
+            .runtime_preview_with(&config, |_scene, _out_dir| {
+                Err("simulated renderer failure (GPU lost)".to_string())
+            })
+            .expect_err("fake failure must surface as E_RUNTIME_RENDER");
+        assert_eq!(error.status, 500);
+        assert_eq!(error.code, "E_RUNTIME_RENDER");
+        assert!(error.message.contains("simulated renderer failure"));
+        assert!(error
+            .extra
+            .iter()
+            .any(|(key, value)| key == "detail" && value.as_str().unwrap_or("").contains("simulated renderer failure")));
+        assert!(!preview_dir.join("frame-000.png").exists(), "old frames must be cleared before/after a failed bake");
+        let d = state.runtime_json();
+        assert_eq!(d["rendered"], false);
+        assert_eq!(d["dirty"], true);
+        assert_eq!(d["frames"].as_array().expect("frames").len(), 0);
+        assert_eq!(d["rendered_revision"], before_revision, "last successful render metadata is kept");
+        assert_eq!(d["rendered_generation"], before_generation);
+        assert!(d["preview_ms"].as_f64().is_some());
+        assert_eq!(state.runtime_frame_state(), (false, 0));
+        assert_eq!(state.log.len(), log_len_before_failure + 1);
+        let entry = state.log.last().expect("failure audit entry");
+        assert_eq!(entry.event, "runtime.preview_failed");
+        assert_eq!(entry.level, "warn");
+        assert!(entry.message.contains("simulated renderer failure"));
+        assert_eq!(state.store.revision(), before_revision);
+        assert_eq!(state.store.generation(), before_generation);
+        assert_eq!(state.store.undo_depth(), 0);
+        assert_eq!(state.usage, before_usage);
+
+        // ---- incomplete frame set (renderer "succeeds" but writes too few frames)
+        let error = state
+            .runtime_preview_with(&config, |_scene, out_dir| {
+                std::fs::create_dir_all(out_dir).map_err(|error| error.to_string())?;
+                for index in 0..3u32 {
+                    std::fs::write(out_dir.join(format!("frame-{index:03}.png")), b"x")
+                        .map_err(|error| error.to_string())?;
+                }
+                Ok(())
+            })
+            .expect_err("incomplete frame set must fail");
+        assert_eq!(error.code, "E_RUNTIME_RENDER");
+        assert!(error.message.contains("frame-003.png"), "message should name the missing frame: {}", error.message);
+        assert_eq!(state.runtime_json()["dirty"], true);
+        assert!(!preview_dir.join("frame-000.png").exists(), "partial frames must be cleaned up on failure");
+        assert_eq!(state.log.last().expect("last").event, "runtime.preview_failed");
+
+        // ---- unsupported scene never invokes the renderer and never logs
+        let mut minimal = runtime_state(&PersistScratch::new("runtime_fake_minimal"), minimal_scene());
+        let minimal_config = minimal.config.clone();
+        let minimal_log_len = minimal.log.len();
+        let called = std::cell::Cell::new(false);
+        let error = minimal
+            .runtime_preview_with(&minimal_config, |_scene, _out_dir| {
+                called.set(true);
+                Ok(())
+            })
+            .expect_err("minimal scene has no runtime preview");
+        assert_eq!(error.status, 422);
+        assert_eq!(error.code, "E_NO_RUNTIME");
+        assert!(!called.get());
+        assert_eq!(minimal.log.len(), minimal_log_len);
+    }
+
+    #[test]
+    fn runtime_preview_frames_are_not_persisted_and_resume_starts_dirty() {
+        let scratch = PersistScratch::new("runtime_persist");
+        // Persistence enabled (no --no-persist) against the scratch state file.
+        let args = persistence_args(&scratch, &[]);
+        let args_ref: Vec<&str> = args.iter().map(String::as_str).collect();
+        let mut state = StudioState::new(
+            Arc::new(config_for(EnvInputs::default(), &args_ref)),
+            SceneStore::new(orbit_scene()),
+        );
+        state.init_persistence();
+        assert!(state.persist_now("startup"));
+
+        // Fake preview success, then persist: the state file must contain the
+        // audit log but no preview metadata / frame URLs / preview dir.
+        let config = state.config.clone();
+        state
+            .runtime_preview_with(&config, |scene, out_dir| {
+                std::fs::create_dir_all(out_dir).map_err(|error| error.to_string())?;
+                for index in 0..scene.runtime_settings().frame_count() {
+                    std::fs::write(out_dir.join(format!("frame-{index:03}.png")), b"fake")
+                        .map_err(|error| error.to_string())?;
+                }
+                Ok(())
+            })
+            .expect("fake preview");
+        assert_eq!(state.runtime_json()["rendered"], true);
+        assert!(state.persist_now("test"));
+
+        let text = std::fs::read_to_string(scratch.state_file()).expect("read state file");
+        assert!(text.contains("runtime.preview"), "audit log may persist the runtime.preview entry");
+        assert!(!text.contains("rendered_revision"), "preview metadata must not be persisted: {text}");
+        assert!(!text.contains("preview_ms"));
+        assert!(!text.contains("frame-000.png"), "frame URLs must not be persisted: {text}");
+        assert!(!text.contains("/files/preview/"));
+        let saved = persistence::load_state(&scratch.state_file()).expect("persisted state loads");
+        assert_eq!(saved.scene.revision, 0);
+        assert_eq!(saved.usage.requests, 0);
+
+        // Resume with the same state file: scene is restored, the preview is
+        // NOT (new process → dirty=true, frames=[], no last-render metadata).
+        let mut resumed = StudioState::new(
+            Arc::new(config_for(EnvInputs::default(), &args_ref)),
+            SceneStore::new(minimal_scene()),
+        );
+        // Fake old frames left on disk from the previous process: they must not
+        // count as a valid preview after resume (frame validity is in-memory).
+        let _ = std::fs::create_dir_all(scratch.out_dir().join("preview"));
+        let _ = std::fs::write(scratch.out_dir().join("preview").join("frame-000.png"), b"stale");
+        resumed.init_persistence();
+        assert!(resumed.persistence.resumed_on_start);
+        assert_eq!(resumed.store.revision(), 0);
+        assert_eq!(resumed.store.generation(), 0);
+        let d = resumed.runtime_json();
+        assert_eq!(d["available"], true, "orbit scene has runtime/motion after resume");
+        assert_eq!(d["rendered"], false);
+        assert_eq!(d["dirty"], true);
+        assert_eq!(d["frames"].as_array().expect("frames").len(), 0);
+        assert_eq!(d["rendered_revision"], Value::Null);
+        assert_eq!(d["rendered_generation"], Value::Null);
+        assert_eq!(d["rendered_at"], Value::Null);
+        assert_eq!(d["preview_ms"], Value::Null);
+        assert_eq!(resumed.runtime_frame_state(), (false, 0));
+        // The audit log was restored (including the old runtime.preview entry),
+        // but that never implies valid frames.
+        assert!(resumed.log.iter().any(|entry| entry.event == "runtime.preview"));
     }
 }
