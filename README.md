@@ -80,6 +80,8 @@ Walkthrough: [docs/nx/USER_GUIDE.md](docs/nx/USER_GUIDE.md).
 
 Fork discipline: Bevy lives under the original `crates/bevy_*`; our code is `crates/nx_*`, `apps/studio`, and docs. We do not modify Bevy crates; sync to upstream releases as needed.
 
+Active CI is only [`.github/workflows/nx.yml`](.github/workflows/nx.yml). The upstream Bevy CI/automation workflows are preserved for reference under `.github/bevy-workflows/` but are **inactive** (moved out of `.github/workflows/`) so this fork's pushes do not run Bevy's release/docs/example jobs.
+
 ---
 
 ## Quick verification
