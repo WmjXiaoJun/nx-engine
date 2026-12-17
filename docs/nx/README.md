@@ -39,6 +39,11 @@ node smoke-test.mjs                            # 56 assertions against the mock 
 cargo run -p nx_studio_server --bin nx-studio-server -- --port 4180
 # then open http://127.0.0.1:4180/ ; set DEEPSEEK_API_KEY in the server environment for real DeepSeek
 # (never put the key in project files); contract smoke: crates/nx_studio_server/scripts/smoke.ps1
+
+# Easiest: one-command launcher (builds if needed, starts server, opens browser; -NoKey = offline mock)
+.\start-studio.ps1            # loads DSH's DEEPSEEK_API_KEY into the server env if present (never printed/stored)
+.\start-studio.ps1 -NoKey     # force offline mock mode
+.\start-studio.ps1 -Stop      # stop the launcher-started server
 ```
 
 ## Crates (P0)
@@ -55,8 +60,9 @@ cargo run -p nx_studio_server --bin nx-studio-server -- --port 4180
 - `apps/studio` — thin four-pane Studio web prototype with a mock API.
 - `nx_studio_server` — real HTTP backend for Studio (same four endpoints; `nx-studio-server`).
 - `nx_gguf` — zero-dependency GGUF v2/v3 reader: metadata, tensor directory, on-demand dequantization (F32/F16/Q4_0/Q8_0) and architecture/tokenizer metadata helpers.
+- `nx_llm_local` — **interface-only** local LLM provider placeholder (`LocalProvider` + planned model catalogue; `chat_stream` returns structured `UnsupportedCapability`; no runtime/tests in this phase).
 
-See `docs/nx/KNOWN_ISSUES.md` for the P0 triage list and `docs/nx/P0_REPORT.md` for the phase report.
+See `docs/nx/KNOWN_ISSUES.md` for the known-issues list, `docs/nx/P0_REPORT.md` / `P1_REPORT.md` / `P2_REPORT.md` for phase reports, and **`docs/nx/USER_GUIDE.md`** for the hands-on Studio v2 walkthrough. The current full design baseline is the workspace-root **`DESIGN_V4.md`** (with RFC-0004 Studio API and RFC-0005 local-LLM interface).
 
 ## Fork discipline
 
@@ -64,9 +70,10 @@ See `docs/nx/KNOWN_ISSUES.md` for the P0 triage list and `docs/nx/P0_REPORT.md` 
 - `nx_*` crates must stay free of OS/clock/filesystem dependencies unless the crate is explicitly a host adapter (`nx_cli`, `nx_bevy_render`, future `nx_gateway`).
 - Sync with upstream at every Bevy release; keep `base_bevy` recorded in engine releases.
 
-## Next (P0 → P1)
+## Next (P2 → P3, see DESIGN_V4.md)
 
-- `nx_llm_compute`: LLM compute kernels on Bevy's RenderDevice (shared device), chunked scheduling + async readback (spike first).
-- `nx_llm_agent` + `nx_proto`: tool registry (`spec/read/edit/run/tx`), GBNF-constrained tool calls, BRP/MCP surface.
-- `apps/studio`: tiny four-pane Studio (viewport, prompt, change review, status) as a web app.
-- Image diff tool (`nx diff` for frames), model catalog/roles/router, Gateway, wasm build + browser check.
+- P2-1: runtime loop (Play/Pause/Step), camera/render improvements, scene save/load + persistent checkpoints, minimal diagnostics.
+- P2-2: asset pipeline (glTF/textures/audio/fonts), animation, audio, runtime UI, 2D/VFX.
+- P2-3: scripting VM, physics, navigation/classic AI, native build, replay; model catalog/roles/router/Gateway/cost ledger.
+- P3: wasm build + browser verification, CI on GitHub, record/replay + agent evals.
+- Local LLM (optional, per user: interface only this phase): see RFC-0005 — Q8_0 Qwen2.5-0.5B on the shared RenderDevice first, then Q4_K etc.

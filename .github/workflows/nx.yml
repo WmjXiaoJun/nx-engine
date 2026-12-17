@@ -37,7 +37,7 @@ jobs:
         with:
           workspaces: "."
       - name: Test nx core crates
-        run: cargo test -q -p nx_llm_api -p nx_llm_provider_openai -p nx_scene -p nx_commands -p nx_cli -p nx_image_diff -p nx_gguf
+        run: cargo test -q -p nx_llm_api -p nx_llm_provider_openai -p nx_scene -p nx_commands -p nx_cli -p nx_image_diff -p nx_gguf -p nx_llm_local
       - name: CLI smoke test (validate + dry-run apply + diff)
         shell: bash
         run: |
