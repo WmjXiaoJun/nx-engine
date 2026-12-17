@@ -1,0 +1,17 @@
+[package]
+name = "nx_llm_local"
+version = "0.1.0"
+edition = "2024"
+license = "MIT OR Apache-2.0"
+description = "Local LLM runtime interface (interface-only placeholder): LocalProvider over nx_llm_api, planned wgpu runtime on nx_gguf + Bevy RenderDevice"
+publish = false
+
+[lib]
+name = "nx_llm_local"
+path = "src/lib.rs"
+
+[dependencies]
+nx_llm_api = { path = "../nx_llm_api" }
+nx_gguf = { path = "../nx_gguf" }
+async-trait = "0.1"
+serde_json = "1"
