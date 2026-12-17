@@ -1,24 +1,43 @@
-//! Request body validation for `/api/prompt` and `/api/apply`.
+//! Request body validation for the Studio v2 API.
 //!
-//! Mirrors the contract in `apps/studio/README.md` §6.3/§6.4: friendly 400s for
-//! request-shape problems, `CommandBatch::parse` as the single source of truth
-//! for op shapes, and `E_DRY_RUN` for `dry_run: true` on `/api/apply`.
+//! Mirrors the contract in `apps/studio/README.md` §6 plus the v2 endpoints:
+//!
+//! * `POST /api/prompt` — exactly `{"text": "..."}`;
+//! * `POST /api/apply` — `{"batch": {...}, "prompt"?}` or
+//!   `{"ops": [...], "expected_revision"?, "expected_generation"?, "dry_run"?, "prompt"?}`;
+//! * `POST /api/checkpoint` — optional `{"label": "..."}`;
+//! * `POST /api/restore` — `{"id": "cp-..."}`;
+//! * `POST /api/model` — `{"id": "mock" | "deepseek/..." | ...}`.
+//!
+//! `CommandBatch::parse` stays the single source of truth for op shapes;
+//! `expected_revision` / `expected_generation` are validated here for friendly
+//! 400s with a `path`, and integral floats (`3.0`, which JS treats as an
+//! integer but serde's `u64` rejects) are normalised before parsing.
 
 use nx_commands::{code, Command, CommandBatch};
 use serde_json::{json, Value};
 
-use crate::config::{MAX_OPS, MAX_PROMPT_CHARS};
+use crate::config::{
+    MAX_CHECKPOINT_LABEL_CHARS, MAX_MODEL_ID_CHARS, MAX_OPS, MAX_PROMPT_CHARS,
+};
 use crate::error::StudioError;
 
-const BATCH_HINT: &str = r#"expected {"expected_revision": <n?>, "dry_run": <bool?>, "ops": [{"op": "..."}]}"#;
+const BATCH_HINT: &str = r#"expected {"expected_revision": <n?>, "expected_generation": <n?>, "dry_run": <bool?>, "ops": [{"op": "..."}]}"#;
 
 /// A validated `/api/apply` submission.
 #[derive(Clone, Debug)]
 pub struct ApplyRequest {
-    /// Parsed command batch (with `dry_run == false`).
+    /// Parsed command batch (with `dry_run == false`; `expected_generation` preserved when given).
     pub batch: CommandBatch,
     /// Optional source prompt recorded in the audit log.
     pub prompt: Option<String>,
+}
+
+/// A validated `/api/checkpoint` request.
+#[derive(Clone, Debug, Default)]
+pub struct CheckpointRequest {
+    /// Optional human label (trimmed; `None` → server default label).
+    pub label: Option<String>,
 }
 
 /// Parses an unsigned integer that may arrive as `1` or `1.0` (JSON number).
@@ -69,34 +88,50 @@ pub fn parse_prompt_body(value: &Value) -> Result<String, StudioError> {
 /// Validates a `/api/apply` body.
 ///
 /// Accepted shapes (never mixed):
-/// * `{"batch": {"expected_revision"?, "dry_run"?, "ops": [...]}, "prompt"?}`
-/// * `{"ops": [...], "expected_revision"?, "dry_run"?, "prompt"?}`
+/// * `{"batch": {"expected_revision"?, "expected_generation"?, "dry_run"?, "ops": [...]}, "prompt"?}`
+/// * `{"ops": [...], "expected_revision"?, "expected_generation"?, "dry_run"?, "prompt"?}`
 ///
 /// The returned [`CommandBatch`] always has `dry_run == false`; a `dry_run:
 /// true` request is rejected with `400 E_DRY_RUN` (preview lives in
-/// `/api/prompt`).
+/// `/api/prompt`). `expected_generation` is optional and passed through to
+/// `CommandBatch`; when present it is a strict, monotonic CAS guard in
+/// `SceneStore::apply` (`C_GENERATION`, 409).
 pub fn parse_apply_body(value: &Value) -> Result<ApplyRequest, StudioError> {
     let object = value.as_object().ok_or_else(|| {
         StudioError::bad_request("请求体必须是 JSON 对象")
             .hint(r#"{"batch": {"expected_revision": 0, "dry_run": false, "ops": [...]}} 或 {"ops": [...]}"#)
     })?;
+    const TOP_KEYS: [&str; 6] = [
+        "batch",
+        "ops",
+        "expected_revision",
+        "expected_generation",
+        "dry_run",
+        "prompt",
+    ];
     for key in object.keys() {
-        if !matches!(key.as_str(), "batch" | "ops" | "expected_revision" | "dry_run" | "prompt") {
+        if !TOP_KEYS.contains(&key.as_str()) {
             return Err(StudioError::new(400, code::PARSE, format!("未知字段 '{key}'"))
-                .hint("允许的顶层字段：batch / ops / expected_revision / dry_run / prompt"));
+                .hint("允许的顶层字段：batch / ops / expected_revision / expected_generation / dry_run / prompt"));
         }
     }
 
     let mut raw_batch: Value;
     if let Some(batch) = object.get("batch") {
-        if object.contains_key("ops") || object.contains_key("expected_revision") || object.contains_key("dry_run") {
-            return Err(StudioError::bad_request("不能同时提供 batch 与 ops / expected_revision / dry_run")
-                .hint(r#"二选一：{"batch": {...}} 或 {"ops": [...], "expected_revision": 0}"#));
+        if object.contains_key("ops")
+            || object.contains_key("expected_revision")
+            || object.contains_key("expected_generation")
+            || object.contains_key("dry_run")
+        {
+            return Err(StudioError::bad_request(
+                "不能同时提供 batch 与 ops / expected_revision / expected_generation / dry_run",
+            )
+            .hint(r#"二选一：{"batch": {...}} 或 {"ops": [...], "expected_revision": 0, "expected_generation": 0}"#));
         }
         raw_batch = batch.clone();
     } else {
         let mut map = serde_json::Map::new();
-        for key in ["ops", "expected_revision", "dry_run"] {
+        for key in ["ops", "expected_revision", "expected_generation", "dry_run"] {
             if let Some(field) = object.get(key) {
                 map.insert(key.to_string(), field.clone());
             }
@@ -108,9 +143,12 @@ pub fn parse_apply_body(value: &Value) -> Result<ApplyRequest, StudioError> {
         StudioError::new(400, code::PARSE, "batch 必须是 JSON 对象").hint(BATCH_HINT)
     })?;
     for key in batch_object.keys() {
-        if !matches!(key.as_str(), "expected_revision" | "dry_run" | "ops") {
+        if !matches!(
+            key.as_str(),
+            "expected_revision" | "expected_generation" | "dry_run" | "ops"
+        ) {
             return Err(StudioError::new(400, code::PARSE, format!("批次包含未知字段 '{key}'"))
-                .hint("批次字段：expected_revision / dry_run / ops"));
+                .hint("批次字段：expected_revision / expected_generation / dry_run / ops"));
         }
     }
 
@@ -129,9 +167,9 @@ pub fn parse_apply_body(value: &Value) -> Result<ApplyRequest, StudioError> {
     }
 
     // Validated here for a friendly 400 + `path`; `CommandBatch::parse` below
-    // performs the authoritative parse of the same field. JS treats `3.0` as
-    // an integer, while serde's `u64` does not, so an integral float is
-    // normalised to an integer before parsing.
+    // performs the authoritative parse of the same fields. JS treats `3.0` as
+    // an integer, while serde's `u64` does not, so integral floats are
+    // normalised to integers before parsing.
     let expected_revision = match batch_object.get("expected_revision") {
         None | Some(Value::Null) => None,
         Some(value) => Some(json_u64(value).ok_or_else(|| {
@@ -140,6 +178,16 @@ pub fn parse_apply_body(value: &Value) -> Result<ApplyRequest, StudioError> {
     };
     let expected_revision_was_float = matches!(
         batch_object.get("expected_revision"),
+        Some(Value::Number(number)) if number.as_u64().is_none()
+    );
+    let expected_generation = match batch_object.get("expected_generation") {
+        None | Some(Value::Null) => None,
+        Some(value) => Some(json_u64(value).ok_or_else(|| {
+            StudioError::new(400, code::PARSE, "expected_generation 必须是非负整数").path("expected_generation")
+        })?),
+    };
+    let expected_generation_was_float = matches!(
+        batch_object.get("expected_generation"),
         Some(Value::Number(number)) if number.as_u64().is_none()
     );
     let dry_run = match batch_object.get("dry_run") {
@@ -166,15 +214,22 @@ pub fn parse_apply_body(value: &Value) -> Result<ApplyRequest, StudioError> {
         return Err(StudioError::dry_run());
     }
 
-    if expected_revision_was_float {
-        if let (Some(revision), Value::Object(map)) = (expected_revision, &mut raw_batch) {
-            map.insert("expected_revision".to_string(), json!(revision));
+    if let Value::Object(map) = &mut raw_batch {
+        if expected_revision_was_float {
+            if let Some(revision) = expected_revision {
+                map.insert("expected_revision".to_string(), json!(revision));
+            }
+        }
+        if expected_generation_was_float {
+            if let Some(generation) = expected_generation {
+                map.insert("expected_generation".to_string(), json!(generation));
+            }
         }
     }
 
     let raw_text = serde_json::to_string(&raw_batch)
         .map_err(|error| StudioError::new(400, code::PARSE, format!("无法序列化批次：{error}")))?;
-    let batch = CommandBatch::parse(&raw_text).map_err(|error| StudioError::from_command(&error, 0))?;
+    let batch = CommandBatch::parse(&raw_text).map_err(|error| StudioError::from_command(&error, 0, 0))?;
 
     let prompt = match object.get("prompt") {
         None | Some(Value::Null) => None,
@@ -198,9 +253,86 @@ pub fn parse_apply_body(value: &Value) -> Result<ApplyRequest, StudioError> {
     Ok(ApplyRequest { batch, prompt })
 }
 
+/// Validates `POST /api/checkpoint`: body optional; `{"label": "..."}` only.
+pub fn parse_checkpoint_body(value: Option<&Value>) -> Result<CheckpointRequest, StudioError> {
+    let Some(value) = value else {
+        return Ok(CheckpointRequest::default());
+    };
+    let object = value.as_object().ok_or_else(|| {
+        StudioError::bad_request("请求体必须是 JSON 对象")
+            .hint(r#"{"label": "可选标签"} 或留空/{}"#)
+    })?;
+    for key in object.keys() {
+        if key != "label" {
+            return Err(StudioError::bad_request(format!("未知字段 '{key}'"))
+                .hint(r#"只接受 {"label": "..."}（label 可省略）"#));
+        }
+    }
+    let label = match object.get("label") {
+        None | Some(Value::Null) => None,
+        Some(Value::String(text)) => {
+            let length = text.chars().count();
+            if length > MAX_CHECKPOINT_LABEL_CHARS {
+                return Err(StudioError::bad_request(format!(
+                    "label 过长：{length} > {MAX_CHECKPOINT_LABEL_CHARS} 字符"
+                )));
+            }
+            let trimmed = text.trim();
+            if trimmed.is_empty() {
+                None
+            } else {
+                Some(trimmed.to_string())
+            }
+        }
+        Some(_) => return Err(StudioError::bad_request("label 必须是字符串")),
+    };
+    Ok(CheckpointRequest { label })
+}
+
+/// Shared validation for `{"id": "..."}` bodies (`/api/restore`, `/api/model`).
+fn parse_id_body(value: &Value, what: &str, example: &str) -> Result<String, StudioError> {
+    let object = value
+        .as_object()
+        .ok_or_else(|| StudioError::bad_request("请求体必须是 JSON 对象").hint(example))?;
+    for key in object.keys() {
+        if key != "id" {
+            return Err(StudioError::bad_request(format!("未知字段 '{key}'"))
+                .hint(format!("{what} 只接受 {{\"id\": \"...\"}}")));
+        }
+    }
+    let raw = object
+        .get("id")
+        .ok_or_else(|| StudioError::bad_request("缺少必填字段 'id'").hint(example))?;
+    let id = raw
+        .as_str()
+        .ok_or_else(|| StudioError::bad_request("id 必须是字符串").hint(example))?;
+    let trimmed = id.trim();
+    if trimmed.is_empty() {
+        return Err(StudioError::bad_request("id 不能为空").hint(example));
+    }
+    let length = trimmed.chars().count();
+    if length > MAX_MODEL_ID_CHARS {
+        return Err(StudioError::bad_request(format!(
+            "id 过长：{length} > {MAX_MODEL_ID_CHARS} 字符"
+        )));
+    }
+    Ok(trimmed.to_string())
+}
+
+/// Validates `POST /api/restore`: `{"id": "cp-..."}`.
+pub fn parse_restore_body(value: &Value) -> Result<String, StudioError> {
+    parse_id_body(value, "restore", r#"{"id": "cp-1"}（id 来自 GET /api/scene 的 checkpoints）"#)
+}
+
+/// Validates `POST /api/model`: `{"id": "..."}`.
+pub fn parse_model_body(value: &Value) -> Result<String, StudioError> {
+    parse_id_body(value, "model", r#"{"id": "mock"} 或 {"id": "deepseek/deepseek-flash"}（id 来自 GET /api/models）"#)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+    use serde_json::json;
 
     fn apply(value: Value) -> Result<ApplyRequest, StudioError> {
         parse_apply_body(&value)
@@ -230,20 +362,74 @@ mod tests {
         let wrapped = apply(json!({"batch": {"expected_revision": 0, "dry_run": false, "ops": ops}, "prompt": "warm"}))
             .expect("wrapped batch");
         assert_eq!(wrapped.batch.expected_revision, Some(0));
+        assert_eq!(wrapped.batch.expected_generation, None);
         assert_eq!(wrapped.batch.ops.len(), 1);
         assert_eq!(wrapped.prompt.as_deref(), Some("warm"));
 
         let flat = apply(json!({"ops": ops, "expected_revision": 2})).expect("flat batch");
         assert_eq!(flat.batch.expected_revision, Some(2));
+        assert_eq!(flat.batch.expected_generation, None);
         assert!(!flat.batch.dry_run);
         assert_eq!(flat.prompt, None);
 
         let empty = apply(json!({"ops": []})).expect("empty ops batch is allowed");
         assert!(empty.batch.ops.is_empty());
         assert_eq!(empty.batch.expected_revision, None);
+        assert_eq!(empty.batch.expected_generation, None);
 
         let float_revision = apply(json!({"ops": ops, "expected_revision": 3.0})).expect("integral float");
         assert_eq!(float_revision.batch.expected_revision, Some(3));
+    }
+
+    #[test]
+    fn apply_accepts_expected_generation_in_both_shapes() {
+        let ops = json!([{"op": "rename", "id": "hero_cube", "name": "Ember Cube"}]);
+        let flat = apply(json!({"ops": ops, "expected_revision": 1, "expected_generation": 4}))
+            .expect("flat with generation");
+        assert_eq!(flat.batch.expected_revision, Some(1));
+        assert_eq!(flat.batch.expected_generation, Some(4));
+
+        let wrapped = apply(json!({"batch": {"expected_revision": 1, "expected_generation": 4, "ops": ops}}))
+            .expect("wrapped with generation");
+        assert_eq!(wrapped.batch.expected_revision, Some(1));
+        assert_eq!(wrapped.batch.expected_generation, Some(4));
+
+        // Integral floats are normalised for both CAS fields.
+        let floats = apply(json!({"ops": ops, "expected_revision": 2.0, "expected_generation": 5.0}))
+            .expect("integral floats");
+        assert_eq!(floats.batch.expected_revision, Some(2));
+        assert_eq!(floats.batch.expected_generation, Some(5));
+
+        // Only generation is allowed without revision.
+        let only_generation = apply(json!({"ops": ops, "expected_generation": 0})).expect("generation only");
+        assert_eq!(only_generation.batch.expected_revision, None);
+        assert_eq!(only_generation.batch.expected_generation, Some(0));
+
+        // null is treated as absent for both guards.
+        let nulls = apply(json!({"ops": [], "expected_revision": null, "expected_generation": null}))
+            .expect("nulls are absent");
+        assert_eq!(nulls.batch.expected_revision, None);
+        assert_eq!(nulls.batch.expected_generation, None);
+    }
+
+    #[test]
+    fn apply_rejects_bad_expected_generation_with_parse_errors() {
+        let error = apply(json!({"ops": [], "expected_generation": -1})).unwrap_err();
+        assert_eq!(error.code, "C_PARSE");
+        assert_eq!(error.status, 400);
+        assert_eq!(error.path.as_deref(), Some("expected_generation"));
+
+        let error = apply(json!({"ops": [], "expected_generation": "0"})).unwrap_err();
+        assert_eq!(error.code, "C_PARSE");
+        assert_eq!(error.path.as_deref(), Some("expected_generation"));
+
+        let error = apply(json!({"ops": [], "expected_generation": 1.5})).unwrap_err();
+        assert_eq!(error.code, "C_PARSE");
+        assert_eq!(error.path.as_deref(), Some("expected_generation"));
+
+        let error = apply(json!({"ops": [], "expected_generation": true})).unwrap_err();
+        assert_eq!(error.code, "C_PARSE");
+        assert_eq!(error.path.as_deref(), Some("expected_generation"));
     }
 
     #[test]
@@ -256,6 +442,9 @@ mod tests {
         let error = apply(json!({"batch": {"ops": []}, "expected_revision": 0})).unwrap_err();
         assert_eq!(error.code, "E_BAD_REQUEST");
 
+        let error = apply(json!({"batch": {"ops": []}, "expected_generation": 0})).unwrap_err();
+        assert_eq!(error.code, "E_BAD_REQUEST");
+
         let error = apply(json!({"batch": {"ops": []}, "nope": 1})).unwrap_err();
         assert_eq!(error.code, "C_PARSE");
         assert_eq!(error.status, 400);
@@ -263,6 +452,9 @@ mod tests {
         let error = apply(json!({"batch": {"ops": [], "nope": true}})).unwrap_err();
         assert_eq!(error.code, "C_PARSE");
         assert_eq!(error.status, 400);
+
+        let error = apply(json!({"ops": [], "expected_generation": 1, "nope": 2})).unwrap_err();
+        assert_eq!(error.code, "C_PARSE");
 
         let error = apply(json!({"batch": []})).unwrap_err();
         assert_eq!(error.code, "C_PARSE");
@@ -335,5 +527,49 @@ mod tests {
 
         let null_revision = apply(json!({"ops": [], "expected_revision": null})).unwrap();
         assert_eq!(null_revision.batch.expected_revision, None);
+    }
+
+    #[test]
+    fn checkpoint_body_is_optional_with_optional_label() {
+        assert_eq!(parse_checkpoint_body(None).unwrap().label, None);
+        assert_eq!(parse_checkpoint_body(Some(&json!({}))).unwrap().label, None);
+        assert_eq!(parse_checkpoint_body(Some(&json!({"label": null}))).unwrap().label, None);
+        assert_eq!(parse_checkpoint_body(Some(&json!({"label": "  before edit  "}))).unwrap().label.as_deref(), Some("before edit"));
+        assert_eq!(parse_checkpoint_body(Some(&json!({"label": "   "}))).unwrap().label, None);
+
+        let error = parse_checkpoint_body(Some(&json!({"label": 3}))).unwrap_err();
+        assert_eq!(error.code, "E_BAD_REQUEST");
+        let error = parse_checkpoint_body(Some(&json!({"label": "x", "extra": 1}))).unwrap_err();
+        assert_eq!(error.code, "E_BAD_REQUEST");
+        let error = parse_checkpoint_body(Some(&json!([]))).unwrap_err();
+        assert_eq!(error.code, "E_BAD_REQUEST");
+        let long = "a".repeat(MAX_CHECKPOINT_LABEL_CHARS + 1);
+        let error = parse_checkpoint_body(Some(&json!({"label": long}))).unwrap_err();
+        assert_eq!(error.code, "E_BAD_REQUEST");
+        assert!(error.message.contains("label 过长"));
+        let max = "a".repeat(MAX_CHECKPOINT_LABEL_CHARS);
+        assert_eq!(parse_checkpoint_body(Some(&json!({"label": max}))).unwrap().label.unwrap().len(), MAX_CHECKPOINT_LABEL_CHARS);
+    }
+
+    #[test]
+    fn restore_and_model_bodies_require_a_single_id() {
+        assert_eq!(parse_restore_body(&json!({"id": "cp-1"})).unwrap(), "cp-1");
+        assert_eq!(parse_restore_body(&json!({"id": "  cp-2  "})).unwrap(), "cp-2");
+        assert_eq!(parse_model_body(&json!({"id": "deepseek/deepseek-v4-pro"})).unwrap(), "deepseek/deepseek-v4-pro");
+
+        for (value, expected) in [
+            (json!({}), "E_BAD_REQUEST"),
+            (json!({"id": ""}), "E_BAD_REQUEST"),
+            (json!({"id": "   "}), "E_BAD_REQUEST"),
+            (json!({"id": 3}), "E_BAD_REQUEST"),
+            (json!({"id": "cp-1", "extra": 1}), "E_BAD_REQUEST"),
+            (json!([]), "E_BAD_REQUEST"),
+            (json!({"id": "a".repeat(MAX_MODEL_ID_CHARS + 1)}), "E_BAD_REQUEST"),
+        ] {
+            let error = parse_restore_body(&value).unwrap_err();
+            assert_eq!(error.code, expected, "value: {value}");
+            let error = parse_model_body(&value).unwrap_err();
+            assert_eq!(error.code, expected, "value: {value}");
+        }
     }
 }

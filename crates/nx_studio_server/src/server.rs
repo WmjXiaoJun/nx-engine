@@ -1,12 +1,20 @@
-//! Minimal std-only HTTP/1.1 server for NX Studio v0.
+//! Minimal std-only HTTP/1.1 server for NX Studio v2.
 //!
 //! No web framework is added to the Bevy workspace: one thread per connection
 //! reads a single request (`Content-Length` bodies only, 64 KiB cap), routes it
 //! through the handlers below, writes one response and closes the connection.
 //! The route table, status codes, headers and JSON shapes follow
-//! `apps/studio/README.md` §6 so the untouched `apps/studio` frontend works
-//! against the real engine (with `media` omitted — the UI falls back to
-//! `files`; see the crate README).
+//! `apps/studio/README.md` §6 plus the v2 endpoints:
+//!
+//! * v0/P1: `GET /api/state`, `POST /api/prompt`, `POST /api/apply`,
+//!   `POST /api/undo`, `GET /files/{before,after,diff}.png`, static files;
+//! * v2: `GET /api/scene`, `POST /api/redo`, `POST /api/checkpoint`,
+//!   `POST /api/restore`, `GET /api/models`, `POST /api/model`, `GET /api/usage`.
+//!
+//! Every state-returning mutating endpoint returns the P1 top-level state
+//! fields **and** an identical nested `state` object, so both the P1 frontend
+//! (`applyServerState(payload)`) and the v2 contract (`{ state, outcome }` /
+//! `{ state, checkpoint }`) work unchanged.
 
 use std::io::{ErrorKind, Read, Write};
 use std::net::{Ipv4Addr, SocketAddr, TcpListener, TcpStream};
@@ -18,11 +26,14 @@ use nx_llm_api::Usage;
 use nx_scene::Scene;
 use serde_json::{json, Value};
 
-use crate::body::{parse_apply_body, parse_prompt_body};
+use crate::body::{
+    parse_apply_body, parse_checkpoint_body, parse_model_body, parse_prompt_body, parse_restore_body,
+};
 use crate::config::{
     Config, MAX_ATTEMPTS, MAX_BODY_BYTES, MAX_HEADER_BYTES, SERVER_VERSION, WARM_BATCH_LABEL,
 };
 use crate::error::StudioError;
+use crate::models::{self, ModelInfo};
 use crate::planner::{run_prompt_loop, PlannerOutput};
 use crate::prompt::{
     describe_op, diff_brief, op_name, short_op_label, truncate_chars, APPLY_TOOL_NAME,
@@ -33,7 +44,7 @@ use crate::state::{round_ms, StudioState};
 pub struct Shared {
     /// Resolved configuration.
     pub config: Arc<Config>,
-    /// Live state (scene store, log, metrics, artifacts).
+    /// Live state (scene store, log, metrics, usage, checkpoints, model selection).
     pub state: Mutex<StudioState>,
 }
 
@@ -48,6 +59,7 @@ fn lock_state(state: &Mutex<StudioState>) -> MutexGuard<'_, StudioState> {
 struct HttpRequest {
     method: String,
     path: String,
+    query: String,
     body: Vec<u8>,
 }
 
@@ -63,9 +75,9 @@ fn find_subslice(haystack: &[u8], needle: &[u8]) -> Option<usize> {
     haystack.windows(needle.len()).position(|window| window == needle)
 }
 
-/// Extracts the origin-form path from a request target (strips scheme/authority
-/// for absolute-form targets, plus query string and fragment).
-fn request_path(target: &str) -> String {
+/// Splits a request target into `(path, query)` (strips scheme/authority for
+/// absolute-form targets, plus the fragment).
+fn split_target(target: &str) -> (String, String) {
     let mut rest = target;
     if let Some(index) = rest.find("://") {
         let after = &rest[index + 3..];
@@ -74,12 +86,34 @@ fn request_path(target: &str) -> String {
             None => "/",
         };
     }
-    let path = rest.split(['?', '#']).next().unwrap_or("/");
-    if path.is_empty() {
+    let (path_part, query_part) = match rest.split_once('?') {
+        Some((path, query)) => (path, query),
+        None => (rest, ""),
+    };
+    let path = path_part.split('#').next().unwrap_or("/");
+    let query = query_part.split('#').next().unwrap_or("");
+    let path = if path.is_empty() {
         "/".to_string()
     } else {
         path.to_string()
-    }
+    };
+    (path, query.to_string())
+}
+
+/// Whether `query` contains `name` with a truthy value (`?probe`, `?probe=1`,
+/// `?probe=true`).
+fn query_flag(query: &str, name: &str) -> bool {
+    query.split('&').any(|pair| {
+        let mut parts = pair.splitn(2, '=');
+        let key = parts.next().unwrap_or("");
+        if key != name {
+            return false;
+        }
+        match parts.next() {
+            None => true,
+            Some(value) => value == "1" || value.eq_ignore_ascii_case("true") || value.eq_ignore_ascii_case("yes"),
+        }
+    })
 }
 
 fn read_request(stream: &mut TcpStream) -> ReadOutcome {
@@ -126,7 +160,7 @@ fn read_request(stream: &mut TcpStream) -> ReadOutcome {
         return ReadOutcome::Reject(StudioError::bad_request("请求行缺少路径"));
     };
     let method = method.to_ascii_uppercase();
-    let path = request_path(target);
+    let (path, query) = split_target(target);
 
     let mut headers: Vec<(String, String)> = Vec::new();
     for line in lines {
@@ -194,7 +228,12 @@ fn read_request(stream: &mut TcpStream) -> ReadOutcome {
         }
     }
 
-    ReadOutcome::Request(HttpRequest { method, path, body })
+    ReadOutcome::Request(HttpRequest {
+        method,
+        path,
+        query,
+        body,
+    })
 }
 
 // ── HTTP response writing ────────────────────────────────────────────────────
@@ -239,6 +278,7 @@ impl HttpResponse {
 fn status_reason(status: u16) -> &'static str {
     match status {
         200 => "OK",
+        201 => "Created",
         400 => "Bad Request",
         404 => "Not Found",
         405 => "Method Not Allowed",
@@ -296,6 +336,8 @@ fn require_method(method: &str, expected: &str) -> Result<(), StudioError> {
     }
 }
 
+const API_ENDPOINTS_HINT: &str = "可用端点：GET /api/state · GET /api/scene · POST /api/prompt · POST /api/apply · POST /api/undo · POST /api/redo · POST /api/checkpoint · POST /api/restore · GET /api/models · POST /api/model · GET /api/usage";
+
 fn route(req: &HttpRequest, shared: &Shared) -> Result<HttpResponse, StudioError> {
     let path = req.path.as_str();
     if path == "/api" || path.starts_with("/api/") {
@@ -319,6 +361,22 @@ fn route_api(req: &HttpRequest, shared: &Shared) -> Result<HttpResponse, StudioE
             };
             Ok(HttpResponse::json(200, &payload))
         }
+        "/api/scene" => {
+            require_method(method, "GET")?;
+            let payload = {
+                let guard = lock_state(&shared.state);
+                guard.scene_json()
+            };
+            Ok(HttpResponse::json(200, &payload))
+        }
+        "/api/usage" => {
+            require_method(method, "GET")?;
+            let payload = {
+                let guard = lock_state(&shared.state);
+                guard.usage_json()
+            };
+            Ok(HttpResponse::json(200, &payload))
+        }
         "/api/prompt" => {
             require_method(method, "POST")?;
             handle_prompt(req, shared)
@@ -331,9 +389,27 @@ fn route_api(req: &HttpRequest, shared: &Shared) -> Result<HttpResponse, StudioE
             require_method(method, "POST")?;
             handle_undo(shared)
         }
-        _ => Err(StudioError::not_found(format!("未知 API 路由：{method} {path}")).hint(
-            "可用端点：GET /api/state · POST /api/prompt · POST /api/apply · POST /api/undo",
-        )),
+        "/api/redo" => {
+            require_method(method, "POST")?;
+            handle_redo(shared)
+        }
+        "/api/checkpoint" => {
+            require_method(method, "POST")?;
+            handle_checkpoint(req, shared)
+        }
+        "/api/restore" => {
+            require_method(method, "POST")?;
+            handle_restore(req, shared)
+        }
+        "/api/models" => {
+            require_method(method, "GET")?;
+            handle_models(req, shared)
+        }
+        "/api/model" => {
+            require_method(method, "POST")?;
+            handle_model(req, shared)
+        }
+        _ => Err(StudioError::not_found(format!("未知 API 路由：{method} {path}")).hint(API_ENDPOINTS_HINT)),
     }
 }
 
@@ -343,17 +419,45 @@ fn handle_prompt(req: &HttpRequest, shared: &Shared) -> Result<HttpResponse, Stu
     })?;
     let text = parse_prompt_body(&value)?;
     let config = shared.config.clone();
-    // Snapshot the scene and release the lock before calling the provider: the
-    // model call can take seconds, and `/api/prompt` must never mutate state.
-    let snapshot = {
+    // Snapshot the store + current model selection under the lock, then release
+    // it before calling the provider: the model call can take seconds, and
+    // `/api/prompt` must never block `/api/state` or mutate scene state.
+    let (store_snapshot, model_id, selection) = {
         let guard = lock_state(&shared.state);
-        guard.store.scene().clone()
+        let selection = guard.provider_selection()?;
+        (guard.store.clone(), guard.selected_model_id.clone(), selection)
     };
+    let (mode, model) = selection;
+    let provider_label = models::provider_label(&mode);
+    let model_info = models::model_info(&config, &model_id);
+
     let started = Instant::now();
-    let output = run_prompt_loop(&config.provider, &config.model, &snapshot, &text, MAX_ATTEMPTS)
-        .map_err(|error| error.to_studio_error(config.provider_label()))?;
+    let outcome = run_prompt_loop(&mode, &model, &store_snapshot, &text, MAX_ATTEMPTS);
     let plan_ms = round_ms(started.elapsed());
-    let payload = build_prompt_response(&config, &snapshot, &text, output, plan_ms);
+
+    // Usage accounting: every `/api/prompt` that reached the planner counts
+    // (+1 request, +attempts, +tokens) — including provider errors / exhausted
+    // plans. This is the only state `/api/prompt` changes.
+    {
+        let mut guard = lock_state(&shared.state);
+        match &outcome {
+            Ok(output) => guard.record_prompt_usage(output.attempts, &output.usage_totals),
+            Err(error) => {
+                let (attempts, totals) = error.usage();
+                guard.record_prompt_usage(attempts, &totals);
+            }
+        }
+    }
+
+    let output = outcome.map_err(|error| error.to_studio_error(provider_label))?;
+    let payload = build_prompt_response(
+        &config,
+        store_snapshot.scene(),
+        &text,
+        output,
+        plan_ms,
+        &model_info,
+    );
     Ok(HttpResponse::json(200, &payload))
 }
 
@@ -379,6 +483,83 @@ fn handle_undo(shared: &Shared) -> Result<HttpResponse, StudioError> {
     let payload = {
         let mut guard = lock_state(&shared.state);
         guard.undo()?
+    };
+    Ok(HttpResponse::json(200, &payload))
+}
+
+fn handle_redo(shared: &Shared) -> Result<HttpResponse, StudioError> {
+    // Same as undo: body optional and ignored.
+    let payload = {
+        let mut guard = lock_state(&shared.state);
+        guard.redo()?
+    };
+    Ok(HttpResponse::json(200, &payload))
+}
+
+fn handle_checkpoint(req: &HttpRequest, shared: &Shared) -> Result<HttpResponse, StudioError> {
+    let value = parse_json_body(&req.body)?;
+    let request = parse_checkpoint_body(value.as_ref())?;
+    let payload = {
+        let mut guard = lock_state(&shared.state);
+        guard.create_checkpoint(request)
+    };
+    Ok(HttpResponse::json(201, &payload))
+}
+
+fn handle_restore(req: &HttpRequest, shared: &Shared) -> Result<HttpResponse, StudioError> {
+    let value = parse_json_body(&req.body)?.ok_or_else(|| {
+        StudioError::bad_request("缺少请求体；期望 {\"id\": \"cp-1\"}")
+            .hint(r#"{"id": "cp-1"}（id 来自 GET /api/scene 的 checkpoints）"#)
+    })?;
+    let id = parse_restore_body(&value)?;
+    let payload = {
+        let mut guard = lock_state(&shared.state);
+        guard.restore(&id)?
+    };
+    Ok(HttpResponse::json(200, &payload))
+}
+
+fn handle_models(req: &HttpRequest, shared: &Shared) -> Result<HttpResponse, StudioError> {
+    let config = shared.config.clone();
+    let current_id = {
+        let guard = lock_state(&shared.state);
+        guard.selected_model_id.clone()
+    };
+    let mut entries = models::catalog(&config);
+    let mut probe_payload: Option<Value> = None;
+    if query_flag(&req.query, "probe") {
+        match models::probe(&config) {
+            Ok(discovered) => {
+                let ids = models::merge_discovered(&mut entries, discovered);
+                probe_payload = Some(json!({
+                    "ok": true,
+                    "provider": "deepseek",
+                    "discovered": ids,
+                }));
+            }
+            Err(message) => {
+                probe_payload = Some(json!({"ok": false, "error": message}));
+            }
+        }
+    }
+    let mut payload = models::response_from(&config, &current_id, &entries);
+    if let Some(probe) = probe_payload {
+        if let Value::Object(map) = &mut payload {
+            map.insert("probe".to_string(), probe);
+        }
+    }
+    Ok(HttpResponse::json(200, &payload))
+}
+
+fn handle_model(req: &HttpRequest, shared: &Shared) -> Result<HttpResponse, StudioError> {
+    let value = parse_json_body(&req.body)?.ok_or_else(|| {
+        StudioError::bad_request("缺少请求体；期望 {\"id\": \"...\"}")
+            .hint(r#"{"id": "mock"} 或 {"id": "deepseek/deepseek-flash"}（id 来自 GET /api/models）"#)
+    })?;
+    let id = parse_model_body(&value)?;
+    let payload = {
+        let mut guard = lock_state(&shared.state);
+        guard.switch_model(&id)?
     };
     Ok(HttpResponse::json(200, &payload))
 }
@@ -446,6 +627,7 @@ fn build_prompt_response(
     prompt_text: &str,
     output: PlannerOutput,
     plan_ms: f64,
+    model_info: &ModelInfo,
 ) -> Value {
     let PlannerOutput {
         batch,
@@ -457,6 +639,9 @@ fn build_prompt_response(
         assistant_text,
         tool_call_id,
         usage,
+        usage_totals: _,
+        generation_before,
+        generation_after,
     } = output;
 
     let revision_before = snapshot.revision;
@@ -465,7 +650,7 @@ fn build_prompt_response(
     let labels: Vec<String> = batch.ops.iter().map(short_op_label).collect();
     let ops_label = labels.join("、");
     let ops_text = if ops_count == 0 {
-        "空 ops 批（仅推进 revision）".to_string()
+        "空 ops 批（仅推进 revision/generation）".to_string()
     } else {
         format!("{ops_count} 个操作：{ops_label}")
     };
@@ -482,13 +667,13 @@ fn build_prompt_response(
         })
         .collect();
 
-    let live = config.is_live();
-    let provider_label = config.provider_label();
-    let model = &config.model;
+    let live = model_info.provider == "deepseek";
+    let provider_label = model_info.provider.as_str();
+    let model = model_info.model.as_str();
 
     let mut plan = vec![
         format!(
-            "读取场景 {}：revision {revision_before}，{} 实体 / {} 材质。",
+            "读取场景 {}：revision {revision_before} · generation {generation_before}，{} 实体 / {} 材质。",
             config.scene_label,
             snapshot.entities.len(),
             snapshot.materials.len()
@@ -511,17 +696,18 @@ fn build_prompt_response(
         ));
     }
     plan.push(format!(
-        "dry-run 预检通过：{}；目标 revision {revision_before} → {revision_after}。",
+        "dry-run 预检通过：{}；目标 revision {revision_before} → {revision_after}，generation {generation_before} → {generation_after}。",
         diff_brief(&changed)
     ));
     plan.push(format!(
-        "调用 apply 工具（expected_revision={revision_before}，dry_run=false）并等待人工审核；接受后提交，可随时撤销。"
+        "调用 apply 工具（expected_revision={revision_before}，expected_generation={generation_before}，dry_run=false）并等待人工审核；接受后提交，可随时撤销。"
     ));
 
     let model_text = assistant_text.trim();
     let assistant_message = if model_text.is_empty() {
         if ops_count == 0 {
-            "模型返回了空 ops 批（仅推进 revision，无字段变化）。请核对后接受或拒绝。".to_string()
+            "模型返回了空 ops 批（仅推进 revision/generation，无字段变化）。请核对后接受或拒绝。"
+                .to_string()
         } else {
             format!("已生成 {ops_count} 个操作的变更批：{ops_label}。请核对 diff 与画面后接受或拒绝。")
         }
@@ -530,18 +716,18 @@ fn build_prompt_response(
     };
 
     let summary = if ops_count == 0 {
-        "空操作批（仅推进 revision，无字段变化）".to_string()
+        "空操作批（仅推进 revision/generation，无字段变化）".to_string()
     } else {
         format!("{ops_count} 个操作：{ops_label}")
     };
 
     let note = if live {
         format!(
-            "live：由 DeepSeek provider（{model}）生成；模型输出已通过 nx_commands dry-run 预检；/api/prompt 不修改场景/日志/revision。"
+            "live：由 DeepSeek provider（{model}）生成；模型输出已通过 nx_commands dry-run 预检；/api/prompt 不修改 scene/revision/generation/log/undo，仅累计 usage 计数。"
         )
     } else {
         format!(
-            "mock：未设置 DEEPSEEK_API_KEY，提示不会驱动真实 LLM；本次流式发出内置 warm_light 演示批（{WARM_BATCH_LABEL}），不修改场景。"
+            "mock：未设置 DEEPSEEK_API_KEY（或已切到 mock 模型），提示不会驱动真实 LLM；本次流式发出内置 warm_light 演示批（{WARM_BATCH_LABEL}）；/api/prompt 不修改 scene/revision/generation/log/undo，仅累计 usage 计数。"
         )
     };
 
@@ -556,12 +742,14 @@ fn build_prompt_response(
         "preview": {
             "revision_before": revision_before,
             "revision_after": revision_after,
+            "generation_before": generation_before,
+            "generation_after": generation_after,
             "diff": changed,
             "ops": op_summaries,
             "summary": summary,
             "files": Config::files_info(),
         },
-        "model": config.model_info(),
+        "model": model_info,
         "note": note,
         "attempts": attempts,
         "tool_call_id": tool_call_id,
@@ -649,39 +837,55 @@ pub fn bind(config: &Config) -> Result<TcpListener, String> {
 
 fn print_banner(shared: &Shared) {
     let config = &shared.config;
-    let (revision, entities, materials) = {
+    let (revision, generation, entities, materials, current_id) = {
         let guard = lock_state(&shared.state);
         (
             guard.store.revision(),
+            guard.store.generation(),
             guard.store.scene().entities.len(),
             guard.store.scene().materials.len(),
+            guard.selected_model_id.clone(),
         )
     };
+    let entries = models::catalog(config);
+    let catalog_line = entries
+        .iter()
+        .map(|entry| format!("{}({})", entry.id, entry.status))
+        .collect::<Vec<_>>()
+        .join(" · ");
     let mode_line = if config.is_live() {
-        format!("live — deepseek / {}（DEEPSEEK_API_KEY 已设置，不打印）", config.model)
+        format!("live — 当前模型 {current_id}（DEEPSEEK_API_KEY 已设置，不打印）")
     } else {
         format!(
-            "mock — 未设置 DEEPSEEK_API_KEY，离线 mock 规划器（{}）",
-            crate::mock_provider::MOCK_MODEL_ID
+            "mock — 当前模型 {current_id}（未设置 DEEPSEEK_API_KEY，离线 mock 规划器）"
         )
     };
     println!();
-    println!("  NX Studio · engine server (nx-studio-server {SERVER_VERSION})");
+    println!("  NX Studio · engine server (nx-studio-server {SERVER_VERSION}, api v2)");
     println!("  ────────────────────────────────────────────────────────────");
     println!("  URL      http://{}:{}", config.host, config.port);
     println!("  Mode     {mode_line}");
-    println!("  Scene    {}（revision {revision}，{entities} 实体 / {materials} 材质）", config.scene_label);
+    println!("  Models   {catalog_line}");
+    println!(
+        "  Scene    {}（revision {revision} · generation {generation}，{entities} 实体 / {materials} 材质）",
+        config.scene_label
+    );
     println!("  Static   {}", config.engine_relative(&config.static_dir));
     println!(
         "  Out      {}（before.png / after.png / diff.png / scene_after.json）",
         config.engine_relative(&config.out_dir)
     );
-    println!("  Render   nx_bevy_render 子进程（--render-only）+ nx_image_diff；undo = SceneStore");
-    println!("  Routes   GET  /                 Studio 四区页面（apps/studio）");
-    println!("           GET  /api/state        真实 SceneStore 状态 + 审计日志 + 渲染产物 URL");
-    println!("           POST /api/prompt       真实 provider / mock → apply 批（dry-run 预检；不改状态）");
-    println!("           POST /api/apply        CommandBatch::parse → SceneStore::apply → 渲染 + diff + 落盘");
-    println!("           POST /api/undo         SceneStore::undo → 重渲染当前场景 → 返回状态");
+    println!("  Render   nx_bevy_render 子进程（--render-only）+ nx_image_diff；history/checkpoint = SceneStore + 内存快照");
+    println!("  Routes   GET  /                  Studio 四区页面（apps/studio）");
+    println!("           GET  /api/state          state + generation + 日志 + 指标 + usage + model + checkpoints");
+    println!("           GET  /api/scene          完整场景 JSON + history(can_undo/can_redo/undo_depth) + checkpoints");
+    println!("           POST /api/prompt         provider/mock → apply 批（expected_revision + expected_generation；仅累计 usage）");
+    println!("           POST /api/apply          CAS(rev+gen) → 渲染 + diff（分辨率变化自动按新尺寸重渲染 before）→ 提交");
+    println!("           POST /api/undo|redo      SceneStore::undo/redo → 重渲染当前场景 → 返回 state + outcome");
+    println!("           POST /api/checkpoint     内存快照（FIFO 64，不改 revision/generation/undo）");
+    println!("           POST /api/restore        恢复检查点（SceneStore::restore：revision+1、可 undo）+ 重渲染/diff");
+    println!("           GET  /api/models         模型目录/readiness；POST /api/model 切换（仅 ready；不改 scene/history）");
+    println!("           GET  /api/usage          会话累计 requests/attempts/tokens");
     println!("           GET  /files/{{before,after,diff}}.png  最新渲染产物（缺失 404 JSON）");
     println!("  Stop     Ctrl+C");
     println!();
@@ -726,35 +930,37 @@ pub fn local_addr(listener: &TcpListener) -> std::io::Result<SocketAddr> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::config::{parse_cli, CliParse, EnvInputs};
+    use crate::config::{parse_cli, CliParse, EnvInputs, ProviderMode};
     use crate::mock_provider::MOCK_MODEL_ID;
     use crate::state::LogEntry;
-    use nx_commands::SceneStore;
+    use nx_commands::{CommandBatch, SceneStore};
     use nx_scene::Scene;
     use std::net::TcpStream as StdTcpStream;
 
     const MINIMAL_SCENE_JSON: &str = include_str!("../../../examples/nx/minimal_scene.json");
 
-    fn shared_for_tests() -> Arc<Shared> {
-        // Use an empty scratch out-dir so `/files/*` is guaranteed missing and
-        // the tests never depend on artifacts left behind by a real server run.
-        let scratch = crate::config::engine_root()
+    fn scratch_out_dir(tag: &str) -> String {
+        crate::config::engine_root()
             .join("out")
             .join("studio")
             .join("_unit_tests")
             .join(format!(
-                "http_{}_{}",
+                "{tag}_{}_{}",
                 std::process::id(),
                 std::time::SystemTime::now()
                     .duration_since(std::time::UNIX_EPOCH)
                     .map(|d| d.as_nanos())
                     .unwrap_or(0)
-            ));
-        let args = vec![
-            "--out-dir".to_string(),
-            scratch.to_string_lossy().to_string(),
-        ];
-        let config = match parse_cli(&args, &EnvInputs::default()).expect("default config") {
+            ))
+            .to_string_lossy()
+            .to_string()
+    }
+
+    fn shared_with(env: EnvInputs, tag: &str) -> Arc<Shared> {
+        // Use an empty scratch out-dir so `/files/*` is guaranteed missing and
+        // the tests never depend on artifacts left behind by a real server run.
+        let args = vec!["--out-dir".to_string(), scratch_out_dir(tag)];
+        let config = match parse_cli(&args, &env).expect("default config") {
             CliParse::Run(config) => config,
             CliParse::Help => panic!("unexpected help"),
         };
@@ -765,6 +971,20 @@ mod tests {
             config,
             state: Mutex::new(state),
         })
+    }
+
+    fn shared_for_tests() -> Arc<Shared> {
+        shared_with(EnvInputs::default(), "http")
+    }
+
+    fn shared_for_live_tests() -> Arc<Shared> {
+        shared_with(
+            EnvInputs {
+                deepseek_api_key: Some("sk-test-only".to_string()),
+                ..Default::default()
+            },
+            "http_live",
+        )
     }
 
     fn parse_response(raw: &[u8]) -> (u16, String, Value) {
@@ -811,17 +1031,40 @@ mod tests {
     }
 
     #[test]
-    fn request_path_handles_origin_and_absolute_forms() {
-        assert_eq!(request_path("/"), "/");
-        assert_eq!(request_path("/api/state?x=1"), "/api/state");
-        assert_eq!(request_path("/files/before.png?v=1-abc"), "/files/before.png");
-        assert_eq!(request_path("http://127.0.0.1:4180/api/state?y=2"), "/api/state");
-        assert_eq!(request_path("http://127.0.0.1:4180"), "/");
-        assert_eq!(request_path("*"), "*");
+    fn split_target_handles_origin_absolute_and_query_forms() {
+        assert_eq!(split_target("/"), ("/".to_string(), String::new()));
+        assert_eq!(split_target("/api/state?x=1"), ("/api/state".to_string(), "x=1".to_string()));
+        assert_eq!(
+            split_target("/api/models?probe=1&t=2"),
+            ("/api/models".to_string(), "probe=1&t=2".to_string())
+        );
+        assert_eq!(
+            split_target("/files/before.png?v=1-abc"),
+            ("/files/before.png".to_string(), "v=1-abc".to_string())
+        );
+        assert_eq!(
+            split_target("http://127.0.0.1:4180/api/state?y=2"),
+            ("/api/state".to_string(), "y=2".to_string())
+        );
+        assert_eq!(split_target("http://127.0.0.1:4180"), ("/".to_string(), String::new()));
+        assert_eq!(split_target("*"), ("*".to_string(), String::new()));
+        assert_eq!(split_target("/api/state#frag"), ("/api/state".to_string(), String::new()));
     }
 
     #[test]
-    fn state_prompt_and_undo_contract_over_http() {
+    fn query_flag_parses_truthy_probe_values() {
+        assert!(query_flag("probe", "probe"));
+        assert!(query_flag("probe=1", "probe"));
+        assert!(query_flag("a=1&probe=true", "probe"));
+        assert!(query_flag("probe=yes", "probe"));
+        assert!(!query_flag("probe=0", "probe"));
+        assert!(!query_flag("probe=false", "probe"));
+        assert!(!query_flag("xprobe=1", "probe"));
+        assert!(!query_flag("", "probe"));
+    }
+
+    #[test]
+    fn state_scene_prompt_and_usage_contract_over_http() {
         let shared = shared_for_tests();
 
         // GET /api/state
@@ -832,16 +1075,23 @@ mod tests {
         assert!(headers.contains("x-content-type-options: nosniff"));
         assert!(headers.contains("referrer-policy: no-referrer"));
         assert_eq!(state["revision"], 0);
+        assert_eq!(state["generation"], 0);
         assert_eq!(state["scene_summary"]["entities"], 5);
         assert_eq!(state["scene_summary"]["materials"], 3);
         assert_eq!(state["scene_summary"]["hero"], "hero_cube");
         assert_eq!(state["scene_summary"]["light"]["id"], "sun");
         assert_eq!(state["files"]["before"], "/files/before.png");
+        assert_eq!(state["model"]["id"], "mock");
         assert_eq!(state["model"]["provider"], "mock");
         assert_eq!(state["can_undo"], false);
+        assert_eq!(state["can_redo"], false);
         assert_eq!(state["undo_depth"], 0);
-        assert_eq!(state["log"].as_array().map(Vec::len), Some(2));
+        assert_eq!(state["checkpoints"], json!([]));
+        assert_eq!(state["checkpoint_limit"], 64);
+        assert_eq!(state["usage"]["requests"], 0);
+        assert_eq!(state["log"].as_array().map(Vec::len), Some(3));
         assert_eq!(state["server"]["contract"], "studio-v0");
+        assert_eq!(state["server"]["api_version"], 2);
         assert!(state.get("media").is_none());
 
         // GET /api/state with a cache-busting query string.
@@ -849,7 +1099,24 @@ mod tests {
         assert_eq!(status, 200);
         assert_eq!(state_with_query["revision"], 0);
 
-        // POST /api/prompt: returns a pending batch and does NOT change state.
+        // GET /api/scene: full scene + history + checkpoints.
+        let (status, _, scene) = roundtrip(shared.clone(), &get("/api/scene"));
+        assert_eq!(status, 200);
+        assert_eq!(scene["revision"], 0);
+        assert_eq!(scene["generation"], 0);
+        assert_eq!(scene["scene"]["entities"].as_object().map(|map| map.len()), Some(5));
+        assert_eq!(scene["scene"]["materials"].as_object().map(|map| map.len()), Some(3));
+        assert_eq!(scene["scene"]["settings"]["width"], 640);
+        assert_eq!(scene["scene"]["settings"]["height"], 360);
+        assert_eq!(scene["scene"]["entities"]["hero_cube"]["name"], "Hero Cube");
+        assert_eq!(scene["scene"]["revision"], 0);
+        assert_eq!(scene["history"], json!({"can_undo": false, "can_redo": false, "undo_depth": 0}));
+        assert_eq!(scene["checkpoints"], json!([]));
+        let (status, _, scene_with_query) = roundtrip(shared.clone(), &get("/api/scene?t=1"));
+        assert_eq!(status, 200);
+        assert_eq!(scene_with_query["revision"], 0);
+
+        // POST /api/prompt returns a pending batch and does NOT change scene state.
         let (status, _, prompt) = roundtrip(
             shared.clone(),
             &post("/api/prompt", r#"{"text":"warm key light, warmer ground, rename the red cube"}"#),
@@ -858,39 +1125,68 @@ mod tests {
         assert_eq!(prompt["tool_call"]["name"], "apply");
         let batch = &prompt["tool_call"]["arguments"]["batch"];
         assert_eq!(batch["expected_revision"], 0);
+        assert_eq!(batch["expected_generation"], 0);
         assert_eq!(batch["dry_run"], false);
         assert_eq!(batch["ops"].as_array().map(Vec::len), Some(3));
         assert_eq!(prompt["requires_review"], true);
         assert_eq!(prompt["preview"]["revision_before"], 0);
         assert_eq!(prompt["preview"]["revision_after"], 1);
+        assert_eq!(prompt["preview"]["generation_before"], 0);
+        assert_eq!(prompt["preview"]["generation_after"], 1);
         assert_eq!(prompt["preview"]["diff"]["changed_entities"], json!(["hero_cube", "sun"]));
         assert_eq!(prompt["preview"]["diff"]["changed_materials"], json!(["ground"]));
         assert_eq!(prompt["preview"]["ops"].as_array().map(Vec::len), Some(3));
         assert_eq!(prompt["preview"]["ops"][0]["op"], "set_light");
         assert_eq!(prompt["preview"]["ops"][0]["summary"], "sun · color [1, 0.62, 0.3] · intensity 12000");
         assert_eq!(prompt["plan"].as_array().map(Vec::len), Some(4));
+        assert_eq!(prompt["model"]["id"], "mock");
         assert_eq!(prompt["model"]["provider"], "mock");
         assert_eq!(prompt["model"]["model"], MOCK_MODEL_ID);
         assert_eq!(prompt["attempts"], 1);
         assert!(prompt["timing"]["plan_ms"].is_number());
         assert!(prompt["assistant_message"].as_str().unwrap_or("").contains("Ember Cube"));
 
-        // State/log/revision unchanged after the prompt.
+        // Scene/revision/generation/log unchanged after the prompt; only usage grew.
         let (status, _, state_after_prompt) = roundtrip(shared.clone(), &get("/api/state"));
         assert_eq!(status, 200);
         assert_eq!(state_after_prompt["revision"], 0);
-        assert_eq!(state_after_prompt["log"].as_array().map(Vec::len), Some(2));
+        assert_eq!(state_after_prompt["generation"], 0);
+        assert_eq!(state_after_prompt["log"].as_array().map(Vec::len), Some(3));
         assert_eq!(state_after_prompt["can_undo"], false);
         assert_eq!(state_after_prompt["scene_summary"]["light"]["color"], json!([1.0, 0.93, 0.84]));
+        assert_eq!(state_after_prompt["usage"]["requests"], 1);
+        assert_eq!(state_after_prompt["usage"]["attempts"], 1);
+        assert_eq!(state_after_prompt["usage"]["prompt_tokens"], 0);
 
-        // POST /api/undo with no undo stack -> 409 C_NO_UNDO, state unchanged.
+        // GET /api/usage: mock requests count, tokens are 0.
+        let (status, _, usage) = roundtrip(shared.clone(), &get("/api/usage"));
+        assert_eq!(status, 200);
+        assert_eq!(usage["requests"], 1);
+        assert_eq!(usage["attempts"], 1);
+        assert_eq!(usage["prompt_tokens"], 0);
+        assert_eq!(usage["completion_tokens"], 0);
+        assert_eq!(usage["reasoning_tokens"], 0);
+        assert_eq!(usage["cached_tokens"], 0);
+        let (status, _, usage_query) = roundtrip(shared.clone(), &get("/api/usage?t=9"));
+        assert_eq!(status, 200);
+        assert_eq!(usage_query["requests"], 1);
+
+        // Empty history stacks -> structured 409s.
         let (status, _, undo) = roundtrip(shared.clone(), &post("/api/undo", "{}"));
         assert_eq!(status, 409);
         assert_eq!(undo["code"], "C_NO_UNDO");
         assert_eq!(undo["current_revision"], 0);
+        assert_eq!(undo["current_generation"], 0);
+
+        let (status, _, redo) = roundtrip(shared.clone(), &post("/api/redo", "{}"));
+        assert_eq!(status, 409);
+        assert_eq!(redo["code"], "C_NO_REDO");
+        assert_eq!(redo["current_revision"], 0);
+        assert_eq!(redo["current_generation"], 0);
+
         let (_, _, state_after_undo) = roundtrip(shared.clone(), &get("/api/state"));
         assert_eq!(state_after_undo["revision"], 0);
-        assert_eq!(state_after_undo["log"].as_array().map(Vec::len), Some(2));
+        assert_eq!(state_after_undo["log"].as_array().map(Vec::len), Some(3));
     }
 
     #[test]
@@ -915,12 +1211,20 @@ mod tests {
         }
         let (_, _, state) = roundtrip(shared.clone(), &get("/api/state"));
         assert_eq!(state["revision"], 0);
-        assert_eq!(state["log"].as_array().map(Vec::len), Some(2));
+        assert_eq!(state["generation"], 0);
+        assert_eq!(state["log"].as_array().map(Vec::len), Some(3));
+        // Body-validation failures never reach the planner -> no usage counted.
+        assert_eq!(state["usage"]["requests"], 0);
+        assert_eq!(state["usage"]["attempts"], 0);
     }
 
     #[test]
     fn bad_apply_batches_are_rejected_without_changing_state() {
         let shared = shared_for_tests();
+        let big_ops = format!(
+            "{{\"ops\":[{}]}}",
+            vec![r#"{"op":"rename","id":"hero_cube","name":"x"}"#; 257].join(",")
+        );
         let cases: Vec<(Vec<u8>, u16, &str)> = vec![
             (post("/api/apply", "{not json"), 400, "E_BAD_JSON"),
             (post("/api/apply", ""), 400, "C_PARSE"),
@@ -928,13 +1232,17 @@ mod tests {
             (post("/api/apply", r#"{"ops":[{"op":"rename","id":"hero_cube","name":"x","extra":1}]}"#), 400, "C_PARSE"),
             (post("/api/apply", r#"{"ops":"nope"}"#), 400, "C_PARSE"),
             (post("/api/apply", r#"{"batch":{"ops":[]},"ops":[]}"#), 400, "E_BAD_REQUEST"),
+            (post("/api/apply", r#"{"batch":{"ops":[]},"expected_generation":0}"#), 400, "E_BAD_REQUEST"),
+            (post("/api/apply", r#"{"ops":[],"expected_generation":"0"}"#), 400, "C_PARSE"),
+            (post("/api/apply", r#"{"ops":[],"expected_generation":-1}"#), 400, "C_PARSE"),
             (post("/api/apply", r#"{"ops":[],"dry_run":true}"#), 400, "E_DRY_RUN"),
-            (post("/api/apply", r#"{"batch":{"expected_revision":99,"ops":[{"op":"rename","id":"hero_cube","name":"x"}]}}"#), 409, "C_REVISION"),
+            (post("/api/apply", r#"{"batch":{"expected_revision":99,"expected_generation":0,"ops":[{"op":"rename","id":"hero_cube","name":"x"}]}}"#), 409, "C_REVISION"),
+            (post("/api/apply", r#"{"ops":[{"op":"rename","id":"hero_cube","name":"x"}],"expected_revision":0,"expected_generation":99}"#), 409, "C_GENERATION"),
             (post("/api/apply", r#"{"ops":[{"op":"delete","id":"ghost"}]}"#), 422, "C_MISSING"),
             (post("/api/apply", r#"{"ops":[{"op":"rename","id":"hero_cube","name":""}]}"#), 422, "C_VALIDATION"),
             (post("/api/apply", r#"{"ops":[{"op":"set","path":"revision","value":9}]}"#), 422, "C_FORBIDDEN_PATH"),
             (get("/api/apply"), 405, "E_METHOD_NOT_ALLOWED"),
-            (post("/api/apply", &format!("{{\"ops\":[{}]}}", vec![r#"{"op":"rename","id":"hero_cube","name":"x"}"#; 257].join(","))), 400, "C_PARSE"),
+            (post("/api/apply", &big_ops), 400, "C_PARSE"),
         ];
         for (raw, expected_status, expected_code) in cases {
             let (status, _, payload) = roundtrip(shared.clone(), &raw);
@@ -942,26 +1250,258 @@ mod tests {
             assert_eq!(payload["code"], expected_code, "payload: {payload}");
             assert!(payload["error"].is_string());
             if expected_code == "C_PARSE" {
-                // Every bad-op case carries a structured op_index.
                 assert!(payload["op_index"].is_number() || payload["op_index"].is_null(), "payload: {payload}");
             }
             if expected_code == "C_VALIDATION" {
                 assert!(payload["details"].is_array(), "details missing: {payload}");
             }
+            if expected_code == "C_REVISION" || expected_code == "C_GENERATION" {
+                assert_eq!(payload["current_revision"], 0);
+                assert_eq!(payload["current_generation"], 0);
+            }
             if expected_code == "C_REVISION" {
                 assert_eq!(payload["path"], "expected_revision");
-                assert_eq!(payload["current_revision"], 0);
+            }
+            if expected_code == "C_GENERATION" {
+                assert_eq!(payload["path"], "expected_generation");
             }
         }
         let (_, _, state) = roundtrip(shared.clone(), &get("/api/state"));
         assert_eq!(state["revision"], 0);
-        assert_eq!(state["log"].as_array().map(Vec::len), Some(2));
+        assert_eq!(state["generation"], 0);
+        assert_eq!(state["log"].as_array().map(Vec::len), Some(3));
         assert_eq!(state["can_undo"], false);
         assert_eq!(state["scene_summary"]["light"]["color"], json!([1.0, 0.93, 0.84]));
     }
 
     #[test]
-    fn static_and_media_routes_follow_the_whitelist() {
+    fn checkpoint_restore_and_scene_endpoints_contract() {
+        let shared = shared_for_tests();
+
+        // POST /api/checkpoint with an empty body -> 201, default label.
+        let (status, _, checkpoint) = roundtrip(shared.clone(), &post("/api/checkpoint", ""));
+        assert_eq!(status, 201, "payload: {checkpoint}");
+        assert_eq!(checkpoint["checkpoint"]["id"], "cp-1");
+        assert_eq!(checkpoint["checkpoint"]["label"], "rev 0 · gen 0");
+        assert_eq!(checkpoint["checkpoint"]["revision"], 0);
+        assert_eq!(checkpoint["checkpoint"]["generation"], 0);
+        // Both top-level state fields and a nested `state` copy are present.
+        assert_eq!(checkpoint["revision"], 0);
+        assert_eq!(checkpoint["generation"], 0);
+        assert_eq!(checkpoint["state"]["revision"], 0);
+        assert_eq!(checkpoint["state"]["checkpoints"].as_array().map(Vec::len), Some(1));
+        assert_eq!(checkpoint["log"].as_array().map(Vec::len), Some(4));
+        assert_eq!(checkpoint["log"][3]["event"], "checkpoint");
+        assert_eq!(checkpoint["log"][3]["checkpoint"], "cp-1");
+
+        // POST /api/checkpoint with a label -> 201 cp-2.
+        let (status, _, checkpoint) = roundtrip(shared.clone(), &post("/api/checkpoint", r#"{"label":"before edit"}"#));
+        assert_eq!(status, 201);
+        assert_eq!(checkpoint["checkpoint"]["id"], "cp-2");
+        assert_eq!(checkpoint["checkpoint"]["label"], "before edit");
+        assert_eq!(checkpoint["state"]["checkpoints"].as_array().map(Vec::len), Some(2));
+        assert_eq!(checkpoint["revision"], 0, "checkpoint never moves revision");
+        assert_eq!(checkpoint["generation"], 0, "checkpoint never moves generation");
+        assert_eq!(checkpoint["can_undo"], false);
+
+        // GET /api/scene lists both checkpoints (oldest -> newest) and the history.
+        let (status, _, scene) = roundtrip(shared.clone(), &get("/api/scene"));
+        assert_eq!(status, 200);
+        assert_eq!(scene["checkpoints"].as_array().map(Vec::len), Some(2));
+        assert_eq!(scene["checkpoints"][0], json!({"id": "cp-1", "label": "rev 0 · gen 0", "revision": 0, "generation": 0}));
+        assert_eq!(scene["checkpoints"][1], json!({"id": "cp-2", "label": "before edit", "revision": 0, "generation": 0}));
+        assert_eq!(scene["history"], json!({"can_undo": false, "can_redo": false, "undo_depth": 0}));
+
+        // Bad checkpoint bodies -> 400, state unchanged.
+        let long = "a".repeat(121);
+        for body in [
+            r#"{"label":123}"#.to_string(),
+            r#"{"note":"x"}"#.to_string(),
+            "[]".to_string(),
+            format!("{{\"label\":\"{long}\"}}"),
+            "{bad json".to_string(),
+        ] {
+            let (status, _, payload) = roundtrip(shared.clone(), &post("/api/checkpoint", &body));
+            assert_eq!(status, 400, "body: {body} payload: {payload}");
+            assert!(payload["error"].is_string());
+        }
+        let (_, _, state) = roundtrip(shared.clone(), &get("/api/state"));
+        assert_eq!(state["log"].as_array().map(Vec::len), Some(5));
+        assert_eq!(state["checkpoints"].as_array().map(Vec::len), Some(2));
+
+        // POST /api/restore with unknown id -> 404, structured, state unchanged.
+        let (status, _, restore) = roundtrip(shared.clone(), &post("/api/restore", r#"{"id":"cp-999"}"#));
+        assert_eq!(status, 404);
+        assert_eq!(restore["code"], "E_CHECKPOINT_NOT_FOUND");
+        assert_eq!(restore["checkpoint"], "cp-999");
+        assert_eq!(restore["current_revision"], 0);
+        assert_eq!(restore["current_generation"], 0);
+        let (_, _, state) = roundtrip(shared.clone(), &get("/api/state"));
+        assert_eq!(state["revision"], 0);
+        assert_eq!(state["generation"], 0);
+        assert_eq!(state["log"].as_array().map(Vec::len), Some(5));
+
+        // Bad restore bodies -> 400.
+        for body in ["", "{}", r#"{"id":""}"#, r#"{"id":3}"#, r#"{"id":"cp-1","x":1}"#, "[]"] {
+            let (status, _, payload) = roundtrip(shared.clone(), &post("/api/restore", body));
+            assert_eq!(status, 400, "body: {body} payload: {payload}");
+            assert_eq!(payload["code"], "E_BAD_REQUEST", "body: {body}");
+        }
+        let (_, _, state) = roundtrip(shared.clone(), &get("/api/state"));
+        assert_eq!(state["revision"], 0);
+        assert_eq!(state["checkpoints"].as_array().map(Vec::len), Some(2));
+    }
+
+    #[test]
+    fn models_and_model_switch_over_http() {
+        let shared = shared_for_tests();
+
+        // GET /api/models: mock default; DeepSeek not_configured; local interface_only.
+        let (status, _, models) = roundtrip(shared.clone(), &get("/api/models"));
+        assert_eq!(status, 200);
+        assert_eq!(models["current"]["id"], "mock");
+        assert_eq!(models["current"]["provider"], "mock");
+        assert_eq!(models["current"]["model"], MOCK_MODEL_ID);
+        assert_eq!(models["current"]["status"], "ready");
+        let entries = models["models"].as_array().expect("models array");
+        let ids: Vec<&str> = entries.iter().filter_map(|entry| entry["id"].as_str()).collect();
+        assert_eq!(
+            ids,
+            vec![
+                "mock",
+                "deepseek/deepseek-flash",
+                "deepseek/deepseek-v4-pro",
+                "local/qwen2.5-0.5b-instruct",
+                "local/deepseek-r1-distill-qwen-1.5b",
+            ]
+        );
+        for id in ["deepseek/deepseek-flash", "deepseek/deepseek-v4-pro"] {
+            let entry = entries.iter().find(|entry| entry["id"] == id).expect("deepseek entry");
+            assert_eq!(entry["provider"], "deepseek");
+            assert_eq!(entry["status"], "not_configured");
+            assert!(entry["reason"].as_str().unwrap_or("").contains("DEEPSEEK_API_KEY"));
+            assert!(entry["capabilities"]["streaming"].is_boolean());
+            assert!(entry["capabilities"]["tools"].is_boolean());
+        }
+        for id in ["local/qwen2.5-0.5b-instruct", "local/deepseek-r1-distill-qwen-1.5b"] {
+            let entry = entries.iter().find(|entry| entry["id"] == id).expect("local entry");
+            assert_eq!(entry["provider"], "local-wgpu");
+            assert_eq!(entry["status"], "interface_only");
+            let reason = entry["reason"].as_str().unwrap_or("");
+            assert!(reason.contains("接口占位"), "reason: {reason}");
+            assert!(reason.contains("未测试"), "reason: {reason}");
+        }
+
+        // ?probe=1 without a key is skipped cleanly (no network) and keeps the list.
+        let (status, _, probed) = roundtrip(shared.clone(), &get("/api/models?probe=1"));
+        assert_eq!(status, 200);
+        assert_eq!(probed["probe"]["ok"], false);
+        assert!(probed["probe"]["error"].as_str().unwrap_or("").contains("DEEPSEEK_API_KEY"));
+        assert_eq!(probed["models"].as_array().map(Vec::len), Some(5));
+        assert_eq!(probed["current"]["id"], "mock");
+
+        // Switching to a not_configured DeepSeek model -> 409 E_MODEL_NOT_READY.
+        let (status, _, payload) = roundtrip(shared.clone(), &post("/api/model", r#"{"id":"deepseek/deepseek-flash"}"#));
+        assert_eq!(status, 409);
+        assert_eq!(payload["code"], "E_MODEL_NOT_READY");
+        assert_eq!(payload["model"], "deepseek/deepseek-flash");
+        assert_eq!(payload["status"], "not_configured");
+        assert!(payload["reason"].as_str().unwrap_or("").contains("DEEPSEEK_API_KEY"));
+        assert!(payload["hint"].is_string());
+
+        // Local placeholder -> 409 E_MODEL_NOT_READY (interface_only).
+        let (status, _, payload) = roundtrip(shared.clone(), &post("/api/model", r#"{"id":"local/qwen2.5-0.5b-instruct"}"#));
+        assert_eq!(status, 409);
+        assert_eq!(payload["code"], "E_MODEL_NOT_READY");
+        assert_eq!(payload["status"], "interface_only");
+
+        // Unknown model -> 404.
+        let (status, _, payload) = roundtrip(shared.clone(), &post("/api/model", r#"{"id":"nope/nothing"}"#));
+        assert_eq!(status, 404);
+        assert_eq!(payload["code"], "E_MODEL_NOT_FOUND");
+        assert_eq!(payload["model"], "nope/nothing");
+
+        // Bad model bodies -> 400.
+        for body in ["", "{}", r#"{"id":""}"#, r#"{"id":3}"#, r#"{"id":"mock","x":1}"#, "[]"] {
+            let (status, _, payload) = roundtrip(shared.clone(), &post("/api/model", body));
+            assert_eq!(status, 400, "body: {body} payload: {payload}");
+            assert_eq!(payload["code"], "E_BAD_REQUEST", "body: {body}");
+        }
+
+        // Failed switches never changed the selection, scene, revision or log.
+        let (_, _, state) = roundtrip(shared.clone(), &get("/api/state"));
+        assert_eq!(state["model"]["id"], "mock");
+        assert_eq!(state["revision"], 0);
+        assert_eq!(state["generation"], 0);
+        assert_eq!(state["log"].as_array().map(Vec::len), Some(3));
+
+        // No-op switch to the current mock -> 200, same shape as /api/models, no log.
+        let (status, _, payload) = roundtrip(shared.clone(), &post("/api/model", r#"{"id":"mock"}"#));
+        assert_eq!(status, 200);
+        assert_eq!(payload["current"]["id"], "mock");
+        assert_eq!(payload["models"].as_array().map(Vec::len), Some(5));
+        let (_, _, state) = roundtrip(shared.clone(), &get("/api/state"));
+        assert_eq!(state["log"].as_array().map(Vec::len), Some(3));
+        assert_eq!(state["revision"], 0);
+    }
+
+    #[test]
+    fn live_models_are_ready_and_can_switch_over_http() {
+        let shared = shared_for_live_tests();
+        let (status, _, models) = roundtrip(shared.clone(), &get("/api/models"));
+        assert_eq!(status, 200);
+        assert_eq!(models["current"]["id"], "deepseek/deepseek-flash");
+        assert_eq!(models["current"]["provider"], "deepseek");
+        assert_eq!(models["current"]["status"], "ready");
+        let entries = models["models"].as_array().expect("models array");
+        let flash = entries.iter().find(|entry| entry["id"] == "deepseek/deepseek-flash").expect("flash");
+        assert_eq!(flash["status"], "ready");
+        assert!(flash.get("reason").is_none());
+        let v4 = entries.iter().find(|entry| entry["id"] == "deepseek/deepseek-v4-pro").expect("v4");
+        assert_eq!(v4["status"], "ready");
+        assert_eq!(v4["capabilities"]["reasoning"], true);
+        let mock = entries.iter().find(|entry| entry["id"] == "mock").expect("mock");
+        assert_eq!(mock["status"], "ready");
+        let local = entries.iter().find(|entry| entry["id"] == "local/qwen2.5-0.5b-instruct").expect("local");
+        assert_eq!(local["status"], "interface_only");
+
+        // Switch to deepseek/deepseek-v4-pro -> 200, current updated, log gains model.switch.
+        let (status, _, switched) = roundtrip(shared.clone(), &post("/api/model", r#"{"id":"deepseek/deepseek-v4-pro"}"#));
+        assert_eq!(status, 200, "payload: {switched}");
+        assert_eq!(switched["current"]["id"], "deepseek/deepseek-v4-pro");
+        assert_eq!(switched["current"]["model"], "deepseek-v4-pro");
+        assert_eq!(switched["current"]["status"], "ready");
+        let (_, _, state) = roundtrip(shared.clone(), &get("/api/state"));
+        assert_eq!(state["model"]["id"], "deepseek/deepseek-v4-pro");
+        assert_eq!(state["model"]["provider"], "deepseek");
+        assert_eq!(state["model"]["mode"], "live");
+        assert_eq!(state["revision"], 0, "model switch never moves revision");
+        assert_eq!(state["generation"], 0, "model switch never moves generation");
+        assert_eq!(state["log"].as_array().map(Vec::len), Some(4));
+        assert_eq!(state["log"][3]["event"], "model.switch");
+        assert_eq!(state["log"][3]["provider"], "deepseek");
+        // The note never contains the key.
+        assert!(!state["model"]["note"].as_str().unwrap_or("").contains("sk-test-only"));
+        assert!(!state["log"][3]["message"].as_str().unwrap_or("").contains("sk-test-only"));
+
+        // Switch to mock -> prompt would now use the mock provider.
+        let (status, _, switched) = roundtrip(shared.clone(), &post("/api/model", r#"{"id":"mock"}"#));
+        assert_eq!(status, 200);
+        assert_eq!(switched["current"]["id"], "mock");
+        assert_eq!(switched["current"]["provider"], "mock");
+        let (_, _, state) = roundtrip(shared.clone(), &get("/api/state"));
+        assert_eq!(state["model"]["mode"], "mock");
+        assert_eq!(state["log"].as_array().map(Vec::len), Some(5));
+
+        // Switch back to DeepSeek flash.
+        let (status, _, switched) = roundtrip(shared.clone(), &post("/api/model", r#"{"id":"deepseek/deepseek-flash"}"#));
+        assert_eq!(status, 200);
+        assert_eq!(switched["current"]["id"], "deepseek/deepseek-flash");
+        assert_eq!(state["revision"], 0);
+    }
+
+    #[test]
+    fn static_and_media_routes_and_method_guards() {
         let shared = shared_for_tests();
 
         let (status, headers, _) = roundtrip(shared.clone(), &get("/"));
@@ -982,13 +1522,16 @@ mod tests {
             assert_eq!(status, 404, "path {path}");
             assert_eq!(payload["code"], "E_NOT_FOUND", "path {path}");
         }
+        // The unknown-API hint lists the v2 endpoints.
+        let (_, _, unknown) = roundtrip(shared.clone(), &get("/api/unknown"));
+        assert!(unknown["hint"].as_str().unwrap_or("").contains("/api/scene"));
         // Media missing before any render -> 404 JSON (no placeholder SVG).
         for path in ["/files/before.png", "/files/after.png", "/files/diff.png"] {
             let (status, _, payload) = roundtrip(shared.clone(), &get(path));
             assert_eq!(status, 404, "path {path}");
             assert_eq!(payload["code"], "E_NOT_FOUND");
         }
-        // Method checks.
+        // Method checks: existing routes.
         let (status, headers, payload) = roundtrip(shared.clone(), &post("/", "{}"));
         assert_eq!(status, 405);
         assert_eq!(payload["code"], "E_METHOD_NOT_ALLOWED");
@@ -999,6 +1542,22 @@ mod tests {
         let (status, headers, _) = roundtrip(shared.clone(), &get("/api/undo"));
         assert_eq!(status, 405);
         assert!(headers.contains("allow: post"));
+        // Method checks: v2 routes.
+        for (raw, allow) in [
+            (get("/api/redo"), "post"),
+            (get("/api/checkpoint"), "post"),
+            (get("/api/restore"), "post"),
+            (get("/api/model"), "post"),
+            (post("/api/scene", "{}"), "get"),
+            (post("/api/models", "{}"), "get"),
+            (post("/api/usage", "{}"), "get"),
+            (post("/api/state", "{}"), "get"),
+        ] {
+            let (status, headers, payload) = roundtrip(shared.clone(), &raw);
+            assert_eq!(status, 405, "allow {allow}");
+            assert_eq!(payload["code"], "E_METHOD_NOT_ALLOWED");
+            assert!(headers.contains(&format!("allow: {allow}")), "headers: {headers}");
+        }
         // OPTIONS on a known route -> 405.
         let options = b"OPTIONS /api/state HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\n\r\n";
         let (status, headers, _) = roundtrip(shared.clone(), options);
@@ -1009,13 +1568,19 @@ mod tests {
     #[test]
     fn oversized_bodies_are_rejected_with_413() {
         let shared = shared_for_tests();
-        let mut raw = b"POST /api/prompt HTTP/1.1\r\nHost: 127.0.0.1\r\nContent-Type: application/json\r\nContent-Length: 70000\r\nConnection: close\r\n\r\n".to_vec();
-        raw.extend_from_slice(&vec![b'x'; 70000]);
-        let (status, _, payload) = roundtrip(shared.clone(), &raw);
-        assert_eq!(status, 413);
-        assert_eq!(payload["code"], "E_BODY_TOO_LARGE");
+        for path in ["/api/prompt", "/api/model", "/api/checkpoint"] {
+            let mut raw = format!(
+                "POST {path} HTTP/1.1\r\nHost: 127.0.0.1\r\nContent-Type: application/json\r\nContent-Length: 70000\r\nConnection: close\r\n\r\n"
+            )
+            .into_bytes();
+            raw.extend_from_slice(&vec![b'x'; 70000]);
+            let (status, _, payload) = roundtrip(shared.clone(), &raw);
+            assert_eq!(status, 413, "path {path}");
+            assert_eq!(payload["code"], "E_BODY_TOO_LARGE");
+        }
         let (_, _, state) = roundtrip(shared.clone(), &get("/api/state"));
         assert_eq!(state["revision"], 0);
+        assert_eq!(state["log"].as_array().map(Vec::len), Some(3));
     }
 
     #[test]
@@ -1030,44 +1595,72 @@ mod tests {
     #[test]
     fn prompt_response_shape_matches_the_frontend_contract() {
         let shared = shared_for_tests();
-        let snapshot = {
+        let store = {
             let guard = lock_state(&shared.state);
-            guard.store.scene().clone()
+            guard.store.clone()
         };
-        let output = run_prompt_loop(&crate::config::ProviderMode::Mock, MOCK_MODEL_ID, &snapshot, "warm it", 3)
+        let output = run_prompt_loop(&ProviderMode::Mock, MOCK_MODEL_ID, &store, "warm it", 3)
             .expect("mock plan");
-        let payload = build_prompt_response(&shared.config, &snapshot, "warm it", output, 12.34);
+        let model_info = models::model_info(&shared.config, "mock");
+        let payload = build_prompt_response(&shared.config, store.scene(), "warm it", output, 12.34, &model_info);
         assert_eq!(payload["tool_call"]["name"], "apply");
-        assert!(payload["tool_call"]["arguments"]["batch"]["ops"].is_array());
+        let batch = &payload["tool_call"]["arguments"]["batch"];
+        assert!(batch["ops"].is_array());
+        assert_eq!(batch["expected_revision"], 0);
+        assert_eq!(batch["expected_generation"], 0);
+        assert_eq!(batch["dry_run"], false);
         assert_eq!(payload["requires_review"], true);
         assert_eq!(payload["preview"]["revision_before"], 0);
         assert_eq!(payload["preview"]["revision_after"], 1);
+        assert_eq!(payload["preview"]["generation_before"], 0);
+        assert_eq!(payload["preview"]["generation_after"], 1);
         assert_eq!(payload["preview"]["files"]["before"], "/files/before.png");
         assert_eq!(payload["preview"]["summary"], "3 个操作：set_light sun、set_material ground、rename hero_cube");
         assert_eq!(payload["timing"]["plan_ms"], 12.34);
+        assert_eq!(payload["model"]["id"], "mock");
         assert_eq!(payload["model"]["provider"], "mock");
         assert_eq!(payload["attempts"], 1);
         assert!(payload["note"].as_str().unwrap_or("").starts_with("mock："));
         let plan = payload["plan"].as_array().expect("plan array");
         assert_eq!(plan.len(), 4);
         assert!(plan[0].as_str().unwrap_or("").contains("revision 0"));
+        assert!(plan[0].as_str().unwrap_or("").contains("generation 0"));
         assert!(plan[1].as_str().unwrap_or("").contains("warm it"));
+        assert!(plan[3].as_str().unwrap_or("").contains("expected_generation=0"));
     }
 
     #[test]
     fn log_entries_serialize_with_optional_fields() {
         let entry = LogEntry::new("success", "apply", "msg")
             .with_revision(1)
+            .with_generation(2)
             .with_ops(3)
             .with_revisions(0, 1)
+            .with_generations(1, 2)
             .with_apply_ms(5.5)
             .with_render_ms(4.0)
             .with_prompt("warm");
         let value = serde_json::to_value(&entry).expect("serialize");
         assert_eq!(value["event"], "apply");
+        assert_eq!(value["generation"], 2);
+        assert_eq!(value["generation_before"], 1);
+        assert_eq!(value["generation_after"], 2);
         assert_eq!(value["apply_ms"], 5.5);
         assert_eq!(value["render_ms"], 4.0);
         assert_eq!(value["prompt"], "warm");
         assert!(value.get("undo_ms").is_none());
+        assert!(value.get("redo_ms").is_none());
+        assert!(value.get("restore_ms").is_none());
+    }
+
+    /// Keeps the unused `CommandBatch` import meaningful across refactors.
+    #[test]
+    fn apply_request_parses_expected_generation_into_the_batch() {
+        let batch = CommandBatch::parse(
+            r#"{"expected_revision": 1, "expected_generation": 4, "dry_run": false, "ops": [{"op": "rename", "id": "hero_cube", "name": "X"}]}"#,
+        )
+        .expect("batch parses");
+        assert_eq!(batch.expected_revision, Some(1));
+        assert_eq!(batch.expected_generation, Some(4));
     }
 }

@@ -1,14 +1,17 @@
-//! `nx-studio-server` — real-engine backend for NX Studio v0.
+//! `nx-studio-server` — real-engine backend for NX Studio (v2).
 //!
 //! ```text
 //! cargo run -p nx_studio_server --bin nx-studio-server -- [options]
 //! ```
 //!
 //! Defaults: `127.0.0.1:4180`, scene `examples/nx/minimal_scene.json`,
-//! static `apps/studio`, artifacts `out/studio/`. `DEEPSEEK_API_KEY` selects
-//! the real DeepSeek provider; unset/empty uses the offline streaming mock.
-//! Hidden child mode `--render-only <scene.json> <out.png>` renders one scene
-//! with `nx_bevy_render` and exits (one Bevy `App` per process).
+//! static `apps/studio`, artifacts `out/studio/`. A non-empty
+//! `DEEPSEEK_API_KEY` at startup marks the DeepSeek models ready and selects
+//! `deepseek/<model>` (default `deepseek-flash`) as the current model; unset
+//! uses the offline streaming mock. `POST /api/model` can switch between ready
+//! models at runtime. Hidden child mode `--render-only <scene.json> <out.png>`
+//! renders one scene with `nx_bevy_render` and exits (one Bevy `App` per
+//! process).
 
 use std::process::ExitCode;
 use std::sync::{Arc, Mutex};
@@ -60,7 +63,7 @@ fn main() -> ExitCode {
     let mut state = StudioState::new(config.clone(), SceneStore::new(scene));
     if let Err(message) = state.bootstrap() {
         eprintln!("[studio] 警告：初始渲染失败：{message}");
-        eprintln!("[studio] 服务器仍会启动：/api/state 可用；/files/* 返回 404 JSON，直到某次 apply 渲染成功。");
+        eprintln!("[studio] 服务器仍会启动：/api/state 可用；/files/* 返回 404 JSON，直到某次 apply/restore/undo/redo 渲染成功。");
     }
     let shared = Arc::new(Shared {
         config,

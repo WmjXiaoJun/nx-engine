@@ -1,13 +1,15 @@
-//! Structured errors for the Studio HTTP API.
+//! Structured errors for the Studio HTTP API (v2).
 //!
 //! Every failure is rendered as `{ "error", "code", ... }`. The shape matches
 //! `apps/studio/README.md` §6.1/§6.7 and preserves `nx_commands::CommandError`
-//! fields (`path`, `hint`, `op_index`, `details`).
+//! fields (`path`, `hint`, `op_index`, `details`). Command errors additionally
+//! carry `current_revision` and `current_generation` so a client can refresh
+//! and retry after `C_REVISION` / `C_GENERATION` conflicts.
 
 use nx_commands::{code, CommandError};
 use serde_json::{json, Value};
 
-/// HTTP-facing error with the Studio v0 JSON error shape.
+/// HTTP-facing error with the Studio v0/v2 JSON error shape.
 #[derive(Clone, Debug)]
 pub struct StudioError {
     /// HTTP status code.
@@ -81,7 +83,7 @@ impl StudioError {
         Self::new(400, "E_BAD_JSON", message).hint("发送 Content-Type: application/json 的 JSON 对象。")
     }
 
-    /// `400 E_BAD_REQUEST`: shape problems in `/api/prompt` (or mixed apply shapes).
+    /// `400 E_BAD_REQUEST`: shape problems in request bodies.
     pub fn bad_request(message: impl Into<String>) -> Self {
         Self::new(400, "E_BAD_REQUEST", message)
     }
@@ -89,6 +91,44 @@ impl StudioError {
     /// `404 E_NOT_FOUND`: unknown API, static path or media name.
     pub fn not_found(message: impl Into<String>) -> Self {
         Self::new(404, "E_NOT_FOUND", message)
+    }
+
+    /// `404 E_MODEL_NOT_FOUND`: `POST /api/model` with an unknown id.
+    pub fn model_not_found(id: &str, available: &[String]) -> Self {
+        Self::new(404, "E_MODEL_NOT_FOUND", format!("模型 '{id}' 不存在"))
+            .hint(format!(
+                "可用模型：{}；用 GET /api/models 查看状态与 readiness",
+                available.join(" · ")
+            ))
+            .with_extra("model", json!(id))
+    }
+
+    /// `409 E_MODEL_NOT_READY`: the model exists but is not selectable now
+    /// (`not_configured` / `interface_only`).
+    pub fn model_not_ready(id: &str, status: &str, reason: Option<&str>) -> Self {
+        let mut error = Self::new(
+            409,
+            "E_MODEL_NOT_READY",
+            format!("模型 '{id}' 当前不可用（status: {status}）"),
+        );
+        error.hint = Some(
+            reason
+                .map(str::to_string)
+                .unwrap_or_else(|| "仅 status=ready 的模型可切换；用 GET /api/models 查看原因。".to_string()),
+        );
+        error.extra.push(("model".to_string(), json!(id)));
+        error.extra.push(("status".to_string(), json!(status)));
+        if let Some(reason) = reason {
+            error.extra.push(("reason".to_string(), json!(reason)));
+        }
+        error
+    }
+
+    /// `404 E_CHECKPOINT_NOT_FOUND`: `POST /api/restore` with an unknown id.
+    pub fn checkpoint_not_found(id: &str) -> Self {
+        Self::new(404, "E_CHECKPOINT_NOT_FOUND", format!("checkpoint '{id}' 不存在"))
+            .hint("用 GET /api/scene 的 checkpoints 列表查看可用 id；检查点只存在于当前服务器进程内存中。")
+            .with_extra("checkpoint", json!(id))
     }
 
     /// `405 E_METHOD_NOT_ALLOWED` with an `Allow` header.
@@ -125,34 +165,30 @@ impl StudioError {
     /// `500 E_RENDER`: the headless render helper process failed.
     pub fn render_failed(message: impl Into<String>) -> Self {
         Self::new(500, "E_RENDER", format!("渲染失败：{}", message.into()))
-            .hint("无头渲染子进程（nx_bevy_render）失败；场景、revision 与已有渲染图均未改变。检查 GPU/驱动后重试。")
+            .hint("无头渲染子进程（nx_bevy_render）失败；场景、revision、generation、undo 与已有渲染图均未改变。检查 GPU/驱动后重试。")
     }
 
     /// `500 E_IMAGE_DIFF`: `nx_image_diff` failed on the rendered pair.
     pub fn image_diff_failed(message: impl Into<String>) -> Self {
         Self::new(500, "E_IMAGE_DIFF", format!("图像差异计算失败：{}", message.into()))
-            .hint("nx_image_diff 计算 before/after 差异失败；场景、revision 与已有渲染图均未改变。")
+            .hint("nx_image_diff 计算 before/after 差异失败；场景、revision、generation、undo 与已有渲染图均未改变。")
     }
 
     /// Maps an `nx_commands::CommandError` to the documented HTTP status.
     ///
     /// * `C_PARSE` → 400 (`batch`/op shape errors)
-    /// * `C_REVISION`, `C_NO_UNDO` → 409
+    /// * `C_REVISION`, `C_GENERATION`, `C_NO_UNDO`, `C_NO_REDO`, `C_REVISION_OVERFLOW` → 409
     /// * other `C_*` (execution / validation) → 422
     /// * anything unknown → 500
-    pub fn from_command(error: &CommandError, current_revision: u64) -> Self {
+    pub fn from_command(error: &CommandError, current_revision: u64, current_generation: u64) -> Self {
         let known = error.code.starts_with("C_");
-        // CAS / history conflicts (including the newer C_GENERATION and
-        // C_REVISION_OVERFLOW codes) map to 409; shape errors to 400; other
-        // command/validation failures to 422. Matched as strings so this crate
-        // does not depend on code constants that are still being added.
         let status = if !known {
             500
         } else if error.code == code::PARSE {
             400
         } else if matches!(
             error.code.as_str(),
-            "C_REVISION" | "C_NO_UNDO" | "C_GENERATION" | "C_REVISION_OVERFLOW"
+            "C_REVISION" | "C_GENERATION" | "C_NO_UNDO" | "C_NO_REDO" | "C_REVISION_OVERFLOW"
         ) {
             409
         } else {
@@ -170,6 +206,8 @@ impl StudioError {
         out.details = error.details.clone();
         out.extra
             .push(("current_revision".to_string(), json!(current_revision)));
+        out.extra
+            .push(("current_generation".to_string(), json!(current_generation)));
         out
     }
 
@@ -218,7 +256,10 @@ mod tests {
         let cases = [
             (code::PARSE, 400),
             (code::REVISION, 409),
+            (code::GENERATION, 409),
             (code::NO_UNDO, 409),
+            (code::NO_REDO, 409),
+            (code::REVISION_OVERFLOW, 409),
             (code::MISSING, 422),
             (code::EXISTS, 422),
             (code::ID, 422),
@@ -231,7 +272,7 @@ mod tests {
         ];
         for (command_code, expected_status) in cases {
             let error = CommandError::new(command_code, "boom").with_path("entities.x");
-            let mapped = StudioError::from_command(&error, 3);
+            let mapped = StudioError::from_command(&error, 3, 7);
             assert_eq!(mapped.status, expected_status, "code {command_code}");
             assert_eq!(mapped.code, command_code);
             let body = mapped.to_json();
@@ -239,7 +280,23 @@ mod tests {
             assert_eq!(body["code"], command_code);
             assert_eq!(body["path"], "entities.x");
             assert_eq!(body["current_revision"], 3);
+            assert_eq!(body["current_generation"], 7);
         }
+    }
+
+    #[test]
+    fn generation_conflict_carries_expected_fields() {
+        let error = CommandError::new(code::GENERATION, "expected generation 2, but the store is at generation 4")
+            .with_path("expected_generation")
+            .with_hint("re-read the store state and retry");
+        let mapped = StudioError::from_command(&error, 0, 4);
+        assert_eq!(mapped.status, 409);
+        let body = mapped.to_json();
+        assert_eq!(body["code"], "C_GENERATION");
+        assert_eq!(body["path"], "expected_generation");
+        assert_eq!(body["current_revision"], 0);
+        assert_eq!(body["current_generation"], 4);
+        assert_eq!(body["hint"], "re-read the store state and retry");
     }
 
     #[test]
@@ -247,14 +304,14 @@ mod tests {
         let error = CommandError::new(code::VALIDATION, "invalid")
             .with_hint("fix it")
             .with_details(json!([{"code": "E004", "message": "missing material"}]));
-        let mapped = StudioError::from_command(&error, 0);
+        let mapped = StudioError::from_command(&error, 0, 0);
         let body = mapped.to_json();
         assert_eq!(body["hint"], "fix it");
         assert_eq!(body["details"][0]["code"], "E004");
         assert_eq!(mapped.op_index, None);
 
         let with_index = CommandError::new(code::MISSING, "entity 'ghost' does not exist").with_op_index(2);
-        let body = StudioError::from_command(&with_index, 1).to_json();
+        let body = StudioError::from_command(&with_index, 1, 1).to_json();
         assert_eq!(body["op_index"], 2);
         assert_eq!(body["code"], "C_MISSING");
     }
@@ -272,8 +329,38 @@ mod tests {
     #[test]
     fn unknown_command_codes_become_internal_errors() {
         let error = CommandError::new("SOMETHING_ELSE", "weird");
-        let mapped = StudioError::from_command(&error, 0);
+        let mapped = StudioError::from_command(&error, 0, 0);
         assert_eq!(mapped.status, 500);
         assert_eq!(mapped.code, "SOMETHING_ELSE");
+    }
+
+    #[test]
+    fn model_and_checkpoint_errors_are_structured() {
+        let error = StudioError::model_not_found("nope/x", &["mock".to_string(), "deepseek/deepseek-flash".to_string()]);
+        assert_eq!(error.status, 404);
+        let body = error.to_json();
+        assert_eq!(body["code"], "E_MODEL_NOT_FOUND");
+        assert_eq!(body["model"], "nope/x");
+        assert!(body["hint"].as_str().unwrap_or("").contains("mock"));
+
+        let error = StudioError::model_not_ready("local/qwen2.5-0.5b-instruct", "interface_only", Some("本地仅接口占位"));
+        assert_eq!(error.status, 409);
+        let body = error.to_json();
+        assert_eq!(body["code"], "E_MODEL_NOT_READY");
+        assert_eq!(body["model"], "local/qwen2.5-0.5b-instruct");
+        assert_eq!(body["status"], "interface_only");
+        assert_eq!(body["reason"], "本地仅接口占位");
+        assert_eq!(body["hint"], "本地仅接口占位");
+
+        let error = StudioError::model_not_ready("deepseek/deepseek-flash", "not_configured", None);
+        let body = error.to_json();
+        assert!(body.get("reason").is_none());
+        assert!(body["hint"].as_str().unwrap_or("").contains("ready"));
+
+        let error = StudioError::checkpoint_not_found("cp-9");
+        assert_eq!(error.status, 404);
+        let body = error.to_json();
+        assert_eq!(body["code"], "E_CHECKPOINT_NOT_FOUND");
+        assert_eq!(body["checkpoint"], "cp-9");
     }
 }

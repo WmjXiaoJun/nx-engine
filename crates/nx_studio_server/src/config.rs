@@ -6,9 +6,12 @@
 //! `--scene` / `--static-dir` / `--out-dir` values resolve against the current
 //! directory first and fall back to the engine root.
 //!
-//! The DeepSeek API key is read from `DEEPSEEK_API_KEY` only. It is kept in a
-//! [`SensitiveKey`] whose `Debug` output is redacted, never written to disk and
-//! never printed.
+//! The DeepSeek API key is read from `DEEPSEEK_API_KEY` only (at startup). It
+//! is kept in a [`SensitiveKey`] whose `Debug` output is redacted, never
+//! written to disk and never printed. The key's presence at startup decides
+//! whether the DeepSeek model entries are `ready` or `not_configured` in the
+//! v2 model catalog (`GET /api/models`); a running server does not re-read the
+//! environment.
 
 use std::fmt;
 use std::path::{Path, PathBuf};
@@ -26,8 +29,11 @@ pub const DEFAULT_SCENE_REL: &str = "examples/nx/minimal_scene.json";
 pub const DEFAULT_MODEL: &str = "deepseek-flash";
 /// Human label of the offline mock batch fixture.
 pub const WARM_BATCH_LABEL: &str = "examples/nx/warm_light_batch.json";
-/// Contract version reported in `GET /api/state` → `server.contract`.
+/// Contract version reported in `GET /api/state` → `server.contract` (kept
+/// from P1 for compatibility; `server.api_version` is 2).
 pub const CONTRACT: &str = "studio-v0";
+/// Studio API version reported in `GET /api/state` → `server.api_version`.
+pub const API_VERSION: u32 = 2;
 /// Crate/server version reported in state and the startup banner.
 pub const SERVER_VERSION: &str = env!("CARGO_PKG_VERSION");
 
@@ -47,6 +53,12 @@ pub const DIFF_THRESHOLD: u8 = 8;
 pub const LOG_LIMIT: usize = 200;
 /// Undo stack limit configured on the `SceneStore` (matches its default).
 pub const UNDO_LIMIT: usize = 128;
+/// In-memory checkpoint capacity (`POST /api/checkpoint`); FIFO eviction.
+pub const CHECKPOINT_LIMIT: usize = 64;
+/// Maximum checkpoint label length in characters.
+pub const MAX_CHECKPOINT_LABEL_CHARS: usize = 120;
+/// Maximum id length accepted by `/api/restore` and `/api/model`.
+pub const MAX_MODEL_ID_CHARS: usize = 128;
 
 /// Returns the engine checkout root (`<manifest>/../..`).
 pub fn engine_root() -> PathBuf {
@@ -77,10 +89,10 @@ impl fmt::Debug for SensitiveKey {
     }
 }
 
-/// Which planner provider `/api/prompt` uses.
+/// Which planner provider a prompt uses.
 #[derive(Clone, Debug)]
 pub enum ProviderMode {
-    /// Offline streaming mock (no `DEEPSEEK_API_KEY`).
+    /// Offline streaming mock.
     Mock,
     /// Real DeepSeek endpoint through `OpenAiCompatProvider::deepseek`.
     DeepSeek {
@@ -92,11 +104,13 @@ pub enum ProviderMode {
 /// Model/provider facts surfaced in `GET /api/state` → `model` and prompt responses.
 #[derive(Clone, Debug, Serialize)]
 pub struct ModelInfo {
-    /// Provider id (`mock` or `deepseek`).
+    /// Current catalog id (`mock` or `deepseek/<model>`).
+    pub id: String,
+    /// Provider id (`mock`, `deepseek`, `local-wgpu`).
     pub provider: String,
     /// Model id sent in `ChatRequest::model` (or the mock id).
     pub model: String,
-    /// `mock` or `live`.
+    /// `mock`, `live`, or `interface_only`.
     pub mode: String,
     /// Human-facing provider label.
     pub label: String,
@@ -121,14 +135,14 @@ pub struct Config {
     pub out_dir: PathBuf,
     /// Engine checkout root.
     pub engine_root: PathBuf,
-    /// Model id used when the real provider is active.
+    /// Default model id when the real provider is active (`--model` / `NX_DEEPSEEK_MODEL`).
     pub model: String,
-    /// Selected provider mode (key is redacted in `Debug`).
+    /// Startup provider mode (key is redacted in `Debug`); drives DeepSeek readiness.
     pub provider: ProviderMode,
 }
 
 impl Config {
-    /// `mock` or `deepseek`.
+    /// `mock` or `deepseek` for the startup provider.
     pub fn provider_label(&self) -> &'static str {
         match self.provider {
             ProviderMode::Mock => "mock",
@@ -136,33 +150,26 @@ impl Config {
         }
     }
 
-    /// Whether the real DeepSeek provider is active.
+    /// Whether a DeepSeek key was configured at startup.
     pub fn is_live(&self) -> bool {
         matches!(self.provider, ProviderMode::DeepSeek { .. })
     }
 
-    /// Model/provider facts for state and prompt responses.
-    pub fn model_info(&self) -> ModelInfo {
+    /// The DeepSeek API key when configured at startup (never logged).
+    pub fn deepseek_key(&self) -> Option<&str> {
         match &self.provider {
-            ProviderMode::Mock => ModelInfo {
-                provider: "mock".to_string(),
-                model: crate::mock_provider::MOCK_MODEL_ID.to_string(),
-                mode: "mock".to_string(),
-                label: "Offline Mock Planner".to_string(),
-                note: format!(
-                    "未设置 DEEPSEEK_API_KEY：使用离线 mock 规划器，流式发出内置 warm_light 演示批（{WARM_BATCH_LABEL}）；不调用真实 LLM，不产生费用。"
-                ),
-            },
-            ProviderMode::DeepSeek { .. } => ModelInfo {
-                provider: "deepseek".to_string(),
-                model: self.model.clone(),
-                mode: "live".to_string(),
-                label: "DeepSeek".to_string(),
-                note: format!(
-                    "已设置 DEEPSEEK_API_KEY：通过 OpenAiCompatProvider::deepseek 调用真实模型 {}；密钥只在进程内存中用于请求，不写入日志/文件、不回显。",
-                    self.model
-                ),
-            },
+            ProviderMode::DeepSeek { api_key } => Some(api_key.expose()),
+            ProviderMode::Mock => None,
+        }
+    }
+
+    /// Default model selection id: `deepseek/<model>` when a key was configured
+    /// at startup (prefers `deepseek-flash`), otherwise `mock`.
+    pub fn default_model_id(&self) -> String {
+        if self.is_live() {
+            format!("deepseek/{}", self.model.trim())
+        } else {
+            crate::models::MOCK_ID.to_string()
         }
     }
 
@@ -225,20 +232,26 @@ pub enum CliParse {
 pub const USAGE: &str = "\
 usage: nx-studio-server [options]
 
-Real-engine backend for NX Studio v0 (apps/studio four-zone shell).
+Real-engine backend for NX Studio v2 (apps/studio four-zone shell).
 
 options:
   --port <1-65535>       TCP port on 127.0.0.1 (default: $PORT or 4180; 4173 is reserved by an unrelated local service)
   --scene <path>         initial scene JSON (default: examples/nx/minimal_scene.json)
   --static-dir <dir>     directory with index.html/style.css/app.js (default: engine/apps/studio)
   --out-dir <dir>        render/artifact directory (default: engine/out/studio)
-  --model <id>           DeepSeek model id when DEEPSEEK_API_KEY is set (default: $NX_DEEPSEEK_MODEL or deepseek-flash)
+  --model <id>           default DeepSeek model id when DEEPSEEK_API_KEY is set (default: $NX_DEEPSEEK_MODEL or deepseek-flash)
   -h, --help             print this help
 
 environment:
-  DEEPSEEK_API_KEY       non-empty -> real OpenAiCompatProvider::deepseek; unset/empty -> offline streaming mock
-  NX_DEEPSEEK_MODEL      model id for the real provider (default: deepseek-flash)
+  DEEPSEEK_API_KEY       non-empty at startup -> DeepSeek models ready (default model deepseek/<--model>); unset/empty -> mock
+  NX_DEEPSEEK_MODEL      default DeepSeek model id (default: deepseek-flash)
   PORT                   default port when --port is not given
+
+HTTP API (v2, loopback only):
+  GET  /api/state  GET /api/scene  GET /api/models  GET /api/usage
+  POST /api/prompt  POST /api/apply  POST /api/undo  POST /api/redo
+  POST /api/checkpoint  POST /api/restore  POST /api/model
+  GET  /files/{before,after,diff}.png   GET / (studio static files)
 
 hidden child mode (used by the server itself):
   nx-studio-server --render-only <scene.json> <out.png>   render one scene with nx_bevy_render and exit
@@ -287,7 +300,9 @@ fn parse_port(raw: &str, source: &str) -> Result<u16, String> {
 /// Parses CLI arguments + environment inputs into a [`Config`].
 ///
 /// The DeepSeek key/model are only inspected (never logged). A non-empty
-/// `DEEPSEEK_API_KEY` selects the real provider; otherwise the mock is used.
+/// `DEEPSEEK_API_KEY` at startup marks the DeepSeek catalog entries `ready`
+/// and selects `deepseek/<model>` as the default; otherwise the default is
+/// `mock`.
 pub fn parse_cli(args: &[String], env: &EnvInputs) -> Result<CliParse, String> {
     let mut port_flag: Option<String> = None;
     let mut scene_flag: Option<String> = None;
@@ -420,7 +435,11 @@ mod tests {
         assert_eq!(config.provider_label(), "mock");
         assert!(!config.is_live());
         assert_eq!(config.model, "deepseek-flash");
-        assert_eq!(config.model_info().provider, "mock");
+        assert_eq!(config.deepseek_key(), None);
+        assert_eq!(config.default_model_id(), "mock");
+        let info = crate::models::model_info(&config, &config.default_model_id());
+        assert_eq!(info.provider, "mock");
+        assert_eq!(info.mode, "mock");
     }
 
     #[test]
@@ -453,6 +472,10 @@ mod tests {
         assert!(parse_cli(&argv(&["--scene"]), &EnvInputs::default()).is_err());
         let error = parse_cli(&argv(&["--scene", "does/not/exist.json"]), &EnvInputs::default()).unwrap_err();
         assert!(error.contains("scene file not found"));
+        // The v2 endpoints are documented in the usage text.
+        for endpoint in ["/api/scene", "/api/redo", "/api/checkpoint", "/api/restore", "/api/models", "/api/model", "/api/usage"] {
+            assert!(USAGE.contains(endpoint), "usage is missing {endpoint}");
+        }
     }
 
     #[test]
@@ -466,8 +489,12 @@ mod tests {
         assert_eq!(config.provider_label(), "deepseek");
         assert!(config.is_live());
         assert_eq!(config.model, "deepseek-v4-pro");
-        assert_eq!(config.model_info().provider, "deepseek");
-        assert_eq!(config.model_info().mode, "live");
+        assert_eq!(config.deepseek_key(), Some("sk-test-only"));
+        assert_eq!(config.default_model_id(), "deepseek/deepseek-v4-pro");
+        let info = crate::models::model_info(&config, &config.default_model_id());
+        assert_eq!(info.provider, "deepseek");
+        assert_eq!(info.mode, "live");
+        assert_eq!(info.model, "deepseek-v4-pro");
         assert_eq!(run(&["--model", "deepseek-flash"], &env).model, "deepseek-flash");
 
         let blank = EnvInputs {
@@ -476,6 +503,7 @@ mod tests {
         };
         let config = run(&[], &blank);
         assert_eq!(config.provider_label(), "mock");
+        assert_eq!(config.default_model_id(), "mock");
     }
 
     #[test]
@@ -491,6 +519,8 @@ mod tests {
         let key = SensitiveKey::new("sk-super-secret-value");
         assert!(!format!("{key:?}").contains("sk-super-secret-value"));
         assert_eq!(key.expose(), "sk-super-secret-value");
+        let info = crate::models::model_info(&config, &config.default_model_id());
+        assert!(!format!("{info:?}").contains("sk-super-secret-value"));
     }
 
     #[test]
