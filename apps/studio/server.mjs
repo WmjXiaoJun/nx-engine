@@ -153,6 +153,8 @@ const API_ENDPOINTS = [
   'GET /api/models',
   'POST /api/model',
   'GET /api/usage',
+  'GET /api/runtime',
+  'POST /api/runtime/preview',
 ];
 
 // ---------------------------------------------------------------------------
@@ -325,6 +327,8 @@ const SCENE_CODE = {
   SETTINGS: 'E007',
   MATERIAL: 'E008',
   LIGHT: 'E009',
+  RUNTIME: 'E010',
+  MOTION: 'E011',
 };
 
 const ID_PATTERN = /^[A-Za-z_][A-Za-z0-9_-]{0,63}$/;
@@ -359,8 +363,31 @@ function validateScene(scene) {
         push(SCENE_CODE.SETTINGS, `settings.${key} 必须在 1..=8192 之间，实际为 ${JSON.stringify(value)}`, `settings.${key}`);
       }
     }
-    if (!Array.isArray(settings.clear_color) || settings.clear_color.length !== 3 || !settings.clear_color.every((c) => isFiniteNumber(c) && c >= 0)) {
+  if (!Array.isArray(settings.clear_color) || settings.clear_color.length !== 3 || !settings.clear_color.every((c) => isFiniteNumber(c) && c >= 0)) {
       push(SCENE_CODE.SETTINGS, 'settings.clear_color 必须是 3 个有限非负数字', 'settings.clear_color');
+    }
+  }
+
+  // P2-1 runtime/motion (mirrors nx_scene::validate for the fields the UI edits).
+  if (scene.runtime !== undefined && scene.runtime !== null) {
+    if (!isPlainObject(scene.runtime)) {
+      push(SCENE_CODE.RUNTIME, 'runtime 必须是 JSON 对象或 null', 'runtime');
+    } else {
+      const runtime = scene.runtime;
+      for (const key of Object.keys(runtime)) {
+        if (!['fps', 'duration_s', 'loop'].includes(key)) {
+          push(SCENE_CODE.RUNTIME, `runtime 包含未知字段 '${key}'`, `runtime.${key}`);
+        }
+      }
+      if (runtime.fps !== undefined && (!Number.isInteger(runtime.fps) || runtime.fps < 1 || runtime.fps > 12)) {
+        push(SCENE_CODE.RUNTIME, 'runtime.fps 必须是 1..=12 的整数', 'runtime.fps');
+      }
+      if (runtime.duration_s !== undefined && (!isFiniteNumber(runtime.duration_s) || runtime.duration_s < 1 || runtime.duration_s > 4)) {
+        push(SCENE_CODE.RUNTIME, 'runtime.duration_s 必须是 1..=4 的有限数', 'runtime.duration_s');
+      }
+      if (runtime.loop !== undefined && typeof runtime.loop !== 'boolean') {
+        push(SCENE_CODE.RUNTIME, 'runtime.loop 必须是布尔值', 'runtime.loop');
+      }
     }
   }
 
@@ -468,6 +495,53 @@ function validateScene(scene) {
         }
       }
     }
+    if (entity.motion !== undefined && entity.motion !== null) {
+      if (!isPlainObject(entity.motion)) {
+        push(SCENE_CODE.MOTION, 'motion 必须是 JSON 对象或 null', `entities.${id}.motion`);
+      } else {
+        const motion = entity.motion;
+        for (const key of Object.keys(motion)) {
+          if (!['spin_deg_per_s', 'orbit'].includes(key)) {
+            push(SCENE_CODE.MOTION, `motion 包含未知字段 '${key}'`, `entities.${id}.motion.${key}`);
+          }
+        }
+        if (
+          motion.spin_deg_per_s !== undefined &&
+          (!isVec(motion.spin_deg_per_s, 3) || motion.spin_deg_per_s.some((value) => Math.abs(value) > 3600))
+        ) {
+          push(
+            SCENE_CODE.MOTION,
+            'motion.spin_deg_per_s 必须是 3 个有限数且 |v| ≤ 3600 (deg/s)',
+            `entities.${id}.motion.spin_deg_per_s`,
+          );
+        }
+        if (motion.orbit !== undefined && motion.orbit !== null) {
+          if (!isPlainObject(motion.orbit)) {
+            push(SCENE_CODE.MOTION, 'motion.orbit 必须是 JSON 对象或 null', `entities.${id}.motion.orbit`);
+          } else {
+            const orbit = motion.orbit;
+            for (const key of Object.keys(orbit)) {
+              if (!['center', 'speed_deg_per_s'].includes(key)) {
+                push(SCENE_CODE.MOTION, `motion.orbit 包含未知字段 '${key}'`, `entities.${id}.motion.orbit.${key}`);
+              }
+            }
+            if (orbit.center !== undefined && !isVec(orbit.center, 3)) {
+              push(SCENE_CODE.MOTION, 'motion.orbit.center 必须是 3 个有限数字', `entities.${id}.motion.orbit.center`);
+            }
+            if (
+              orbit.speed_deg_per_s !== undefined &&
+              (!isFiniteNumber(orbit.speed_deg_per_s) || Math.abs(orbit.speed_deg_per_s) > 3600)
+            ) {
+              push(
+                SCENE_CODE.MOTION,
+                'motion.orbit.speed_deg_per_s 必须是有限数且 |v| ≤ 3600 (deg/s)',
+                `entities.${id}.motion.orbit.speed_deg_per_s`,
+              );
+            }
+          }
+        }
+      }
+    }
   }
 
   if (isPlainObject(settings) && settings.active_camera !== undefined && settings.active_camera !== null) {
@@ -493,6 +567,7 @@ function diffScenes(before, after) {
     revision_after: Number.isSafeInteger(after.revision) ? after.revision : 0,
     version_changed: !deepEqual(before.version ?? SCENE_VERSION, after.version ?? SCENE_VERSION),
     settings_changed: !deepEqual(before.settings ?? {}, after.settings ?? {}),
+    runtime_changed: !deepEqual(before.runtime ?? null, after.runtime ?? null),
     added_entities: [],
     removed_entities: [],
     changed_entities: [],
@@ -687,6 +762,22 @@ function applySet(scene, pathValue, value) {
       hint: '用批次的 expected_revision 做并发保护；revision 在 apply 时自动递增',
     });
   }
+  // P2-1: optional scene blocks may be created or removed with a whole-object set.
+  if (pathValue === 'runtime') {
+    if (value === null) delete scene.runtime;
+    else scene.runtime = clone(value);
+    return;
+  }
+  if (segments.length === 3 && segments[0] === 'entities' && segments[2] === 'motion') {
+    const entityId = segments[1];
+    const entity = isPlainObject(scene.entities) ? scene.entities[entityId] : undefined;
+    if (!entity || !Object.hasOwn(scene.entities, entityId)) {
+      throw new StudioError(422, 'C_MISSING', `entity '${entityId}' 不存在`, { path: `entities.${entityId}` });
+    }
+    if (value === null) delete entity.motion;
+    else entity.motion = clone(value);
+    return;
+  }
   let current = scene;
   for (let i = 0; i < segments.length - 1; i += 1) {
     const segment = segments[i];
@@ -865,6 +956,7 @@ function diffBrief(diff) {
     parts.push(`材质 +${diff.added_materials.length}/-${diff.removed_materials.length}/~${diff.changed_materials.length}`);
   }
   if (diff.settings_changed) parts.push('settings 变化');
+  if (diff.runtime_changed) parts.push('runtime 变化');
   return parts.length > 0 ? parts.join('，') : '无字段变化';
 }
 
@@ -1155,6 +1247,63 @@ function mockPersistence() {
     saved_at: new Date().toISOString(),
     note: 'Node mock：模拟自动保存（场景/检查点/用量仅在内存中，不落盘；重启会回到示例场景）。真实后端会把它们写入状态文件并在下次启动时恢复。',
   };
+}
+
+// P2-1 runtime preview (mock): the Node mock has no renderer, so it never
+// reports a preview as available and never bakes frames. The response shape
+// mirrors the real nx-studio-server descriptor so the UI can degrade exactly
+// like it does against a scene without runtime/motion.
+function runtimeSettingsOf(scene) {
+  const runtime = isPlainObject(scene?.runtime) ? scene.runtime : {};
+  const fps = Number.isInteger(runtime.fps) && runtime.fps >= 1 && runtime.fps <= 12 ? runtime.fps : 8;
+  const duration = isFiniteNumber(runtime.duration_s) ? runtime.duration_s : 2;
+  const loop = runtime.loop !== false;
+  return { fps, duration_s: duration, loop, frame_count: Math.max(2, Math.ceil(duration * fps)) };
+}
+
+function sceneSupportsRuntime(scene) {
+  if (isPlainObject(scene?.runtime)) return true;
+  return Object.values(scene?.entities ?? {}).some((entity) => isPlainObject(entity?.motion));
+}
+
+function runtimeDescriptor() {
+  const settings = runtimeSettingsOf(store.scene);
+  const supports = sceneSupportsRuntime(store.scene);
+  return {
+    available: false,
+    reason: supports
+      ? 'Node mock has no runtime renderer (scene has runtime/motion, but no frames can be baked)'
+      : 'scene has no runtime or motion (Node mock has no runtime renderer)',
+    scene_revision: store.revision,
+    scene_generation: store.generation,
+    fps: settings.fps,
+    duration_s: settings.duration_s,
+    loop: settings.loop,
+    frame_count: settings.frame_count,
+    frames: [],
+    rendered: false,
+    dirty: false,
+    rendered_revision: null,
+    rendered_generation: null,
+    rendered_at: null,
+    preview_ms: null,
+  };
+}
+
+function runtimePreviewUnavailable() {
+  const supports = sceneSupportsRuntime(store.scene);
+  throw new StudioError(
+    422,
+    'E_NO_RUNTIME',
+    supports
+      ? 'Node mock 不渲染运行时预览帧（没有帧渲染器）'
+      : 'scene 没有 runtime 或 motion，无法生成运行时预览（Node mock 也没有帧渲染器）',
+    {
+      hint: 'Node mock 只返回 available:false 的形状；请用真实 nx-studio-server + demos/scenes/orbit-showcase.json 播放烘焙帧。',
+      available: false,
+      reason: supports ? 'Node mock has no runtime renderer' : 'scene has no runtime or motion',
+    },
+  );
 }
 
 function publicState() {
@@ -1822,6 +1971,15 @@ async function handleApi(req, res, method, pathname) {
     if (method !== 'GET') return methodNotAllowed(res, ['GET']);
     return sendJson(res, 200, modelsPayload());
   }
+  if (pathname === '/api/runtime') {
+    if (method !== 'GET') return methodNotAllowed(res, ['GET']);
+    return sendJson(res, 200, runtimeDescriptor());
+  }
+  if (pathname === '/api/runtime/preview') {
+    if (method !== 'POST') return methodNotAllowed(res, ['POST']);
+    await readBody(req); // empty body or {} — both accepted and ignored
+    return runtimePreviewUnavailable();
+  }
   if (pathname === '/api/model') {
     if (method !== 'POST') return methodNotAllowed(res, ['POST']);
     const { empty, value } = await readJsonBody(req);
@@ -1947,8 +2105,9 @@ function printBanner(media) {
   console.log('           POST /api/apply   校验并应用 ops/batch（expected_revision + expected_generation CAS）');
   console.log('           POST /api/undo    /api/redo   撤销 / 重做（回退 revision，推进 generation）');
   console.log('           POST /api/checkpoint {label?} · /api/restore {id}   检查点快照与恢复');
-  console.log('           GET  /api/models  · POST /api/model {id}            模型列表与切换（仅 ready）');
-  console.log('           GET  /api/usage   requests / attempts / tokens 计数');
+console.log('           GET  /api/models  · POST /api/model {id}            模型列表与切换（仅 ready）');
+console.log('           GET  /api/usage   requests / attempts / tokens 计数');
+console.log('           GET  /api/runtime · POST /api/runtime/preview    运行时预览（mock：available:false / 422 E_NO_RUNTIME）');
   console.log('  Stop     Ctrl+C');
   console.log('');
 }

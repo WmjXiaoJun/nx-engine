@@ -63,12 +63,18 @@
     viewportModeText: $('#viewport-mode-text'),
     viewportSourceLabel: $('#viewport-source-label'),
     playingChip: $('#playing-chip'),
+    playingChipText: $('#playing-chip-text'),
     viewButtons: $$('.segmented [data-view]'),
     playBtn: $('#play-btn'),
     playIcon: $('#play-icon'),
     playLabel: $('#play-label'),
     resetViewBtn: $('#reset-view-btn'),
     transportNote: $('#transport-note'),
+    runtimeBar: $('#runtime-bar'),
+    runtimeTag: $('#runtime-tag'),
+    runtimeInfo: $('#runtime-info'),
+    runtimeMsg: $('#runtime-msg'),
+    runtimeStepBtn: $('#runtime-step-btn'),
     sceneMeta: $('#scene-meta'),
     mediaNote: $('#media-note'),
     scenePanel: $('#scene-panel'),
@@ -128,6 +134,20 @@
     modelsData: null, // { current, models }
     usage: null, // { requests, attempts, prompt_tokens, ... }
     aux: { scene: 'pending', models: 'pending', usage: 'pending' }, // pending | ready | unavailable
+    // P2-1 runtime preview (GET /api/runtime + POST /api/runtime/preview)
+    runtime: null, // normalized descriptor | null
+    runtimeAux: 'pending', // pending | ready | unavailable
+    runtimeError: null, // { message, code, hint } | null
+    runtimeBusy: false, // POST preview / preloading frames in flight
+    runtimeActionPending: false,
+    runtimeNeedRebake: false, // frame preload/load failed → next Play/Step re-POSTs preview
+    runtimeToken: 0, // race guard for async GET/POST runtime responses
+    runtimeNonce: 0, // cache-busts frame URLs after a new bake
+    runtimePreloadNonce: -1,
+    runtimeView: false, // viewport currently shows a runtime frame
+    runtimeFrame: 0, // 0-based current frame index
+    runtimePlaying: false,
+    runtimeTimer: null,
     sceneTab: 'entities',
     sceneSelection: { entityId: null, materialId: null },
     sceneFilter: { query: '', type: 'all' },
@@ -659,13 +679,14 @@
   }
 
   function diffCounts(diff) {
-    if (!isPlainObject(diff)) return { entities: 0, materials: 0, settings: false };
+    if (!isPlainObject(diff)) return { entities: 0, materials: 0, settings: false, runtime: false };
     return {
       entities:
         (diff.added_entities?.length ?? 0) + (diff.removed_entities?.length ?? 0) + (diff.changed_entities?.length ?? 0),
       materials:
         (diff.added_materials?.length ?? 0) + (diff.removed_materials?.length ?? 0) + (diff.changed_materials?.length ?? 0),
       settings: Boolean(diff.settings_changed),
+      runtime: Boolean(diff.runtime_changed),
     };
   }
 
@@ -1001,6 +1022,11 @@
   /** Switch the viewport image without rebuilding the review (keeps its scroll position). */
   function setViewMode(mode) {
     if (!VIEW_KEYS.includes(mode)) return;
+    if (state.runtimeView || state.runtimePlaying) {
+      stopRuntimePlayback();
+      state.runtimeView = false;
+      state.imageFailed = false;
+    }
     state.viewMode = mode;
     state.imageFailed = false;
     els.app.dataset.view = mode;
@@ -1016,14 +1042,41 @@
     const online = state.connected && !!state.server;
     const loading = state.loading && !state.server;
     const image = els.viewportImage;
+    const rt = state.runtime;
+    const rtAvailable = online && state.runtimeAux === 'ready' && !!rt && rt.available === true;
+    const rtUsable = runtimeUsable();
+    if (state.runtimeView && !rtUsable) state.runtimeView = false;
+    const runtimeActive = state.runtimeView && !!rtUsable;
+    const frameCount = rtUsable ? rtUsable.frames.length : (rt?.frame_count ?? 0);
+    let frameIndex = 0;
+    if (rtUsable) {
+      frameIndex = Math.min(
+        Math.max(Number.isInteger(state.runtimeFrame) ? state.runtimeFrame : 0, 0),
+        rtUsable.frames.length - 1,
+      );
+      state.runtimeFrame = frameIndex;
+    }
+    const runtimeBusy = state.busy === 'runtime' || state.runtimeBusy;
+    const staticPlaying = state.playing && online;
+    const playing = rtAvailable ? state.runtimePlaying : staticPlaying;
 
-    els.app.dataset.view = mode;
-    for (const btn of els.viewButtons) btn.setAttribute('aria-pressed', String(btn.dataset.view === mode));
+    els.app.dataset.view = runtimeActive ? 'runtime' : mode;
+    els.app.dataset.runtime = rtAvailable ? 'available' : state.runtimeAux === 'ready' ? 'unavailable' : 'pending';
+    els.app.dataset.runtimeView = String(runtimeActive);
+    els.app.dataset.playing = String(playing);
+    for (const btn of els.viewButtons) {
+      btn.setAttribute('aria-pressed', String(!runtimeActive && btn.dataset.view === mode));
+      btn.disabled = runtimeBusy;
+    }
 
-    els.viewportModeText.textContent = VIEW_LABELS[mode].chip;
+    els.viewportModeText.textContent = runtimeActive ? 'RUNTIME' : VIEW_LABELS[mode].chip;
     els.viewportRevChip.textContent = state.server ? `rev ${state.server.revision}` : 'rev —';
     const summaryInfo = mediaSummary();
-    els.viewportMediaChip.textContent = online ? `渲染: ${summaryInfo.short}` : loading ? '渲染: 读取中…' : '渲染: 离线';
+    els.viewportMediaChip.textContent = online
+      ? `渲染: ${runtimeActive ? 'runtime' : summaryInfo.short}`
+      : loading
+        ? '渲染: 读取中…'
+        : '渲染: 离线';
 
     if (!online && !loading) {
       els.viewportSourceLabel.textContent = 'offline';
@@ -1032,6 +1085,28 @@
       els.viewportFallback.hidden = false;
       els.viewportFallbackTitle.textContent = '无法连接 Studio 服务';
       els.viewportFallbackText.textContent = '请启动 Studio 服务（Node mock: node server.mjs；真实后端: nx-studio-server），然后点击右上角「刷新」重试。';
+    } else if (runtimeActive) {
+      const frameUrl = rtUsable.frames[frameIndex];
+      const label = runtimeFrameLabel(frameUrl);
+      els.viewportSourceLabel.textContent = label;
+      els.viewportSourceLabel.title = `运行时预览烘焙帧 frame ${frameIndex} / ${frameCount} · ${frameUrl}`;
+      if (state.imageFailed) {
+        image.hidden = true;
+        els.viewportFallback.hidden = false;
+        els.viewportFallbackTitle.textContent = '运行时预览帧加载失败';
+        els.viewportFallbackText.textContent = `无法读取 ${label}。点「重置」回到静态视图，或再次播放 / 单步重新生成预览。`;
+      } else {
+        const url = runtimeFrameSrc(frameUrl, state.runtimeNonce);
+        if (image.getAttribute('src') !== url) {
+          // Keep the previous frame visible until the new one loads (frames are preloaded).
+          image.setAttribute('src', url);
+        }
+        if (image.complete && image.naturalWidth > 0) {
+          image.hidden = false;
+          els.viewportFallback.hidden = true;
+        }
+        image.setAttribute('alt', `运行时预览帧 ${frameIndex} / ${frameCount}`);
+      }
     } else if (state.imageFailed) {
       els.viewportSourceLabel.textContent = mediaPathLabel(mode);
       image.hidden = true;
@@ -1065,30 +1140,101 @@
     }
     if (summary.light?.id) bits.push(`主光 ${summary.light.id}`);
     if (summary.hero) bits.push(`主角 ${summary.hero}`);
+    if (runtimeActive) bits.push(`运行时预览 ${frameIndex + 1}/${frameCount}`);
+    else if (rtAvailable) bits.push(rtUsable ? '运行时预览就绪' : '运行时预览待生成');
     els.sceneMeta.textContent = bits.length > 0 ? bits.join(' · ') : '—';
 
     // media note
     let note;
     if (loading) note = { text: '渲染资产：读取中…', tone: 'ok' };
     else if (!online) note = { text: '渲染资产：服务离线（等待连接）', tone: 'bad' };
-    else note = summaryInfo;
+    else if (runtimeActive) {
+      note = { text: `渲染资产：runtime 烘焙帧（${frameIndex}/${frameCount}，preview/frame-XXX.png）`, tone: 'ok' };
+    } else note = summaryInfo;
     els.mediaNote.textContent = note.text;
     els.mediaNote.className = `media-note ${note.tone === 'ok' ? 'is-ok' : note.tone === 'bad' ? 'is-bad' : 'is-warn'}`;
 
-    // placeholder transport
-    const playing = state.playing && online;
+    // transport: runtime preview when available; otherwise the original static toggle
     els.playBtn.setAttribute('aria-pressed', String(playing));
     els.playIcon.innerHTML = playing ? ICONS.pause : ICONS.play;
-    els.playLabel.textContent = playing ? '暂停' : '播放';
-    els.playBtn.disabled = !online;
+    els.playLabel.textContent = runtimeBusy ? '渲染中…' : playing ? '暂停' : '播放';
+    els.playBtn.disabled = !online || state.busy !== null;
+    els.playBtn.title = rtAvailable
+      ? runtimeBusy
+        ? '正在渲染运行时预览帧…'
+        : '运行时预览：播放 / 暂停（未烘焙或场景已变更时会先 POST /api/runtime/preview）'
+      : '播放 / 暂停（在 before / after 静态图对之间切换）';
     els.playingChip.hidden = !playing;
-    els.playBtn.title = '播放 / 暂停（在 before / after 静态图对之间切换）';
-    els.transportNote.textContent = !online
-      ? '离线 · 无法播放'
-      : playing
-        ? '播放演示中 · before / after 静态图对'
-        : '播放演示：before / after 静态图对';
-    els.app.dataset.playing = String(playing);
+    if (els.playingChipText) {
+      els.playingChipText.textContent =
+        runtimeActive && state.runtimePlaying
+          ? `RUNTIME PREVIEW · 烘焙帧 ${frameIndex + 1}/${frameCount}`
+          : playing
+            ? '播放演示中 · 静态图对'
+            : '播放演示中';
+    }
+    if (els.runtimeStepBtn) {
+      els.runtimeStepBtn.hidden = !rtAvailable;
+      els.runtimeStepBtn.disabled = !online || state.busy !== null || !rtAvailable;
+      els.runtimeStepBtn.title = '单步：暂停并前进一帧（没有预览 / 预览失效时先生成）';
+    }
+    els.resetViewBtn.title = rtAvailable
+      ? '运行时预览：停止并回到 frame 0（没有可用预览时回到 Before）'
+      : '回到 Before 并停止播放';
+    els.resetViewBtn.disabled = runtimeBusy;
+
+    let transportText;
+    const neverBaked = rtAvailable && rt.rendered_at === null && rt.rendered_revision === null;
+    if (!online) transportText = '离线 · 无法播放';
+    else if (rtAvailable) {
+      if (runtimeBusy) transportText = '渲染运行预览…';
+      else if (state.runtimePlaying) transportText = `运行时预览播放中 · ${rt.fps} fps${rt.loop ? ' · loop' : ''}`;
+      else if (state.runtimeError) transportText = `运行时预览错误：${truncate(state.runtimeError.message, 44)}`;
+      else if (rtUsable) transportText = `运行时预览 · frame ${frameIndex} / ${frameCount}`;
+      else if (rt.dirty) {
+        transportText = neverBaked
+          ? '运行时预览待烘焙 · 点击播放或单步生成'
+          : '运行时预览已失效（场景已变更）· 播放 / 单步将重新烘焙';
+      }
+      else transportText = '运行时预览可用 · 点击播放烘焙';
+    } else if (playing) transportText = '播放演示中 · before / after 静态图对';
+    else transportText = '播放演示：before / after 静态图对';
+    els.transportNote.textContent = transportText;
+
+    // P2-1 runtime info bar (only when the backend reports runtime available)
+    if (els.runtimeBar) {
+      els.runtimeBar.hidden = !rtAvailable;
+      if (rtAvailable) {
+        const fps = rt.fps || 8;
+        const t = (frameIndex / fps).toFixed(2);
+        els.runtimeInfo.textContent = `frame ${frameIndex} / ${frameCount} · t ${t} s · ${fps} fps · ${rt.loop ? 'loop' : 'once'}`;
+        let msg = '';
+        let tone = 'idle';
+        if (runtimeBusy) {
+          msg = '渲染运行预览…';
+          tone = 'busy';
+        } else if (state.runtimeError) {
+          msg = `${state.runtimeError.message}${state.runtimeError.code ? ` · ${state.runtimeError.code}` : ''}`;
+          tone = 'error';
+        } else if (state.runtimePlaying) {
+          msg = '播放中 · 烘焙帧';
+          tone = 'playing';
+        } else if (rtUsable) {
+          msg = `已烘焙${rt.preview_ms !== null ? ` · ${Math.round(rt.preview_ms)} ms` : ''} · 暂停于 frame ${frameIndex}`;
+          tone = 'ready';
+        } else if (rt.dirty) {
+          msg = neverBaked
+            ? '尚未烘焙 — 点击播放或单步生成'
+            : '预览已失效（场景已变更）— 播放 / 单步会重新烘焙';
+          tone = 'dirty';
+        } else {
+          msg = '尚未烘焙 — 点击播放或单步生成';
+          tone = 'idle';
+        }
+        els.runtimeMsg.textContent = msg;
+        els.runtimeMsg.dataset.tone = tone;
+      }
+    }
   }
 
   // ── rendering: review ──────────────────────────────────────────────────────
@@ -1169,6 +1315,21 @@
           }),
         ),
       ),
+      Object.hasOwn(diff, 'runtime_changed') || diff.runtime_changed
+        ? el(
+            'div',
+            { class: 'diff-row' },
+            el('span', { class: 'diff-key mono', text: 'runtime' }),
+            el(
+              'div',
+              { class: 'diff-chips' },
+              el('span', {
+                class: `dchip ${diff.runtime_changed ? 'dchip-changed' : 'dchip-none'}`,
+                text: diff.runtime_changed ? '~ 有变化' : '无变化',
+              }),
+            ),
+          )
+        : null,
     );
   }
 
@@ -2157,7 +2318,7 @@
   function renderAll() {
     if (!els.app) return;
     els.app.dataset.connected = String(state.connected && !!state.server);
-    els.app.dataset.playing = String(state.playing && state.connected && !!state.server);
+    els.app.dataset.playing = String((state.playing || state.runtimePlaying) && state.connected && !!state.server);
     els.app.dataset.view = state.viewMode;
     renderTopbar();
     renderModelSelector();
@@ -2191,6 +2352,9 @@
       state.sceneInfo = normalizeScenePayload(payload);
       state.aux.scene = 'ready';
       ensureSceneSelection();
+      // Runtime preview state is tied to the scene: refresh it after every
+      // scene load/mutation (dirty/frames/availability may have changed).
+      await refreshRuntimeQuiet();
       return true;
     } catch (error) {
       if (error instanceof ApiError && error.status === 0) {
@@ -2237,6 +2401,428 @@
     }
   }
 
+  // ── P2-1 runtime preview (optional /api/runtime endpoints) ──────────────────
+
+  function finiteNumber(value) {
+    return typeof value === 'number' && Number.isFinite(value);
+  }
+
+  function normalizeRuntimePayload(payload) {
+    if (!isPlainObject(payload)) throw new ApiError('runtime 响应不是 JSON 对象', { code: 'E_BAD_RESPONSE' });
+    const frames = Array.isArray(payload.frames)
+      ? payload.frames.filter((url) => typeof url === 'string' && url.startsWith('/') && !url.startsWith('//'))
+      : [];
+    const available = payload.available === true;
+    const fps = finiteNumber(payload.fps) && payload.fps > 0 ? payload.fps : 8;
+    const duration = finiteNumber(payload.duration_s) && payload.duration_s > 0 ? payload.duration_s : 2;
+    return {
+      available,
+      reason: typeof payload.reason === 'string' ? payload.reason : null,
+      scene_revision: Number.isSafeInteger(payload.scene_revision) ? payload.scene_revision : null,
+      scene_generation: Number.isSafeInteger(payload.scene_generation) ? payload.scene_generation : null,
+      fps,
+      duration_s: duration,
+      loop: payload.loop === undefined ? true : payload.loop === true,
+      frame_count:
+        Number.isSafeInteger(payload.frame_count) && payload.frame_count >= 0 ? payload.frame_count : frames.length,
+      frames,
+      rendered: payload.rendered === true,
+      dirty: payload.dirty === true,
+      rendered_revision: Number.isSafeInteger(payload.rendered_revision) ? payload.rendered_revision : null,
+      rendered_generation: Number.isSafeInteger(payload.rendered_generation) ? payload.rendered_generation : null,
+      rendered_at: typeof payload.rendered_at === 'string' ? payload.rendered_at : null,
+      preview_ms: finiteNumber(payload.preview_ms) ? payload.preview_ms : null,
+    };
+  }
+
+  function runtimeAvailable() {
+    return state.runtimeAux === 'ready' && state.connected && !!state.server && state.runtime?.available === true;
+  }
+
+  /** Usable preview = available, not dirty, and real frame URLs present. */
+  function runtimeUsable() {
+    const rt = state.runtime;
+    if (!state.connected || !state.server) return null;
+    if (!rt || !rt.available || rt.dirty) return null;
+    if (!Array.isArray(rt.frames) || rt.frames.length === 0) return null;
+    return rt;
+  }
+
+  function runtimeFrameSrc(url, nonce) {
+    const base = String(url);
+    return nonce ? `${base}${base.includes('?') ? '&' : '?'}v=${nonce}` : base;
+  }
+
+  function runtimeFrameLabel(url) {
+    return String(url ?? '').split('?')[0].replace(/^\/+/, '');
+  }
+
+  function stopRuntimeTimer() {
+    if (state.runtimeTimer !== null) {
+      clearTimeout(state.runtimeTimer);
+      state.runtimeTimer = null;
+    }
+  }
+
+  function stopRuntimePlayback() {
+    stopRuntimeTimer();
+    state.runtimePlaying = false;
+  }
+
+  /** After a fresh descriptor: stop/exit runtime view if it is no longer usable. */
+  function reconcileRuntimeState() {
+    const rt = state.runtime;
+    if (state.runtimeAux === 'ready' && rt?.available) state.playing = false;
+    if (state.runtimeAux !== 'ready' || !rt || !rt.available) {
+      stopRuntimePlayback();
+      state.runtimeView = false;
+      state.runtimeFrame = 0;
+      state.runtimeNeedRebake = false;
+      return;
+    }
+    const usable = runtimeUsable();
+    if (!usable) {
+      stopRuntimePlayback();
+      state.runtimeView = false;
+      state.runtimeFrame = 0;
+      state.runtimeNeedRebake = false;
+      return;
+    }
+    const count = usable.frames.length;
+    if (!Number.isInteger(state.runtimeFrame) || state.runtimeFrame < 0 || state.runtimeFrame >= count) {
+      state.runtimeFrame = 0;
+    }
+    if (state.runtimePlaying && !state.runtimeView) {
+      state.runtimePlaying = false;
+      stopRuntimeTimer();
+    }
+  }
+
+  async function refreshRuntimeQuiet() {
+    if (!(state.connected && state.server)) return false;
+    const token = ++state.runtimeToken;
+    try {
+      const payload = await api('GET', '/api/runtime');
+      if (token !== state.runtimeToken) return false;
+      const descriptor = normalizeRuntimePayload(payload);
+      const previousRenderedAt = state.runtime?.rendered_at ?? null;
+      state.runtime = descriptor;
+      state.runtimeAux = 'ready';
+      state.runtimeError = null;
+      if (previousRenderedAt !== descriptor.rendered_at || descriptor.dirty) state.runtimePreloadNonce = -1;
+      if (!descriptor.dirty && descriptor.frames.length > 0 && state.runtimePreloadNonce !== state.runtimeNonce) {
+        // Warm the frame cache in the background (best effort; preview awaits its own preload).
+        void preloadRuntimeFrames(descriptor, state.runtimeNonce, token);
+      }
+      reconcileRuntimeState();
+      return true;
+    } catch (error) {
+      if (token !== state.runtimeToken) return false;
+      stopRuntimePlayback();
+      state.runtimeView = false;
+      state.runtimeFrame = 0;
+      if (error instanceof ApiError && error.status === 0) {
+        state.connected = false;
+        return false;
+      }
+      // 404/405/501: older backend without the runtime endpoints → static fallback.
+      state.runtime = null;
+      state.runtimeAux = 'unavailable';
+      state.runtimeError = null;
+      state.runtimeNeedRebake = false;
+      return false;
+    }
+  }
+
+  async function preloadRuntimeFrames(descriptor, nonce, token) {
+    const urls = descriptor.frames.map((url) => runtimeFrameSrc(url, nonce));
+    let failed = 0;
+    await Promise.all(
+      urls.map(
+        (url) =>
+          new Promise((resolve) => {
+            const img = new Image();
+            let done = false;
+            const finish = (ok) => {
+              if (done) return;
+              done = true;
+              if (!ok) failed += 1;
+              resolve();
+            };
+            img.onload = () => finish(true);
+            img.onerror = () => finish(false);
+            setTimeout(() => finish(false), 15000);
+            img.src = url;
+          }),
+      ),
+    );
+    if (token !== state.runtimeToken) return { ok: false, failed, stale: true };
+    if (failed === 0) state.runtimePreloadNonce = nonce;
+    return { ok: failed === 0, failed };
+  }
+
+  async function requestRuntimePreview(mode = 'play') {
+    if (state.busy || !(state.connected && state.server) || !runtimeAvailable()) {
+      return false;
+    }
+    const token = ++state.runtimeToken;
+    const expectedRevision = state.sceneInfo?.revision ?? state.server.revision;
+    const expectedGeneration = state.sceneInfo?.generation ?? state.server.generation;
+    stopRuntimePlayback();
+    state.busy = 'runtime';
+    state.runtimeBusy = true;
+    state.runtimeError = null;
+    state.imageFailed = false;
+    renderAll();
+    let ok = false;
+    try {
+      const payload = await api('POST', '/api/runtime/preview', {});
+      if (token !== state.runtimeToken) return false;
+      const descriptor = normalizeRuntimePayload(payload);
+      state.runtime = descriptor;
+      state.runtimeAux = 'ready';
+      state.runtimeNonce += 1;
+      state.runtimePreloadNonce = -1;
+      const sceneMoved =
+        (descriptor.scene_revision !== null && descriptor.scene_revision !== expectedRevision) ||
+        (descriptor.scene_generation !== null && descriptor.scene_generation !== expectedGeneration);
+      if (sceneMoved) {
+        // The scene changed while frames were being baked: discard the stale result.
+        await refreshRuntimeQuiet();
+        state.runtimeError = {
+          message: '场景在预览渲染期间发生了变化，已丢弃旧的运行时预览；请重新播放。',
+          code: 'E_RUNTIME_STALE',
+          hint: '场景已更新，播放 / 单步会按最新场景重新烘焙。',
+        };
+        return false;
+      }
+      if (!descriptor.available) {
+        state.runtimeError = {
+          message: '当前场景不支持运行时预览。',
+          code: 'E_NO_RUNTIME',
+          hint: descriptor.reason ?? '',
+        };
+        state.runtimeView = false;
+        return false;
+      }
+      const preload = await preloadRuntimeFrames(descriptor, state.runtimeNonce, token);
+      if (token !== state.runtimeToken) return false;
+      if (!preload.ok) {
+        const message = `运行时预览帧加载失败（${preload.failed}/${descriptor.frames.length}）`;
+        const hint = '确认 /files/preview/* 可访问，或点「重置」回到静态视图后重试。';
+        state.runtimeError = { message, code: 'E_FRAME_LOAD', hint };
+        state.runtimeNeedRebake = true;
+        state.lastError = {
+          source: 'runtime',
+          message,
+          code: 'E_FRAME_LOAD',
+          hint,
+          status: 0,
+          at: new Date().toISOString(),
+        };
+        appendSystem('error', message, { code: 'E_FRAME_LOAD' });
+        state.runtimeView = false;
+        return false;
+      }
+      state.runtimeView = true;
+      state.runtimeFrame = 0;
+      state.imageFailed = false;
+      state.runtimeError = null;
+      state.runtimeNeedRebake = false;
+      if (state.lastError?.source === 'runtime') state.lastError = null;
+      ok = true;
+      return true;
+    } catch (error) {
+      if (token === state.runtimeToken) {
+        const info = handleError(error, 'runtime');
+        // Re-sync the descriptor (the scene may have changed or runtime was removed).
+        await refreshRuntimeQuiet();
+        state.runtimeError = { message: info.message, code: info.code, hint: info.hint };
+        state.runtimeView = false;
+        state.imageFailed = false;
+        appendSystem('error', `运行时预览失败：${info.message}`, { code: info.code });
+      }
+      return false;
+    } finally {
+      state.busy = null;
+      state.runtimeBusy = false;
+      renderAll();
+      if (ok) {
+        if (mode === 'play') {
+          state.runtimePlaying = true;
+          state.imageFailed = false;
+          renderViewport();
+          scheduleRuntimeTick();
+        } else {
+          state.runtimePlaying = false;
+          renderViewport();
+        }
+      }
+    }
+  }
+
+  function runtimeIntervalMs() {
+    const fps = state.runtime?.fps;
+    const safe = finiteNumber(fps) && fps >= 1 ? Math.min(fps, 30) : 8;
+    return 1000 / safe;
+  }
+
+  function scheduleRuntimeTick() {
+    stopRuntimeTimer();
+    if (!state.runtimePlaying) return;
+    state.runtimeTimer = setTimeout(runtimeTick, runtimeIntervalMs());
+  }
+
+  function runtimeTick() {
+    state.runtimeTimer = null;
+    if (!state.runtimePlaying) return;
+    const rt = runtimeUsable();
+    if (!rt || !state.runtimeView) {
+      stopRuntimePlayback();
+      state.runtimeView = false;
+      renderViewport();
+      return;
+    }
+    const last = rt.frames.length - 1;
+    if (state.runtimeFrame >= last) {
+      if (rt.loop) {
+        state.runtimeFrame = 0;
+      } else {
+        state.runtimePlaying = false;
+        state.runtimeFrame = last;
+        state.imageFailed = false;
+        renderViewport();
+        return;
+      }
+    } else {
+      state.runtimeFrame += 1;
+    }
+    state.imageFailed = false;
+    renderViewport();
+    scheduleRuntimeTick();
+  }
+
+  function startRuntimePlayback() {
+    const rt = runtimeUsable();
+    if (!rt) return false;
+    const last = rt.frames.length - 1;
+    if (state.runtimeFrame >= last && !rt.loop) state.runtimeFrame = 0;
+    state.runtimeView = true;
+    state.runtimePlaying = true;
+    state.imageFailed = false;
+    state.runtimeError = null;
+    renderViewport();
+    scheduleRuntimeTick();
+    return true;
+  }
+
+  function pauseRuntimePlayback() {
+    stopRuntimePlayback();
+    state.imageFailed = false;
+    renderViewport();
+  }
+
+  async function onRuntimePlayClick() {
+    if (!(state.connected && state.server) || state.busy || state.runtimeActionPending) return;
+    if (state.runtimePlaying) {
+      pauseRuntimePlayback();
+      return;
+    }
+    state.runtimeActionPending = true;
+    try {
+      if (state.runtimeAux === 'ready') {
+        await refreshRuntimeQuiet();
+        if (state.busy) return;
+        if (!(state.connected && state.server)) return;
+      }
+      // Runtime unavailable (no runtime/motion, old backend, Node mock): preserve
+      // the original before/after static "play" placeholder toggle.
+      if (!runtimeAvailable()) {
+        state.playing = !state.playing;
+        renderViewport();
+        return;
+      }
+      const rt = runtimeUsable();
+      if (rt && state.runtimeNeedRebake) {
+        await requestRuntimePreview('play');
+        return;
+      }
+      if (rt && state.runtimeView) {
+        if (state.runtimeFrame >= rt.frames.length - 1 && !rt.loop) state.runtimeFrame = 0;
+        startRuntimePlayback();
+        return;
+      }
+      if (rt) {
+        state.runtimeView = true;
+        state.runtimeFrame = 0;
+        startRuntimePlayback();
+        return;
+      }
+      await requestRuntimePreview('play');
+    } finally {
+      state.runtimeActionPending = false;
+    }
+  }
+
+  async function onRuntimeStepClick() {
+    if (!(state.connected && state.server) || state.busy || state.runtimeActionPending) return;
+    if (!runtimeAvailable()) return;
+    state.runtimeActionPending = true;
+    try {
+      if (state.runtimePlaying) {
+        stopRuntimePlayback();
+        state.imageFailed = false;
+      }
+      await refreshRuntimeQuiet();
+      if (state.busy || !runtimeAvailable()) return;
+      const rt = runtimeUsable();
+      if (rt && state.runtimeNeedRebake) {
+        await requestRuntimePreview('step');
+        return;
+      }
+      if (!rt) {
+        // No usable preview yet: bake first and show frame 0 (paused).
+        await requestRuntimePreview('step');
+        return;
+      }
+      if (!state.runtimeView) {
+        state.runtimeView = true;
+        state.runtimeFrame = 0;
+        state.imageFailed = false;
+        state.runtimeError = null;
+        renderViewport();
+        return;
+      }
+      const next = state.runtimeFrame + 1;
+      if (next < rt.frames.length) state.runtimeFrame = next;
+      else if (rt.loop) state.runtimeFrame = 0;
+      // non-loop at the last frame: stay on the last frame (paused).
+      state.imageFailed = false;
+      state.runtimeError = null;
+      renderViewport();
+    } finally {
+      state.runtimeActionPending = false;
+    }
+  }
+
+  function onRuntimeResetClick() {
+    if (state.busy === 'runtime') return;
+    stopRuntimePlayback();
+    state.playing = false;
+    const rt = runtimeUsable();
+    if (runtimeAvailable() && rt) {
+      state.runtimeView = true;
+      state.runtimeFrame = 0;
+      state.imageFailed = false;
+      state.runtimeError = null;
+      renderViewport();
+      return;
+    }
+    state.runtimeView = false;
+    state.imageFailed = false;
+    setViewMode('before');
+  }
+
   async function loadAuxQuiet() {
     state.aux = { scene: 'pending', models: 'pending', usage: 'pending' };
     await Promise.all([refreshSceneQuiet(), refreshModelsQuiet(), refreshUsageQuiet()]);
@@ -2262,6 +2848,9 @@
     state.busy = 'refresh';
     state.loading = true;
     state.aux = { scene: 'pending', models: 'pending', usage: 'pending' };
+    state.runtimeAux = 'pending';
+    state.runtimeError = null;
+    state.runtimeNeedRebake = false;
     renderAll();
     try {
       const payload = await api('GET', '/api/state');
@@ -2283,8 +2872,12 @@
 
   async function manualRefresh() {
     if (state.busy) return;
+    stopRuntimePlayback();
     const previous = { revision: state.server?.revision ?? null, generation: state.server?.generation ?? null };
     state.busy = 'refresh';
+    state.runtimeAux = 'pending';
+    state.runtimeError = null;
+    state.runtimeNeedRebake = false;
     state.mediaNonce = Date.now();
     state.imageFailed = false;
     state.sceneError = null;
@@ -2420,6 +3013,7 @@
       return;
     }
 
+    stopRuntimePlayback();
     state.busy = 'apply';
     state.lastError = null;
     state.sceneError = null;
@@ -2493,6 +3087,7 @@
     if (state.busy || state.pending) return;
     if (!(state.connected && state.server)) return;
     if (!sceneHistory().can_undo) return;
+    stopRuntimePlayback();
     state.busy = 'undo';
     state.lastError = null;
     state.sceneError = null;
@@ -2547,6 +3142,7 @@
     if (state.busy || state.pending) return;
     if (!(state.connected && state.server)) return;
     if (!sceneHistory().can_redo) return;
+    stopRuntimePlayback();
     state.busy = 'redo';
     state.lastError = null;
     state.sceneError = null;
@@ -2630,6 +3226,7 @@
     if (state.busy || state.pending) return;
     if (!(state.connected && state.server)) return;
     if (typeof id !== 'string' || id.length === 0) return;
+    stopRuntimePlayback();
     state.busy = 'restore';
     state.lastError = null;
     state.sceneError = null;
@@ -2742,6 +3339,7 @@
       return false;
     }
 
+    stopRuntimePlayback();
     state.busy = source;
     state.lastError = null;
     state.sceneError = null;
@@ -3051,6 +3649,48 @@
       }
     }
 
+    // 6) motion -> whole-object set on entities.<id>.motion (or null to remove)
+    const motionEnabledNode = container.querySelector('[name="motion-enabled"]');
+    if (motionEnabledNode) {
+      const baseMotion = isPlainObject(entity.motion) ? entity.motion : null;
+      if (!motionEnabledNode.checked) {
+        if (baseMotion) ops.push({ op: 'set', path: `entities.${id}.motion`, value: null });
+      } else {
+        const spin = readVec(container, 'motion-spin', 3);
+        if (!spin) return { ops: [], error: 'motion.spin_deg_per_s 必须是 3 个有限数字（deg/s）。' };
+        if (spin.some((value) => Math.abs(value) > 3600)) {
+          return { ops: [], error: 'motion.spin_deg_per_s 每个分量必须在 ±3600 deg/s 内。' };
+        }
+        const orbitBox = container.querySelector('[name="motion-orbit-enabled"]');
+        const orbitEnabled = Boolean(orbitBox && orbitBox.checked);
+        let orbitCenter = null;
+        let orbitSpeed = null;
+        if (orbitEnabled) {
+          orbitCenter = readVec(container, 'motion-orbit-center', 3);
+          if (!orbitCenter) return { ops: [], error: 'motion.orbit.center 必须是 3 个有限数字。' };
+          orbitSpeed = readNumber(container, 'motion-orbit-speed');
+          if (!Number.isFinite(orbitSpeed) || Math.abs(orbitSpeed) > 3600) {
+            return { ops: [], error: 'motion.orbit.speed_deg_per_s 必须是 ±3600 deg/s 内的有限数字。' };
+          }
+        }
+        const desiredMotion = { spin_deg_per_s: spin };
+        if (orbitEnabled) desiredMotion.orbit = { center: orbitCenter, speed_deg_per_s: orbitSpeed };
+        const baseSpin = Array.isArray(baseMotion?.spin_deg_per_s) ? baseMotion.spin_deg_per_s : [0, 0, 0];
+        const baseOrbit = isPlainObject(baseMotion?.orbit) ? baseMotion.orbit : null;
+        const baseCenter = Array.isArray(baseOrbit?.center) ? baseOrbit.center : [0, 0, 0];
+        const baseSpeed = baseOrbit ? (baseOrbit.speed_deg_per_s ?? 30) : 30;
+        const motionSame =
+          !!baseMotion &&
+          numArrEqual(spin, baseSpin) &&
+          ((orbitEnabled &&
+            !!baseOrbit &&
+            numArrEqual(orbitCenter, baseCenter) &&
+            orbitSpeed === baseSpeed) ||
+            (!orbitEnabled && !baseOrbit));
+        if (!motionSame) ops.push({ op: 'set', path: `entities.${id}.motion`, value: desiredMotion });
+      }
+    }
+
     return { ops, error: null };
   }
 
@@ -3105,11 +3745,40 @@
         path: 'settings',
         value: { ...settings, width, height, active_camera: desiredActive },
       });
-      return { ops, error: null };
+    } else {
+      if (widthChanged) ops.push({ op: 'set', path: 'settings.width', value: width });
+      if (heightChanged) ops.push({ op: 'set', path: 'settings.height', value: height });
+      if (activeChanged) ops.push({ op: 'set', path: 'settings.active_camera', value: desiredActive });
     }
-    if (widthChanged) ops.push({ op: 'set', path: 'settings.width', value: width });
-    if (heightChanged) ops.push({ op: 'set', path: 'settings.height', value: height });
-    if (activeChanged) ops.push({ op: 'set', path: 'settings.active_camera', value: desiredActive });
+
+    // P2-1 runtime block: always submit the whole object (`set runtime`) or null
+    // (remove), never nested sub-paths, so it works with every backend version.
+    const runtimeBox = container.querySelector('[name="settings-runtime-enabled"]');
+    if (runtimeBox) {
+      const baseRuntime = isPlainObject(scene.runtime) ? scene.runtime : null;
+      if (!runtimeBox.checked) {
+        if (baseRuntime) ops.push({ op: 'set', path: 'runtime', value: null });
+      } else {
+        const fps = readNumber(container, 'settings-runtime-fps');
+        const duration = readNumber(container, 'settings-runtime-duration');
+        const loopBox = container.querySelector('[name="settings-runtime-loop"]');
+        const loop = loopBox ? loopBox.checked : true;
+        if (!Number.isInteger(fps) || fps < 1 || fps > 12) {
+          return { ops: [], error: 'runtime.fps 必须是 1..12 的整数。' };
+        }
+        if (!Number.isFinite(duration) || duration < 1 || duration > 4) {
+          return { ops: [], error: 'runtime.duration_s 必须是 1..4 的秒数（可小数）。' };
+        }
+        const baseFps = baseRuntime && Number.isInteger(baseRuntime.fps) ? baseRuntime.fps : 8;
+        const baseDuration = baseRuntime && Number.isFinite(baseRuntime.duration_s) ? baseRuntime.duration_s : 2;
+        const baseLoop = baseRuntime ? baseRuntime.loop !== false : true;
+        const same =
+          !!baseRuntime && baseFps === fps && Math.abs(baseDuration - duration) < 1e-9 && baseLoop === loop;
+        if (!same) {
+          ops.push({ op: 'set', path: 'runtime', value: { fps, duration_s: duration, loop } });
+        }
+      }
+    }
     return { ops, error: null };
   }
 
@@ -3343,8 +4012,50 @@
       );
     }
 
+    // P2-1 per-entity motion: whole-object set on entities.<id>.motion (or null).
+    const motion = isPlainObject(entity.motion) ? entity.motion : null;
+    const motionOrbit = isPlainObject(motion?.orbit) ? motion.orbit : null;
+    const motionBox = el('input', { type: 'checkbox', name: 'motion-enabled', id: 'motion-enabled' });
+    motionBox.checked = Boolean(motion);
+    const orbitBox = el('input', { type: 'checkbox', name: 'motion-orbit-enabled', id: 'motion-orbit-enabled' });
+    orbitBox.checked = Boolean(motionOrbit);
+    parts.push(
+      el(
+        'div',
+        { class: 'prop-section' },
+        el('span', { class: 'prop-section-title', text: 'MOTION' }),
+        el('label', { class: 'field-inline' }, motionBox, el('span', { text: '启用 motion（spin / orbit）' })),
+        vecField(
+          'spin deg/s',
+          'motion-spin',
+          Array.isArray(motion?.spin_deg_per_s) ? motion.spin_deg_per_s : [0, 0, 0],
+          { step: '1' },
+        ),
+        el('label', { class: 'field-inline' }, orbitBox, el('span', { text: 'orbit 环绕（世界 XZ 平面）' })),
+        vecField(
+          'center xyz',
+          'motion-orbit-center',
+          Array.isArray(motionOrbit?.center) ? motionOrbit.center : [0, 0, 0],
+          { step: '0.1' },
+        ),
+        el(
+          'div',
+          { class: 'field-row' },
+          el('span', { class: 'field-label', text: 'orbit speed' }),
+          inputNode(
+            { type: 'number', step: '1', name: 'motion-orbit-speed', 'aria-label': 'orbit 角速度 deg/s' },
+            motionOrbit?.speed_deg_per_s ?? 30,
+          ),
+        ),
+        el('p', {
+          class: 'field-note',
+          text: 'spin 为每秒旋转角度（叠加到 rotation，±3600 deg/s）；orbit 绕 center 的 Y 轴旋转 XZ 位置（默认 30 deg/s，±3600）。应用时整体 set entities.<id>.motion；取消「启用 motion」会以 null 移除。修改后点「应用更改」，再播放 / 单步按新场景烘焙。',
+        }),
+      ),
+    );
+
     if (type === 'empty') {
-      parts.push(el('p', { class: 'field-note', text: '该实体没有 mesh / light / camera 组件，仅可编辑名称与 transform。' }));
+      parts.push(el('p', { class: 'field-note', text: '该实体没有 mesh / light / camera 组件，仅可编辑名称、transform 与 motion。' }));
     }
 
     parts.push(el('p', { class: 'prop-error', id: 'entity-form-error', hidden: true }));
@@ -3571,6 +4282,20 @@
       ...cameraIds.map((id) => ({ value: id, label: `${scene.entities[id]?.name ?? id} (${id})` })),
     ];
     const isMock = state.server?.server?.mode === 'mock';
+    const baseRuntime = isPlainObject(scene.runtime) ? scene.runtime : null;
+    const motionCount = Object.values(scene.entities ?? {}).filter((entity) => isPlainObject(entity?.motion)).length;
+    const runtimeEnabledBox = el('input', {
+      type: 'checkbox',
+      name: 'settings-runtime-enabled',
+      id: 'settings-runtime-enabled',
+    });
+    runtimeEnabledBox.checked = Boolean(baseRuntime);
+    const runtimeLoopBox = el('input', {
+      type: 'checkbox',
+      name: 'settings-runtime-loop',
+      id: 'settings-runtime-loop',
+    });
+    runtimeLoopBox.checked = baseRuntime ? baseRuntime.loop !== false : true;
     return el(
       'div',
       { class: 'scene-tab-panel', id: 'scene-tab-settings' },
@@ -3603,6 +4328,35 @@
               active,
             ),
           ),
+        ),
+        el(
+          'div',
+          { class: 'prop-section', id: 'runtime-section' },
+          el('span', { class: 'prop-section-title', text: 'RUNTIME PREVIEW · 烘焙帧' }),
+          el('label', { class: 'field-inline' }, runtimeEnabledBox, el('span', { text: '启用 runtime（fps / duration / loop）' })),
+          el(
+            'div',
+            { class: 'field-row' },
+            el('span', { class: 'field-label', text: 'fps' }),
+            inputNode(
+              { type: 'number', step: '1', min: '1', max: '12', name: 'settings-runtime-fps', 'aria-label': '运行时预览 fps 1..12' },
+              baseRuntime?.fps ?? 8,
+            ),
+          ),
+          el(
+            'div',
+            { class: 'field-row' },
+            el('span', { class: 'field-label', text: 'duration s' }),
+            inputNode(
+              { type: 'number', step: '0.1', min: '1', max: '4', name: 'settings-runtime-duration', 'aria-label': '运行时预览 duration_s 1..4' },
+              baseRuntime?.duration_s ?? 2,
+            ),
+          ),
+          el('label', { class: 'field-inline' }, runtimeLoopBox, el('span', { text: '循环播放（loop）' })),
+          el('p', {
+            class: 'field-note',
+            text: `runtime 块以整体对象 set runtime 提交 / 取消勾选以 null 移除；fps 1..12，duration_s 1..4；帧数 = ceil(duration_s × fps)（至少 2）。当前场景 motion 实体：${motionCount} 个；${baseRuntime ? 'runtime 已启用' : 'runtime 未设置（无 runtime 但有 motion 时按默认 8 fps / 2 s / loop）'}。${isMock ? 'Node mock 无运行时渲染器：/api/runtime available=false，preview 422；请用真实后端 + demos/scenes/orbit-showcase.json 播放。' : '应用后需重新播放 / 单步以烘焙新预览（场景变更后旧帧失效）。'}`,
+          }),
         ),
         el('p', {
           class: 'field-note',
@@ -3687,6 +4441,7 @@
     if (!state.connected || !state.server) lockText = '服务离线：启动 Studio 服务后刷新。';
     else if (state.pending) lockText = '有待审核变更：先接受或拒绝，再应用直接编辑。';
     else if (state.busy === 'prompt') lockText = `${currentModel().display_name || '模型'} 正在生成计划…`;
+    else if (state.busy === 'runtime') lockText = '正在渲染运行时预览（POST /api/runtime/preview）…';
     else if (state.busy === 'edit') lockText = '正在提交场景编辑（POST /api/apply）…';
     else if (state.busy) lockText = `正在处理（${state.busy}）…`;
     else if (state.aux.scene !== 'ready' || !state.sceneInfo) lockText = '场景数据不可用：直接编辑已禁用。';
@@ -3768,6 +4523,31 @@
       return;
     }
     if (target.closest('#scene-body')) {
+      // Motion / runtime editors: touching a field implies "enabled" so an edit
+      // produces one whole-object set op without a separate checkbox click.
+      const entityEditor = target.closest('#entity-editor');
+      if (entityEditor && typeof target.name === 'string' && target.name.startsWith('motion-')) {
+        const motionBox = entityEditor.querySelector('[name="motion-enabled"]');
+        const orbitBox = entityEditor.querySelector('[name="motion-orbit-enabled"]');
+        if (target.name === 'motion-enabled') {
+          // explicit toggle — leave as the user set it
+        } else if (target.name === 'motion-orbit-enabled') {
+          if (motionBox && !motionBox.checked) motionBox.checked = true;
+        } else if (target.name.startsWith('motion-orbit-')) {
+          if (orbitBox && !orbitBox.checked) orbitBox.checked = true;
+          if (motionBox && !motionBox.checked) motionBox.checked = true;
+        } else if (motionBox && !motionBox.checked) {
+          motionBox.checked = true;
+        }
+      }
+      const settingsEditor = target.closest('#settings-editor');
+      if (
+        settingsEditor &&
+        ['settings-runtime-fps', 'settings-runtime-duration', 'settings-runtime-loop'].includes(target.name)
+      ) {
+        const runtimeBox = settingsEditor.querySelector('[name="settings-runtime-enabled"]');
+        if (runtimeBox && !runtimeBox.checked) runtimeBox.checked = true;
+      }
       if (target.id !== 'new-material-name') state.sceneFormDirty = true;
       updateSceneApplyButtons();
     }
@@ -4118,7 +4898,7 @@
       source: 'edit',
       outcomeKind: 'edited',
       selectTab: 'settings',
-      successMessage: `已应用场景设置（${result.ops.length} 个操作：settings.width / height / active_camera）。`,
+        successMessage: `已应用场景设置（${result.ops.length} 个操作：settings / runtime）。`,
     }).then((ok) => {
       if (ok) renderScenePanel(true);
     });
@@ -4198,13 +4978,13 @@
     }
 
     els.playBtn.addEventListener('click', () => {
-      if (!(state.connected && state.server)) return;
-      state.playing = !state.playing;
-      renderViewport();
+      void onRuntimePlayClick();
+    });
+    els.runtimeStepBtn?.addEventListener('click', () => {
+      void onRuntimeStepClick();
     });
     els.resetViewBtn.addEventListener('click', () => {
-      state.playing = false;
-      setViewMode('before');
+      onRuntimeResetClick();
     });
 
     for (const btn of els.viewButtons) {
@@ -4222,6 +5002,17 @@
     });
     els.viewportImage.addEventListener('error', () => {
       state.imageFailed = true;
+      if (state.runtimeView) {
+        stopRuntimePlayback();
+        state.runtimeNeedRebake = true;
+        const rt = state.runtime;
+        const frame = Array.isArray(rt?.frames) ? rt.frames[state.runtimeFrame] : null;
+        state.runtimeError = {
+          message: `运行时预览帧加载失败${frame ? `（${runtimeFrameLabel(frame)}）` : ''}`,
+          code: 'E_FRAME_LOAD',
+          hint: '点「重置」回到静态视图，或再次播放 / 单步重新生成预览。',
+        };
+      }
       renderViewport();
     });
   }

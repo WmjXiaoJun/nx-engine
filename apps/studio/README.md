@@ -13,8 +13,17 @@
 > **P2-1 配套 UI（2026-12-17 第二轮）**：状态区新增 `PERSISTENCE / 持久化` 块（读取 `state.persistence`：自动保存 开/关、
 > 状态文件、最近保存时间、note；`resumed_on_start=true` 时顶部横幅 + 状态区 + 控制台一次性通知，字段缺失优雅降级为
 > 「不可用 / 旧后端」）；页脚新增「在线 Demos ↗」「GitHub ↗」外链（新窗口、`rel="noopener"`）；Node mock 补同名
-> `persistence`。**P2-1 的真实后端字段在本文写完时尚未落地** → 真实 `state.persistence` 显示待 studio-backend 完成后
-> 复核（§6 末、§7.5）；本轮 UI 用 mock + 响应拦截（resumed / 缺失 / 关闭 / 移动端）验证。见 §3、§5.3。
+> `persistence`。P2-1 后端落地后已用真实 server 复核：`state.persistence` 在状态区正常显示；同 `--state-file` 重启后
+> `resumed_on_start=true` → 顶部横幅 + 状态区通知 + 控制台系统行（generation 归 0、undo/redo 清空、revision/场景保留；§7.7）。
+> 此外用 mock + 响应拦截覆盖 resumed / 缺失 / 关闭 / 移动端。见 §3、§5.3。
+>
+> **P2-1 运行时预览 UI（2026-12-17 第三轮）**：`GET /api/runtime` 可用时，Viewport 的**播放 / 暂停 / 单步 / 重置**切换为
+> **烘焙帧预览**（首次或场景变更后先 `POST /api/runtime/preview`，按 fps 逐帧播放 / loop，显示
+> `frame k / N · t s · fps · loop` 与 `RUNTIME PREVIEW（烘焙帧）`）；`available=false`（无 runtime/motion、旧后端、
+> Node mock）时保留原 before/after 静态播放。Scene 面板新增实体 **Motion**（spin ×3 + orbit 开关/center/speed）与设置
+> **Runtime**（fps 1..12、duration_s 1..4、loop、启用/移除），均以整体对象 `set entities.<id>.motion` / `set runtime`
+> （或 `null`）提交。Node mock 提供 `/api/runtime`（available:false 形状）与 `/api/runtime/preview`（422 `E_NO_RUNTIME`），
+> 并支持 motion/runtime 的 set（但无帧渲染器，不烘焙）。详见 §3.1、§3.2、§5、§7.6。
 >
 > 本轮已用真实 `nx-studio-server` 做集成走查：**studio-backend 自带的 v2 browser E2E（58 条断言）对
 > 「本前端 + 真实后端」全部通过**；另外对 Scene 直接编辑（含 800×450 分辨率修改后的真实重渲染、CAS 冲突）
@@ -83,6 +92,20 @@ cd engine
 # 打开 http://127.0.0.1:4180/  （界面加载 apps/studio/index.html + style.css + app.js）
 ```
 
+**运行时预览 demo（`demos/scenes/orbit-showcase.json`：fps 8 / duration 2 s / 16 帧；相机 orbit+spin、cube spin、
+sphere/ice/lantern orbit）**：
+
+```powershell
+cd engine
+.\target\debug\nx-studio-server.exe --port 4187 --fresh `
+  --state-file out\studio\verify\web-runtime-state.json `
+  --scene demos\scenes\orbit-showcase.json
+# 打开 http://127.0.0.1:4187/  → 点「播放」；首次会 POST /api/runtime/preview 烘焙 16 帧（Bevy 渲染，需等数秒到数十秒）
+```
+
+> Node mock 没有帧渲染器：它不对 orbit-showcase 提供运行时预览（默认场景 `available:false`；即使场景里 set 了
+> runtime/motion，mock 仍 `available:false`，preview 永远 422 `E_NO_RUNTIME`）。真实预览请用上面的真实后端。
+
 - CLI：`--port` / `PORT`、`--scene`、`--static-dir`、`--out-dir`、`--model`；`DEEPSEEK_API_KEY` 非空 → live 模式
   （默认 deepseek/deepseek-flash），否则 mock provider（默认）。详见其 README §2。
 - show 真实渲染：apply / undo / redo / restore 都会重渲染 `before.png` / `after.png` / `diff.png`（含分辨率修改；
@@ -131,8 +154,30 @@ cd engine
   叠层显示当前模式、渲染来源（真实后端为 `files/before.png` 等；mock 为 `out/demo/...` 或 `out/...` 回退/占位 SVG）；
   底部场景事实：实体数 / 材质数 / 宽x高 / 主光 / 主角。
 - 顶部 chip：`模型: mock|…`、`rev N`、`渲染: demo|files|…`；`#viewport-model-chip` 随当前模型变化。
-- 播放/暂停/重置仍是**静态 before/after 图对播放**（不连接实时运行时）：文案为「播放演示：before / after 静态图对」，
-  不再写「未连接运行时 / 演示占位」的假状态；按 `prefers-reduced-motion` 降级。
+- **运行时预览（`GET /api/runtime` → `available=true` 时）**：
+  - 加载/场景变化后前端随 `/api/scene` 一起 GET `/api/runtime`；`available` 时显示 `#runtime-bar`
+    （`RUNTIME PREVIEW（烘焙帧）`、`frame k / N · t s · fps · loop`、状态消息）与 `#runtime-step-btn`（单步）；
+  - **播放/暂停（`#play-btn`）**：未烘焙或 `dirty`/无帧 → 先 `POST /api/runtime/preview {}`（`state.busy='runtime'`：
+    按钮禁用、`#play-label`=「渲染中…」、bar「渲染运行预览…」、场景锁提示），成功后预加载全部帧并按 `runtime.fps`
+    逐帧播放（`loop` 循环；`loop=false` 到最后一帧停止）；已有可用帧且暂停中 → 直接继续；最后一帧为 `loop=false` 时再点
+    播放从 frame 0 重新开始；播放中再点 → 暂停（停在当前帧）；
+  - **单步（`#runtime-step-btn`）**：运行时可用时显示；播放中按下先暂停；无可用帧 / `dirty` 时先 POST 烘焙再显示
+    frame 0（暂停），有可用帧时前进一帧（`loop` 回绕；`loop=false` 最后一帧保持）；`available=false` 时隐藏；
+  - **重置（`#reset-view-btn`）**：停播；有可用预览 → 回到 frame 0 并保持 runtime 视图；否则回到 Before 静态视图；
+  - runtime 帧经 `/files/preview/frame-NNN.png`（URL 来自 `runtime.frames`，仅接受同源 `/…` 路径）加载，前端加 `?v=nonce`
+    防缓存；切换 Before/After/Diff 或缩略图会退出 runtime 视图并停播；`#viewport-mode-text` 显示 `RUNTIME`、
+    `#viewport-source-label` 显示 `files/preview/frame-NNN.png`，overlay 显示 `RUNTIME PREVIEW · 烘焙帧 k/N`；
+  - **场景变更（apply/undo/redo/restore）→ 旧预览失效**：`refreshSceneQuiet` 随后 GET `/api/runtime` → `dirty`/无帧时
+    停止播放、退出 runtime 视图、恢复静态图；bar 显示「预览已失效（场景已变更）— 播放 / 单步会重新烘焙」
+    （从未烘焙过则为「尚未烘焙 — 点击播放或单步生成」）；再点播放/单步会重新 POST preview；
+  - **错误**：preview 422 `E_NO_RUNTIME` / 500 `E_RUNTIME_RENDER` → 捕获，不崩；`#runtime-msg` 显示错误 + code，
+    状态区「最近错误」与系统行也显示；恢复 busy、保持静态视图；帧预加载/加载失败 `E_FRAME_LOAD` → bar + 状态区提示，
+    下一次播放/单步强制重新 POST preview（`runtimeNeedRebake`）；场景在烘焙期间变化（`scene_revision`/`scene_generation`
+    与请求前不一致）→ 丢弃结果并提示 `E_RUNTIME_STALE`；`runtimeTick`/响应均有 token 竞态保护；
+  - runtime 预览不修改场景 / revision / generation / undo（只读帧）；预览帧不持久化，重启/场景改动后需重新烘焙。
+- **静态 before/after 播放回退（`available=false` 或 `/api/runtime` 缺失 / 旧后端 / Node mock）**：`#play-btn` 保持原
+  `state.playing` 占位切换（「播放演示：before / after 静态图对」/「播放演示中 · 静态图对」），`单步` 隐藏、runtime bar 隐藏、
+  重置回 Before；文案不写「未连接运行时 / 演示占位」；按 `prefers-reduced-motion` 降级。
 - 每次 apply / undo / redo / restore / 刷新后前端递增 `mediaNonce` 重新加载图片 URL（`?v=…`），
   真实后端重渲染的产物即时可见；mock 则仍是 `nx_demo` 演示对（§3.2 注）。
 - 加载失败/离线显示明确占位；点击审核区缩略图会切到对应画面并滚回 Viewport。
@@ -155,6 +200,12 @@ mock 与真实后端都提供。`/api/scene` 缺失（P1 后端）时面板显�
   - mesh：primitive（cube/sphere/plane）与 material 引用（`set entities.<id>.mesh.primitive|material`，字段缺失时整块 `set` mesh）；
   - camera：fov / near / far（`set entities.<id>.camera.<field>`）+ 激活勾选（改的是 `set settings.active_camera`：
     勾选 → 该 id；取消当前活动相机 → 另一台相机或 `null`）；`active` 字段本身仅随生成默认带 `true`；
+  - **Motion（P2-1，所有实体都有）**：`启用 motion` 勾选 + `spin_deg_per_s` xyz（±3600 deg/s）+ `orbit` 勾选 +
+    `center` xyz（世界 XZ 平面）+ `speed_deg_per_s`（默认 30，±3600）。应用时**整体** `set entities.<id>.motion` 为
+    `{spin_deg_per_s:[x,y,z], orbit?:{center:[x,y,z], speed_deg_per_s}}`；取消启用 → `set …motion: null`；无 motion 的实体可新建。
+    输入任一 motion 字段/勾选 orbit/输入 orbit 字段会自动勾选 motion（orbit 相关字段也会自动勾选 orbit），无需额外一步；
+    spin 叠加到 `transform.rotation_euler_deg`；orbit 将 authored XZ 平移绕 center 的 Y 轴旋转（t=0 与原场景一致）；
+    修改后应用 → runtime `dirty` → 播放/单步按新场景烘焙；
   - 操作：**应用更改 (N)**（按钮实时显示将提交的 ops 数）、重置、复制、删除（两次点击确认，4 秒自动取消；
     删除活动相机时同时清理/切换 `settings.active_camera`）。复制：spawn 新 id `<id>_copy`，名称加 ` Copy`，
     tags 去 `hero` 加 `copy`，相机 `active=false`。
@@ -178,6 +229,11 @@ mock 与真实后端都提供。`/api/scene` 缺失（P1 后端）时面板显�
   字段缺失时回退为整块 `set settings`；
 - 真实后端：改宽高会在**新分辨率**重渲染 before/after，并在同尺寸后计算 diff（已实测 800×450：`#viewport-image`
   `naturalWidth=800/naturalHeight=450`、`scene_summary.resolution=800×450`）；提交前渲染失败不会改变状态。
+- **Runtime（P2-1，`#runtime-section`）**：`启用 runtime` 勾选 + `fps`（1..12 整数）+ `duration_s`（1..4，可小数）+
+  `loop` 勾选；应用以**整体对象** `set runtime {fps, duration_s, loop}` 提交，取消启用 → `set runtime: null`；无 runtime 的
+  场景可新建；输入 fps/duration/loop 会自动勾选「启用 runtime」。显示当前 motion 实体数；`duration*fps` 向上取整得到
+  `frame_count`（至少 2；如 8 fps × 2 s = 16 帧、6 fps × 1.5 s = 9 帧）。`scene.runtime` 移除但仍有 motion 时，预览按默认
+  8 fps / 2 s / loop 继续可用；两者都无 → `/api/runtime` `available:false`，回到静态播放。说明中区分 mock（无帧渲染器）与真实后端。
 - **mock 限制（面板内始终有说明）**：mock 没有渲染器；直接编辑只更新场景 / 日志 / revision / generation /
   历史 / 检查点，**渲染图仍是 `nx_demo` 的静态演示对，不会重渲染**；`outcome.image_diff = null`。
   为避免误导，mock 下直接编辑**不会**自动切到 After；只有 prompt 批「接受」会切 After（演示对的 after 正是
@@ -200,6 +256,10 @@ mock 与真实后端都提供。`/api/scene` 缺失（P1 后端）时面板显�
 | 删除 | `{op:"delete", id}`（活动相机附 `set settings.active_camera`） |
 | 材质字段 | `{op:"set_material", material, base_color?, metallic?, roughness?, emissive?}` |
 | 新建材质 | `{op:"set", path:"materials", value:{…全部材质, [新id]: 默认材质}}` |
+| 实体 Motion（启用/修改） | `{op:"set", path:"entities.<id>.motion", value:{spin_deg_per_s:[…], orbit?:{center:[…], speed_deg_per_s}}}` |
+| 实体 Motion（取消启用） | `{op:"set", path:"entities.<id>.motion", value:null}` |
+| 设置 Runtime（启用/修改） | `{op:"set", path:"runtime", value:{fps, duration_s, loop}}` |
+| 设置 Runtime（取消启用） | `{op:"set", path:"runtime", value:null}` |
 | 宽高 | `{op:"set", path:"settings.width|height", value}` |
 
 ### 3.3 02 提示 / 控制台
@@ -278,9 +338,9 @@ mock 与真实后端都提供。`/api/scene` 缺失（P1 后端）时面板显�
 | --- | --- |
 | `index.html` | 静态骨架：顶栏 + 恢复横幅 + 四区 + Viewport 内的 Scene 面板（tabs / 搜索 / 列表 / 编辑器 / 设置）+ 页脚外链，无内联脚本/样式 |
 | `style.css` | 深色视觉、四区网格、Scene 面板、历史/检查点、模型目录、usage、持久化块、恢复横幅、页脚外链、响应式（≤1180 / ≤760）与 reduced-motion |
-| `app.js` | 全部客户端逻辑：fetch、Scene 表单 → ops、审阅/历史/检查点、模型切换、usage、持久化展示/恢复提示、分步回放、离线/错误处理（vanilla JS，无框架） |
-| `server.mjs` | v2 mock server（Node 内置模块）：静态/媒体/API；内存场景 + revision/generation + undo/redo/checkpoint/restore + 模型目录 + usage + `persistence` 模拟 |
-| `smoke-test.mjs` | 零依赖冒烟测试（随机端口自起临时 server，跑完停止；**144 条断言**，v2 全量契约 + persistence） |
+| `app.js` | 全部客户端逻辑：fetch、Scene 表单 → ops（含 motion/runtime）、审阅/历史/检查点、模型切换、usage、持久化展示/恢复提示、**运行时预览播放/单步/重置 + 帧预加载/竞态/错误**、分步回放、离线/错误处理（vanilla JS，无框架） |
+| `server.mjs` | v2 mock server（Node 内置模块）：静态/媒体/API；内存场景 + revision/generation + undo/redo/checkpoint/restore + 模型目录 + usage + `persistence` 模拟 + `/api/runtime`（available:false 形状）与 preview 422；`set runtime` / `set entities.<id>.motion` |
+| `smoke-test.mjs` | 零依赖冒烟测试（随机端口自起临时 server，跑完停止；**158 条断言**，v2 全量契约 + persistence + runtime/motion） |
 | `README.md` | 本文档 |
 
 **不修改** `engine/apps/studio/` 之外的任何文件。`server.mjs` 只读 `engine/examples/nx/{minimal_scene,warm_light_batch}.json`
@@ -297,6 +357,7 @@ mock 与真实后端都提供。`/api/scene` 缺失（P1 后端）时面板显�
 | 渲染图 | 优先 `engine/out/demo/{before,after,diff}.png` → `engine/out` 回退 → 占位 SVG | 静态演示对；mock **不重渲染**（真实后端按 revision 重渲染） |
 | 模型目录 | 内嵌 `MODEL_CATALOG` | mock ready；deepseek×2 `not_configured`；local×2 `interface_only`（Node mock 无 provider） |
 | `persistence`（P2-1） | `server.mjs` 的 `mockPersistence()` | `{enabled:true, path:"out/studio/project_state.json", resumed_on_start:false, saved_at:<当前 ISO>, note}`；**仅状态模拟，不写盘**；每次读取 `saved_at` 为当前 ISO |
+| runtime / motion（P2-1） | `server.mjs` 校验 + 存储 | 场景的 `runtime{fps,duration_s,loop}` 与实体 `motion{spin_deg_per_s,orbit{center,speed_deg_per_s}}` 可用整体 `set …` / `null` 编辑并校验（fps 1..12、duration 1..4、spin/orbit speed ≤±3600、未知字段拒绝）；**Node mock 不烘焙帧**：`/api/runtime` 恒 `available:false`，preview 恒 422 `E_NO_RUNTIME` |
 
 **mock 语义（v2，已由 smoke-test 覆盖）**
 
@@ -313,6 +374,12 @@ mock 与真实后端都提供。`/api/scene` 缺失（P1 后端）时面板显�
   `resumed_on_start:false`（mock 不落盘，重启回示例场景，不会从文件恢复）、`saved_at` 为读取时刻的当前 ISO、`note` 明示
   「内存模拟、不落盘」。真实后端的持久化会在下次启动恢复场景/检查点/用量并置 `resumed_on_start:true`，同时**重置
   撤销/重做栈与 generation**（UI 据此显示恢复通知，见 §3/§3.5）。
+- **runtime/motion（P2-1 mock）**：`set runtime`（对象或 `null`）与 `set entities.<id>.motion`（对象或 `null`）可创建/替换/
+  移除对应块（校验含 `runtime.fps ∈ 1..12`、`duration_s ∈ 1..4`、`loop` 布尔、`spin_deg_per_s` 3 有限且 ≤±3600、
+  `orbit.center` 3 有限、`orbit.speed_deg_per_s` ≤±3600；非法 → 422 `C_VALIDATION` + `details`，原子回滚）；diff 新增
+  `runtime_changed`（实体 motion 变化计入 `changed_entities`）。**mock 无渲染器**：`/api/runtime` 永远 `available:false`
+  （即使场景有 runtime/motion；`fps/duration_s/loop/frame_count` 仍按场景或默认值给出，`frames=[]`、`rendered:false`、
+  `dirty:false`、`preview_ms:null`）；`POST /api/runtime/preview` 恒 422 `E_NO_RUNTIME`；不产生 `/files/preview/*`（404）。
 
 **mock 与真实后端（nx-studio-server v2）差异**
 
@@ -325,7 +392,8 @@ mock 与真实后端都提供。`/api/scene` 缺失（P1 后端）时面板显�
 | 校验 | 形状子集 | 完整 `nx_scene` + `nx_commands`（`nx_scene 校验`） |
 | 状态字段 | 补了 `checkpoints` / `usage` / `generation` 等 v2 对齐字段 | 权威实现；`state.server.contract` 可能仍为 `studio-v0`（兼容字段，前端不依赖） |
 | 检查点 HTTP 状态 | 200 | 201（前端 2xx 均视为成功） |
-| 持久化 `state.persistence` | 模拟值：`enabled:true` / `path:"out/studio/project_state.json"` / `resumed_on_start:false` / `saved_at` 当前 ISO；不写盘 | P2-1 后端落地后：真实状态文件路径、`saved_at` 最近保存时间、`resumed_on_start` 恢复标志；**写完本文时该字段尚未出现在真实后端源码/二进制中 → 待联调复核** |
+| 持久化 `state.persistence` | 模拟值：`enabled:true` / `path:"out/studio/project_state.json"` / `resumed_on_start:false` / `saved_at` 当前 ISO；不写盘 | 真实 `--state-file` 路径（绝对路径 → 前端短路径显示）、`saved_at`、`resumed_on_start`；真实 server 已复核 fresh（false）与重启恢复（true，generation=0/undo 清空，§7.7） |
+| 运行时预览 `/api/runtime` | 恒 `available:false`（无帧渲染器）；preview 422 `E_NO_RUNTIME`；不烘焙、不写帧 | `available = scene.supports_runtime_preview()`；`POST /api/runtime/preview` 烘焙 `frame-NNN.png`；`/files/preview/*` 提供帧；场景改动 `/api/runtime` dirty、frames=[] |
 
 ---
 
@@ -357,8 +425,11 @@ mock 与真实后端都提供。`/api/scene` 缺失（P1 后端）时面板显�
 | GET | `/api/models` | `{current, models:[…]}` 目录（status/reason/capabilities） |
 | POST | `/api/model` | `{id}` 切换（仅 ready）；不改 scene/rev/gen/undo；返回 `{current, models}` |
 | GET | `/api/usage` | `{requests, attempts, prompt_tokens, completion_tokens, reasoning_tokens, cached_tokens}` |
+| GET | `/api/runtime` | P2-1：`{available, reason, scene_revision, scene_generation, fps, duration_s, loop, frame_count, frames[], rendered, dirty, rendered_revision, rendered_generation, rendered_at, preview_ms}` |
+| POST | `/api/runtime/preview` | P2-1：空 body 或 `{}` → 烘焙帧序列并返回同 GET 描述符；不支持的场景 422 `E_NO_RUNTIME`；渲染失败 500 `E_RUNTIME_RENDER`；不改 scene/rev/gen/undo；不持久化帧 |
 | GET | `/`、`/index.html`、`/style.css`、`/app.js` | 静态白名单（mock 与真后端都只服务这 4 个前端文件） |
 | GET | `/files/{before,after,diff}.png` | 渲染图（mock 缺图回退占位 SVG；真实后端由 nx_bevy_render/nx_image_diff 产出） |
+| GET | `/files/preview/frame-NNN.png` | P2-1 运行时预览帧（3 位数字白名单、GET-only；仅当预览对应当前场景且未 dirty 时有效；缺失/失效 404） |
 
 ### 5.3 `GET /api/state`（v2 新增字段加粗）
 
@@ -480,6 +551,27 @@ mock 的 `image_diff: null`。`diff`：`revision_before/after, settings_changed,
 - 真实后端：`/files/*` 为按 revision 重渲染的产物（`before.png`/`after.png`/`diff.png`），`media` 缺省 → 前端按 `files` 显示 `files/before.png` 等；
   前端只接受同源路径（外部 http(s) URL 回退 `/files/<key>.png`）。
 
+### 5.9.1 运行时预览（P2-1）
+
+`GET /api/runtime` → 描述符（15 字段，见 §5.2）：
+`available = scene.supports_runtime_preview()`（存在 `runtime` 块或任一实体有 `motion`）；否则 `available:false` + `reason`，
+`frames:[]`、`dirty:false`。`fps/duration_s/loop/frame_count` 取 `scene.runtime_settings()`（无 runtime 块时默认 8 / 2.0 / true /
+`max(2, ceil(duration_s*fps))`）。`frames` 是 `/files/preview/frame-NNN.png` URL 数组，**仅当预览对应当前
+`scene_revision`+`scene_generation` 且未 dirty 时才返回**（建议 dirty 时 `frames=[]`）；`rendered` 表示当前场景已有有效烘焙帧，
+`rendered_revision/rendered_generation/rendered_at/preview_ms` 记录最近一次烘焙（可能属于旧 revision，用于失效提示）。
+
+`POST /api/runtime/preview`（空 body 或 `{}`；其它字段/类型 → 400）：当前场景不支持 → **422 `E_NO_RUNTIME`**；烘焙失败 →
+**500 `E_RUNTIME_RENDER`**（带错误摘要与 hint）；成功 200 → 同 GET 描述符（`rendered:true`、`dirty:false`、`frames` 为当前帧）。
+**不改变** scene / revision / generation / undo/redo / 检查点；不持久化帧；后端需串行化烘焙（与 apply 同锁）；旧帧被清除/失效。
+`/files/preview/frame-NNN.png` 为 3 位数字白名单、GET-only，存在才 200 `image/png`，否则 404 JSON；禁止路径穿越。
+真实后端由 `nx_bevy_render::render_scene_sequence`（单 Bevy App，逐帧按 `scene.entity_transform_at(id, t)` 更新实体变换）生成；
+烘焙是**离线序列帧**，不是实时 60fps 运行时；重启/场景变更后需重新 preview。
+
+前端对描述符的处理：`available=false` 或 `/api/runtime` 404/405（旧后端）→ §3.1 的静态回退；`available=true`：
+`dirty/no frames` → 播放/单步先 POST；`frames` 存在且未 dirty → 直接播放；任何场景 apply/undo/redo/restore 后 `refreshSceneQuiet`
+会重新 GET `/api/runtime`（UI 停播并退出 runtime 视图，提示重新烘焙）；`GET`/`POST` 响应均以 token + `scene_revision`/
+`scene_generation` 校验，过期响应丢弃。Node mock 恒 `available:false`；preview 恒 422（见 §4）。
+
 ### 5.10 错误码与状态码
 
 | HTTP | code | 触发 |
@@ -495,6 +587,8 @@ mock 的 `image_diff: null`。`diff`：`revision_before/after, settings_changed,
 | 409 | `C_GENERATION` | `expected_generation` 与当前不一致（带 `current_generation`） |
 | 409 | `C_NO_UNDO` / `C_NO_REDO` | 栈为空 |
 | 409 | `E_MODEL_NOT_READY` | 切换到非 ready 模型（带 status/reason） |
+| 422 | `E_NO_RUNTIME` | `POST /api/runtime/preview` 时当前场景没有 runtime 也没有 motion（Node mock 恒返回 422） |
+| 500 | `E_RUNTIME_RENDER` | 运行时预览序列帧渲染失败（带 `detail` 摘要；旧预览失效为 dirty；可重试） |
 | 413 | `E_BODY_TOO_LARGE` | 请求体 > 64 KiB |
 | 422 | `C_MISSING` / `C_EXISTS` / `C_ID` / `C_NO_CHANGES` / `C_NO_COMPONENT` / `C_FORBIDDEN_PATH` / `C_PATH_NOT_FOUND` / `C_VALIDATION` | 命令执行/场景校验失败；带 `path`/`op_index`/`details`（`C_VALIDATION` 的 `details` 为 `[{code,message,path?,hint?}]`） |
 | 500 | `E_ASSET_MISSING` / `E_INTERNAL` | 静态资源缺失 / 未预期异常（正常不触发） |
@@ -505,7 +599,7 @@ mock 的 `image_diff: null`。`diff`：`revision_before/after, settings_changed,
 | --- | --- | --- |
 | `spawn` | `id`, `entity` | id `[A-Za-z_][A-Za-z0-9_-]{0,63}`；已存在 `C_EXISTS`；结果场景须校验通过（如材质引用存在） |
 | `delete` | `id` | 不存在 `C_MISSING` |
-| `set` | `path`, `value` | 只能改**已存在**字段（点路径可进数组下标）；`revision`/`version` 根路径 → `C_FORBIDDEN_PATH`；赋值后须通过校验 |
+| `set` | `path`, `value` | 只能改**已存在**字段（点路径可进数组下标）；例外（P2-1）：`runtime` 与 `entities.<id>.motion` 可**整体创建/替换**（对象）或 **`null` 移除**；`revision`/`version` 根路径 → `C_FORBIDDEN_PATH`；赋值后须通过校验（runtime/motion 规则见下） |
 | `set_transform` | `id`, `translation?`, `rotation_euler_deg?`, `scale?` | 至少一项（否则 422 `C_NO_CHANGES`）；向量 3 个有限数；实体不存在 `C_MISSING` |
 | `set_light` | `id`, `color?`, `intensity?` | 至少一项；目标须有 light；intensity 有限 ≥0；color 3 个有限非负 |
 | `set_material` | `material`, `base_color?`, `metallic?`, `roughness?`, `emissive?` | 至少一项；材质存在；base_color 4×[0,1]、metallic [0,1]、roughness (0,1]、emissive 3 个有限 ≥0 |
@@ -513,7 +607,11 @@ mock 的 `image_diff: null`。`diff`：`revision_before/after, settings_changed,
 
 场景校验（mock 子集）：`version=1`；revision 非负整数；`settings.width/height ∈ 1..=8192`；active_camera 存在且有 camera；
 实体 id 合法、name 非空、tags 非空字符串；transform 向量 3 个有限数；mesh.material 引用存在；camera fov∈(0,180)、near>0、far>near；
-light type∈{directional,point}、color 3 有限、intensity≥0；material 规则如上。**不是**完整 nx_scene（真实后端负责完整 schema）。
+light type∈{directional,point}、color 3 有限、intensity≥0；material 规则如上。**P2-1**：`runtime` 若存在须为对象，仅
+`fps`（1..12 整数）、`duration_s`（1..4 有限数）、`loop`（布尔），无未知字段；`entity.motion` 若存在须为对象，仅
+`spin_deg_per_s`（3 个有限数，|v| ≤ 3600）与 `orbit`（对象或 null：`center` 3 个有限数、`speed_deg_per_s` |v| ≤ 3600），
+无未知字段。非法 → 422 `C_VALIDATION`（details 含 `E010` runtime / `E011` motion 路径）+ 原子回滚。**不是**完整 nx_scene
+（真实后端负责完整 schema）。
 
 **前端降级（P1 后端 / 缺端点）**：`/api/scene` 缺失 → Scene 面板提示不可用、直接编辑/检查点禁用，其余照常；
 `/api/models` 缺失 → 模型选择器仅显示 state.model 当前项，不弹错；`/api/usage` 缺失 → usage 块提示不可用；
@@ -547,11 +645,11 @@ light type∈{directional,point}、color 3 有限、intensity≥0；material 规
 > live DeepSeek 模式（`DEEPSEEK_API_KEY`）未由本轮前端走查使用；studio-backend 的 README 记录了其 live v2 验证（38 条断言）。
 > 真实后端后端仍可能继续演进（错误文案、`state.server.contract` 等）；前端只依赖 §5 的稳定字段/端点，联调时以两端 README 为准。
 >
-> **P2-1（persistence UI）联调状态**：写完本段时（2026-12-17 晚）真实 `nx-studio-server` 的源码/二进制**尚未包含
-> `persistence` 字段**，本轮未跑 cargo；因此真实后端下的 `state.persistence` 显示**待 studio-backend 落地后复核**：
-> 预期 `GET /api/state.persistence` → 状态区显示 自动保存 / 状态文件 / 最近保存；若从持久化文件恢复（`resumed_on_start:true`）
-> → 顶部横幅 + 状态区通知 + 控制台系统行出现。本轮已用 Node mock 的 `persistence` 与 CDP 响应拦截（resumed / 缺失 /
-> `enabled:false`+`saved_at:null` / 移动端）验证了 UI 各态（§7.5）。
+> **P2-1（persistence UI / runtime preview）联调结果**：真实后端 P2-1 落地后已复核：
+> `GET /api/state.persistence` → 状态区 `自动保存：开` + state 文件名 + 最近保存时间（fresh `resumed_on_start:false`）；
+> 同 `--state-file` 重启（不带 `--fresh`）→ `resumed_on_start:true`、`revision`/场景保留、`generation=0`、undo/redo 清空 →
+> UI 顶部 `#resume-banner` + 状态区通知 + 控制台恰 1 条系统行（真实 server 7/7 断言，§7.7）。
+> 运行时预览：真实 server + `demos/scenes/orbit-showcase.json` 的完整 UI 走查 **35/35**（§7.3/§7.7）；16 帧烘焙约 4–10 s。
 
 ---
 
@@ -565,18 +663,20 @@ light type∈{directional,point}、color 3 有限、intensity≥0；material 规
 ```powershell
 cd engine/apps/studio
 node smoke-test.mjs
-# ... RESULT pass=144 fail=0
+# ... RESULT pass=158 fail=0
 # Server stopped. (started on http://127.0.0.1:<随机空闲端口>)
 ```
 
-`smoke-test.mjs` 自起随机端口 mock server（跑完停止），**144 条断言全过**。覆盖：静态/媒体/回退、state/scene v2 字段、
+`smoke-test.mjs` 自起随机端口 mock server（跑完停止），**158 条断言全过**。覆盖：静态/媒体/回退、state/scene v2 字段、
 模型目录（ready / not_configured / interface_only / 未知 / 切换隔离 / 日志）、usage（prompt 计数、失败 attempts、state 对账）、
 prompt 不改状态（batch 含 expected_revision+expected_generation、plan 双守卫、usage 累加）、apply（batch/direct、CAS rev→gen、
 stale 409、空 ops、dry_run、原子回滚、嵌套 set、set_transform/set_light/set_material、整块 materials）、
 undo/redo 多级（含空栈 409、apply 清 redo、redo 空栈）、checkpoint（创建/默认 label/元数据/FIFO 64/不改 rev-gen-undo）、
 restore（前进 revision/递增 generation/内容回滚/可 undo/清 redo/未知 404/重复 restore）、模型切换不触碰场景、
 `/api/usage` 与 `/api/state.usage` 一致、**persistence mock 形状（enabled:true / path / resumed_on_start:false / saved_at 当前 ISO /
-note；编辑后仍 enabled 且未 resumed）**、405/404/路径穿越、最终一致性（rev 0 / 场景复原）。
+note；编辑后仍 enabled 且未 resumed）**、**runtime（GET 形状 available:false / dirty:false / frames:[] / preview 422 E_NO_RUNTIME
+且不改 state；`set runtime` + `set entities.<id>.motion` 整体对象 / null / 校验错误回滚 / diff.runtime_changed；mock 端点恒
+available:false）**、405/404/路径穿越、最终一致性（rev 0 / 场景复原）。
 
 ### 7.2 mock 浏览器走查（headless Chrome + CDP；一次性脚本，未随包交付）
 
@@ -600,15 +700,27 @@ note；编辑后仍 enabled 且未 resumed）**、405/404/路径穿越、最终�
 
 ### 7.3 真实后端联调结果
 
-见 §6：**58/58**（studio-backend 的 v2 browser E2E：提示/审核/接受/撤销/重做/检查点/恢复/刷新/HTTP 对账）+ **23/23**
-（本轮 Scene 直接编辑 + 真实重渲染 800×450 + active_camera + 复制/删除 + 409 冲突）。无未捕获 JS 异常。
-真实后端渲染耗时依本机 GPU/Bevy 子进程而定（本轮 apply≈3–6s，视操作与分辨率）；前端等待/锁定状态覆盖整个请求期。
+**v2 基础联调（上一轮）**：**58/58**（studio-backend 的 v2 browser E2E：提示/审核/接受/撤销/重做/检查点/恢复/刷新/HTTP 对账）
++ **23/23**（Scene 直接编辑 + 真实重渲染 800×450 + active_camera + 复制/删除 + 409 冲突）。无未捕获 JS 异常。
+真实后端渲染耗时依本机 GPU/Bevy 子进程而定（apply≈3–6s，视操作与分辨率）；前端等待/锁定状态覆盖整个请求期。
+
+**P2-1 runtime 真实后端走查（2026-12-17 晚；22:18:32 重建的 `nx-studio-server.exe` + runtime-renderer 22:17:24 修复）**：
+`nx-studio-server.exe --port 4187 --fresh --state-file out\studio\verify\web-runtime-state.json
+--out-dir out\studio\verify\web-runtime-out --scene demos\scenes\orbit-showcase.json`（隔离路径，mock provider）→
+headless Chrome/CDP 一次性走查 **35 pass / 0 fail**，无 JS 异常 / console error（详见 §7.7）。关键结果：初始
+`available=true / dirty=true / 16 帧`；Play → busy → POST preview（**~4.6 s**，`preview_ms≈4585`）→ 16 帧逐帧播放；
+Pause / Step +1 / Reset frame 0 / loop 15→0 / apply 后 dirty 并重新烘焙 / motion 与 runtime 编辑 → apply → 再烘焙播放；
+全部 motion 与 runtime 移除后 `available=false` 回静态播放。帧 `frame-000`/`frame-008` 为 640×360 PNG 且不同。
+
+**旧 v2 E2E 回归（新二进制 + 最小场景）**：`browser-e2e.mjs http://127.0.0.1:4188` → **`RESULT E2E pass=58 fail=0`**；
+runtime 不可用时旧 before/after 静态播放、提示/审核/检查点/恢复等全部保持通过。
 
 ### 7.4 端口 / 清理
 
-- 4173 为无关 openmotion 服务（未触碰）；mock 实例用 4175（验证后停止）；真实后端验证用 4186 隔离实例（验证后停止）；
-  studio-backend 的 4180 未停止、未写入其 `out/studio`；临时 `--out-dir`、E2E 输出目录、一次性 CDP 脚本与截图均已删除；
-- smoke-test 自起随机端口并自停；无残留监听/进程。
+- 4173 为无关 openmotion 服务（未触碰）；本轮 mock 用 4175、fake-runtime proxy 用 4176、真实 runtime 走查用 4187（orbit-showcase）、
+  v2 E2E 回归用 4188（minimal_scene）——均为隔离实例，验证后已停止；临时 `--out-dir`/state-file/E2E 输出目录（`out/studio/verify/web-*`）、
+  一次性 CDP 脚本与截图均已删除；
+- smoke-test 自起随机端口并自停；无残留监听/进程（仅 4173 无关服务）。
 
 ### 7.5 P2-1 配套 UI 走查（persistence / 恢复通知 / 外链；一次性 CDP 脚本，未随包交付）
 
@@ -629,8 +741,79 @@ headless Chrome + CDP，在 1440×900 与 390×844 下用 `Fetch` 响应拦截 `
   均在 390px 内；两外链的 `href`/`target=_blank`/`rel=noopener` 在桌面精确校验（`https://wmjxiaojun.github.io/nx-engine/`、
   `https://github.com/WmjXiaoJun/nx-engine`）。
 
-> 真实后端 `state.persistence` 本轮尚未就绪（§6 末）；其 `resumed_on_start=true` 的真实重启恢复场景待 studio-backend 落地后按要求用
-> curl / headless 复核。UI 已通过 mock 与拦截覆盖 resumed / missing / disabled / 移动端全部状态。
+> 真实后端 `state.persistence` 已复核（fresh + 重启恢复，§7.7）；上述拦截走查保留了 missing / disabled 等旧后端/边界状态的覆盖。
+
+### 7.6 P2-1 运行时预览 UI 走查（Node mock + fake-runtime proxy；一次性 CDP 脚本，未随包交付）
+
+（旧 22:06 二进制曾对 `orbit-showcase` 触发 Bevy point-light panic → 500 `E_RUNTIME_RENDER`；22:18:32 重建后真实烘焙已通过，
+见 §7.3/§7.7。）本小节保留 **Node mock + 临时 fake-runtime proxy（:4176）** 的离线走查：proxy 模拟 `/api/runtime`、`/api/runtime/preview`、
+`/files/preview/frame-NNN.png`（复用 `nx_demo` 三张图循环作假帧），其余请求代理到 Node mock（`set runtime` / `set motion` 由
+mock 真正校验/存储）。**44 条断言全过**，无意外 JS 异常/console error（仅错误路径模拟的 500/422/404）：
+
+- 初始 minimal 场景 `available:false`：bar/单步隐藏，Play 仍是旧静态 before/after 占位（label 暂停/播放、playing 切换）；
+- 设置 tab 启用 runtime（fps 8 / 2 s / loop）→ apply → `GET /api/runtime available=true, dirty=true, frames=[]` →
+  bar 显示 `frame 0 / 16 · t 0.00 s · 8 fps · loop` +「尚未烘焙」；单步按钮出现；
+- Play：`渲染中…` busy（bar「渲染运行预览…」、play/step 禁用、场景锁提示）→ POST preview → 预加载帧 → 按 8 fps 逐帧播放
+  （frame 3→6 变化；`RUNTIME PREVIEW · 烘焙帧 k/16`、mode RUNTIME、源 `files/preview/frame-NNN.png`、图片正常加载）；
+- Pause 停在当前帧；Step 恰好 +1 帧；Reset 回 frame 0；loop 从 frame 15 回绕到 0 且仍播放；
+- 场景 apply 编辑 → runtime dirty：停播、退出 runtime 视图、bar「失效 — 重新烘焙」；再 Play 重新 POST preview 并播放；
+- Motion 编辑：`hero_cube` 启用 motion、spin Y=90、orbit speed=90 → apply → 场景
+  `motion={spin_deg_per_s:[0,90,0],orbit:{center:[0,0,0],speed_deg_per_s:90}}`、diff 含 `hero_cube` + runtime「无变化」、
+  dirty → Play 重新烘焙播放；
+- Runtime 编辑：fps 6 / duration 1.5 / loop=false → apply → 场景 runtime 更新、frame_count 9、info
+  `frame 0 / 9 · t 0.00 s · 6 fps · once`；播放到 frame 8 自动停止（label 播放）；末帧 Step 保持；再 Play 从 frame 0 重启；
+- 移除 runtime（motion 仍在）→ 仍 available（默认 8 fps / 2 s / loop、16 帧、dirty）；再移除 motion → available:false、
+  bar/step 隐藏、Play 回静态；
+- 错误：preview 500 → `E_RUNTIME_RENDER`（bar + 状态区「最近错误」+ 系统行，不崩，busy 复位，Play 可重试）；preview 422 →
+  `E_NO_RUNTIME`；模拟 frame-005 404 → `E_FRAME_LOAD`（bar + 状态区提示、停播、退出 runtime 视图）；清除故障后 Play
+  重新 POST 烘焙成功；
+- 移动 390×844：runtime bar 换行、单步按钮/信息均在 390px 内，无横向溢出。
+
+### 7.7 真实后端运行时预览 + 持久化恢复走查（最终，一次性 CDP 脚本，未随包交付）
+
+**A. orbit-showcase runtime（35/35，无 JS 异常/console error）**——隔离 4187 实例（上节配置；未触碰 studio-backend 的 out/state）：
+
+- **初始**：`/api/runtime` → `available=true, dirty=true, rendered=false, frames=[], fps=8, duration_s=2, loop=true, frame_count=16,
+  rendered_revision=null, preview_ms=null`；`/api/state` rev0/gen0、`scene_summary.title='Orbit Showcase'`；
+  `state.persistence` enabled/not resumed/saved_at；UI `#runtime-bar` 可见、`#runtime-step-btn` 可见、info
+  `frame 0 / 16 · t 0.00 s · 8 fps · loop`、msg「尚未烘焙」、source `files/before.png`、transport「待烘焙」；**P2-1 持久化块**
+  显示 `自动保存：开` + `…/studio/verify/web-runtime-state.json` + 本地保存时间（fresh，`data-resumed=false`，无恢复横幅）；
+- **Play → preview → 播放**：点 Play 后 `#play-label`=`渲染中…`、bar「渲染运行预览…」、play/step 禁用、场景锁提示；
+  POST preview 约 **4.6 s**（`preview_ms≈4585.51`）→ 16 个帧 URL；按 8 fps 播放（实测 frame 2→6 变化；source
+  `files/preview/frame-006.png`）；mode `RUNTIME`、图片 640×360、overlay `RUNTIME PREVIEW · 烘焙帧 …`、`#playing-chip` 可见；
+  `state.revision/generation` 仍 0/0、无 checkpoint（preview 不改场景）；`/files/preview/frame-000.png` 与 `frame-008.png`
+  为 640×360 PNG 且字节不同（98663 B / 100171 B）；
+- **Pause**：600 ms 后仍停在同一帧（frame 7），runtime 视图保持，msg「已烘焙 · … · 暂停于 frame 7」；
+  **Step**：恰 +1 帧（两次）；**Reset**：回 frame 0、info `frame 0 / 16 · t 0.00 s · 8 fps · loop`；
+  **Loop**：frame 15 回绕到 frame 0..2 且仍播放；
+- **场景编辑 → dirty → 重新烘焙**：`hero_cube.translation[0]=0.5` apply → rev1/gen1；`/api/runtime` →
+  `available=true, dirty=true, rendered=false, frames=[], rendered_revision=0`（旧元数据保留）；UI 停止并退出 runtime 视图、
+  静态 `files/after.png`、bar「重新烘焙」；Play → 再次 POST → `rendered_revision=1`、`rendered_generation=1`、播放新帧；
+- **Motion 编辑 → apply → 播放**：`hero_cube` inspector 显示 `motion-enabled=true, spin Y=90`；改 spin Y 为 180 → apply rev2/gen2
+  → `scene.entities.hero_cube.motion = {spin_deg_per_s:[0,180,0]}`（整体对象 set，原 orbit 不写入即移除）；diff 含 `hero_cube`，
+  runtime dirty；Play 再次烘焙（`rendered_revision=2`）并播放；
+- **Runtime 编辑 → apply → 播放**：inspector 初始 fps 8 / 2 s / loop on；改 fps 6、duration 1.5、loop off → apply rev3/gen3 →
+  `scene.runtime={fps:6,duration_s:1.5,loop:false}`、`/api/runtime frame_count=9 / loop=false`、dirty；UI info
+  `frame 0 / 9 · t 0.00 s · 6 fps · once`；Play 烘焙 9 帧 → 播到 frame 8 自动停止（`playing=false`、label 播放、info frame 8/9）；
+  末帧 Step 保持 frame 8；再 Play 从 frame 0 重启；
+- **移除路径（真实 orbit 多 motion 实体）**：取消 runtime → apply rev4：`scene.runtime` 移除，但 camera/ice_cube/lantern/
+  steel_sphere/hero_cube 仍有 motion → 仍 `available=true`（默认 8 fps / 2 s / loop / 16 帧、dirty）；取消 `hero_cube.motion`
+  → apply rev5：仍 available（剩 camera/ice_cube/lantern/steel_sphere）；依次取消这 4 个实体的 motion（rev6..9）→
+  `available=false, reason="scene has no runtime or motion"`、bar/step 隐藏、Play 回静态 before/after toggle；
+- 全程无 JS 异常 / console error。
+
+**B. 持久化恢复（真实 server；7/7）**——停 4187 后**不带 `--fresh`** 用同一 `--state-file` 重启（场景 rev9 已自动保存）：
+
+- `/api/state`：`revision=9`（保留）、`generation=0`（归 0）、`resumed_on_start=true`、`undo_depth=0`、`can_undo=false`、
+  `can_redo=false`、`saved_at` 保留；`/api/scene` 场景恢复（`hero_cube.translation[0]=0.5`、无 runtime/motion → runtime
+  `available=false`）；log 保留（23 条）；
+- UI：顶部 `#resume-banner` 可见，文案「已从上次会话恢复：场景/检查点/用量保留；撤销/重做栈与 generation 已重置。」；
+  状态区 `PERSISTENCE` 块显示 `自动保存：开`、`…/studio/verify/web-runtime-state.json`、本地保存时间、`已从上次会话恢复` +
+  同一通知；`generation 0` / `撤销栈 0`；控制台恰 1 条恢复系统行；Hero Cube 与 translation x=0.5 恢复；无 JS 异常 / console error。
+
+> 另：studio-backend 自测 `scripts/runtime-smoke.ps1` → **62/62**（16 帧 16 个不同 sha256、640×360、preview ~4.65 s、apply 后
+> dirty/旧帧 404、checkpoint 保持有效、undo/redo/restore 失效、重启后 available/dirty/frames 空、minimal available=false/422）。
+> runtime-renderer 提醒：orbit-showcase 的相机 spin 方向可能使中段帧多为地面/背景（demo 数据问题，已报给 Lead；帧数/hash/API 正常）。
 
 ---
 
@@ -638,6 +821,9 @@ headless Chrome + CDP，在 1440×900 与 390×844 下用 `Fetch` 响应拦截 `
 
 1. **Node mock 无渲染器**：场景编辑 / 分辨率修改不会重渲染演示图（始终是 `nx_demo` 的 before/after/diff）；`image_diff` 为 `null`；
    真实后端才有真实重渲染与像素指标。mock 下前端不切 After 以避免把演示对误当编辑结果（除 prompt 接受 / rev0 undo）。
+   **运行时预览同理**：Node mock 恒 `available:false`、preview 422；motion/runtime 只能保存场景数据，不能烘焙帧。真实预览需
+   `nx-studio-server` + 有 runtime/motion 的场景（如 `demos/scenes/orbit-showcase.json`）；烘焙是离线序列帧（非实时 60fps），
+   帧不持久化，场景改动/重启后需重新 preview（单次 16 帧在 debug/Bevy 下可能需数十秒）。
 2. **Node mock 无真实 LLM**：仅 `mock` ready（固定 warm_light 批），无 live provider、无 token 计数（全 0）、无工具错误回喂/重试、
    无 streaming（客户端 ~150ms 分步回放）；DeepSeek live 需真实后端 + `DEEPSEEK_API_KEY`（本轮未由前端走查使用）；
    local ×2 为 `interface_only` 占位（不可切换）。
@@ -652,9 +838,11 @@ headless Chrome + CDP，在 1440×900 与 390×844 下用 `Fetch` 响应拦截 `
    表单区/历史区较长时需滚动（实体列表限高、编辑器在下方；审核区/状态区独立滚动）。
 8. **联调边界**：`nx-studio-server` 由 studio-backend 维护，可能继续演进；本轮以 2026-12-17 的 v2 实现与 58 条 E2E 为准。
    真实后端 `state.server.contract` 可能仍写 `studio-v0`（前端不依赖该字段）。
-9. **P2-1 持久化 UI 联调边界**：真实 `nx-studio-server` 的 `state.persistence` 字段需 studio-backend 的 P2-1 落地；本轮未跑 cargo，
-   仅验证 Node mock 值与响应拦截注入的 resumed / missing / disabled 状态。Node mock 的 persistence 只是模拟（不写盘，重启不恢复，
-   `resumed_on_start` 恒 false）；真实后端重启恢复后的「撤销/重做栈与 generation 已重置」由后端负责，前端只在字段为 true 时显示通知。
+9. **P2-1 持久化 / 运行时联调结论（已复核，§7.7）**：真实 `nx-studio-server` 的 `state.persistence`（fresh + 重启恢复）与
+   runtime 预览全流程均已用 22:18:32 重建后的二进制走查通过；但需注意后端语义：重启恢复保留场景/revision/检查点/usage/日志、
+   **generation 归 0、undo/redo 清空**（UI 只在 `resumed_on_start=true` 时提示）；runtime 帧不持久化（重启后 available 可能仍
+   true 但 dirty、frames=[]、需重新烘焙）；`orbit-showcase` 相机 spin 方向可能使中段帧多为地面/背景（demo 数据，已报 Lead）。
+   Node mock 的 persistence 只是模拟（不写盘，重启不恢复，`resumed_on_start` 恒 false），runtime 恒不可用。
 
 ---
 
@@ -709,7 +897,7 @@ headless Chrome + CDP，在 1440×900 与 390×844 下用 `Fetch` 响应拦截 `
 - P1 四区 / 既有选择器（`#conn-label`、`#scene-name`、`#viewport-rev-chip`、`#viewport-media-chip`、
   `#viewport-source-label`、`#scene-meta`、`#review-body`、`#accept-btn`、`#undo-btn`、`#status-body`、`.plan-item`、`.tool-call`、
   `#review-body .shot`、`#review-status-chip` 等）；P1 的提示/审核/undo 语义；静态白名单 4 文件；P1 后端缺 v2 端点时优雅降级。
-- `smoke-test.mjs` 由 56 条 → **141 条**（v2 全量）→ **144 条**（P2-1 persistence）。
+- `smoke-test.mjs` 由 56 条 → **141 条**（v2 全量）→ **144 条**（P2-1 persistence）→ **158 条**（P2-1 runtime/motion）。
 
 **验证记录（v2 轮，P2-1 之前）**
 - `node smoke-test.mjs` → 141 pass / 0 fail；
@@ -724,7 +912,24 @@ headless Chrome + CDP，在 1440×900 与 390×844 下用 `Fetch` 响应拦截 `
   页脚 `#link-demos` / `#link-github` 外链（`target=_blank`、`rel=noopener`）。
 - Node mock `state.persistence`（enabled true / path `out/studio/project_state.json` / resumed_on_start false / saved_at 当前 ISO / note）；
   `smoke-test.mjs` 141 → **144 条**（+3 persistence 断言，仍全过）。
-- 验证：P2-1 UI 走查 **28 pass / 0 fail**（默认 mock、拦截 resumed、missing、disabled+null、移动端两态）；真实后端字段**待联调**。
+- 验证：P2-1 UI 走查 **28 pass / 0 fail**（默认 mock、拦截 resumed、missing、disabled+null、移动端两态）；真实后端
+  `state.persistence` fresh + 重启恢复（`resumed_on_start=true` 横幅/状态/控制台行、generation 0、undo 清空）已复核（7/7，§7.7）。
+
+**P2-1 运行时预览 UI（第三轮，2026-12-17 晚）**
+- Viewport 运行时预览：`GET /api/runtime` → available 时 Play/Pause（必要时先 POST `/api/runtime/preview`，busy `渲染中…`）/
+  Step（`#runtime-step-btn`）/ Reset（`#reset-view-btn` 回 frame 0）/ 帧预加载 / fps 播放 / loop / once 停止 / 重播 /
+  `#runtime-bar`（`RUNTIME PREVIEW（烘焙帧）`、`frame k / N · t s · fps · loop`、状态/错误）/ `RUNTIME` 模式与源标签；
+  unavailable → 保留旧静态 before/after 播放；场景变更 dirty → 停播、退出、提示重新烘焙；token + rev/gen 竞态保护；
+  错误 E_NO_RUNTIME / E_RUNTIME_RENDER / E_FRAME_LOAD / E_RUNTIME_STALE 不崩且可重试。
+- Scene 面板：实体 Motion（启用/移除、spin xyz、orbit 开关+center+speed → 整体 `set entities.<id>.motion` 对象/null）；
+  设置 Runtime（启用/移除、fps 1..12、duration_s 1..4、loop → 整体 `set runtime` 对象/null）；输入自动勾选启用；
+  客户端校验 + 后端结构化错误；diff 增加 runtime 行（`runtime_changed`）。
+- Node mock：`/api/runtime`（available:false 形状，按场景/默认给出 fps/duration/loop/frame_count）、`/api/runtime/preview`
+  → 422 `E_NO_RUNTIME`；`set runtime` / `set entities.<id>.motion` 支持（校验、null 移除、`runtime_changed`）但无帧渲染器。
+- smoke `144 → 158`（+14 runtime/motion/preview 断言）；runtime UI 走查 **44 pass / 0 fail**（mock + fake-runtime proxy，§7.6）。
+- 真实后端（22:18:32 重建二进制 + orbit-showcase 隔离 4187）：runtime UI 走查 **35 pass / 0 fail**（§7.7；preview ≈4.6 s / 16 帧、
+  播放/暂停/单步/重置/loop/once/apply dirty→重新烘焙/motion+runtime 编辑→apply→播放/移除全部 motion→不可用）；
+  真实持久化恢复 **7/7**；新二进制 + minimal_scene 重跑 `browser-e2e.mjs` → **58 pass / 0 fail**（旧 E2E 回归）。
 
 ---
 

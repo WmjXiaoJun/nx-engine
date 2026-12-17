@@ -137,6 +137,48 @@ async function main() {
     check('scene payload contains full nx_scene JSON', scene.scene.entities?.hero_cube?.mesh?.material === 'red_metal' && scene.scene.materials?.ground?.base_color?.length === 4 && scene.scene.settings?.width === 640, `hero=${scene.scene.entities?.hero_cube?.name}`);
     check('scene has 5 entities / 3 materials', Object.keys(scene.scene.entities).length === 5 && Object.keys(scene.scene.materials).length === 3, `entities=${Object.keys(scene.scene.entities).length} materials=${Object.keys(scene.scene.materials).length}`);
 
+    // ── A2. runtime preview (Node mock: available:false shape, preview 422) ──
+    let runtime = await getJson('/api/runtime');
+    check(
+      'GET /api/runtime -> 200 available:false descriptor shape (mock, default scene)',
+      runtime?.available === false &&
+        typeof runtime?.reason === 'string' &&
+        /no runtime or motion/.test(runtime.reason) &&
+        runtime?.scene_revision === 0 &&
+        runtime?.scene_generation === 0 &&
+        runtime?.fps === 8 &&
+        runtime?.duration_s === 2 &&
+        runtime?.loop === true &&
+        runtime?.frame_count === 16 &&
+        Array.isArray(runtime?.frames) &&
+        runtime.frames.length === 0 &&
+        runtime?.rendered === false &&
+        runtime?.dirty === false &&
+        runtime?.rendered_revision === null &&
+        runtime?.rendered_generation === null &&
+        runtime?.rendered_at === null &&
+        runtime?.preview_ms === null,
+      `available=${runtime?.available} reason=${runtime?.reason} frames=${runtime?.frames?.length}`,
+    );
+    const beforePreviewReject = await getJson('/api/state');
+    r = await request('POST', '/api/runtime/preview', {});
+    check(
+      'POST /api/runtime/preview -> 422 E_NO_RUNTIME (mock has no frame renderer)',
+      r.status === 422 && r.json?.code === 'E_NO_RUNTIME' && r.json?.available === false && typeof r.json?.hint === 'string',
+      `status=${r.status} code=${r.json?.code}`,
+    );
+    const afterPreviewReject = await getJson('/api/state');
+    check(
+      'POST /api/runtime/preview rejected without touching scene/revision/generation/log/undo',
+      afterPreviewReject.revision === beforePreviewReject.revision &&
+        afterPreviewReject.generation === beforePreviewReject.generation &&
+        afterPreviewReject.log.length === beforePreviewReject.log.length &&
+        afterPreviewReject.undo_depth === beforePreviewReject.undo_depth,
+      `rev=${afterPreviewReject.revision} gen=${afterPreviewReject.generation}`,
+    );
+    r = await request('GET', '/files/preview/frame-000.png');
+    check('GET /files/preview/frame-000.png -> 404 on Node mock (no baked frames)', r.status === 404 && r.json?.code === 'E_NOT_FOUND', `status=${r.status}`);
+
     // ── B. model catalog & /api/model (only ready models selectable) ───────
     let models = await getJson('/api/models');
     const byId = (id) => (models.models ?? []).find((m) => m.id === id);
@@ -486,6 +528,10 @@ async function main() {
     check('GET /api/restore -> 405', r.status === 405, `status=${r.status}`);
     r = await request('GET', '/api/redo');
     check('GET /api/redo -> 405', r.status === 405, `status=${r.status}`);
+    r = await request('POST', '/api/runtime', {});
+    check('POST /api/runtime -> 405 with Allow GET', r.status === 405 && (r.headers.get('allow') ?? '').includes('GET'), `status=${r.status}`);
+    r = await request('GET', '/api/runtime/preview');
+    check('GET /api/runtime/preview -> 405 with Allow POST', r.status === 405 && (r.headers.get('allow') ?? '').includes('POST'), `status=${r.status}`);
     r = await request('GET', '/api/usage');
     check('GET /api/usage -> 200 with six counters', r.status === 200 && ['requests', 'attempts', 'prompt_tokens', 'completion_tokens', 'reasoning_tokens', 'cached_tokens'].every((k) => typeof r.json?.[k] === 'number'));
     r = await request('GET', '/api/nope');
@@ -496,6 +542,117 @@ async function main() {
     check('path traversal is not served', r.status === 404, `status=${r.status}`);
     r = await request('GET', '/nope.txt');
     check('unknown static -> 404 JSON', r.status === 404 && typeof r.json?.error === 'string', `status=${r.status}`);
+
+    // ── L. runtime/motion edits (P2-1): whole-object set / null + validation ─
+    r = await request('POST', '/api/apply', {
+      expected_revision: rev,
+      expected_generation: gen,
+      ops: [
+        { op: 'set', path: 'runtime', value: { fps: 6, duration_s: 1.5, loop: false } },
+        {
+          op: 'set',
+          path: 'entities.hero_cube.motion',
+          value: { spin_deg_per_s: [0, 45, 0], orbit: { center: [0, 0, 0], speed_deg_per_s: 30 } },
+        },
+      ],
+    });
+    if (r.status === 200) track(r.json);
+    check(
+      'set runtime + entities.<id>.motion (whole objects) accepted: rev/gen+1, runtime_changed, changed hero_cube',
+      r.status === 200 &&
+        rev === 15 &&
+        gen === 27 &&
+        r.json.outcome.diff.runtime_changed === true &&
+        r.json.outcome.diff.changed_entities.includes('hero_cube'),
+      `status=${r.status} rev=${rev} gen=${gen} runtime_changed=${r.json?.outcome?.diff?.runtime_changed}`,
+    );
+    scene = await getJson('/api/scene');
+    state = await getJson('/api/state');
+    runtime = await getJson('/api/runtime');
+    check(
+      'scene JSON keeps runtime + entity motion blocks after set',
+      scene.scene.runtime?.fps === 6 &&
+        scene.scene.runtime?.duration_s === 1.5 &&
+        scene.scene.runtime?.loop === false &&
+        scene.scene.entities.hero_cube.motion?.spin_deg_per_s?.[1] === 45 &&
+        scene.scene.entities.hero_cube.motion?.orbit?.speed_deg_per_s === 30,
+      `runtime=${JSON.stringify(scene.scene.runtime)} motion=${JSON.stringify(scene.scene.entities.hero_cube.motion)}`,
+    );
+    check(
+      'mock /api/runtime reflects scene runtime settings but stays unavailable (no renderer)',
+      runtime.available === false &&
+        /Node mock/.test(runtime.reason) &&
+        runtime.fps === 6 &&
+        runtime.duration_s === 1.5 &&
+        runtime.loop === false &&
+        runtime.frame_count === 9 &&
+        runtime.scene_revision === rev &&
+        runtime.scene_generation === gen &&
+        runtime.frames.length === 0 &&
+        runtime.rendered === false &&
+        runtime.dirty === false,
+      `fps=${runtime.fps} dur=${runtime.duration_s} loop=${runtime.loop} frames=${runtime.frame_count} reason=${runtime.reason}`,
+    );
+    r = await request('POST', '/api/runtime/preview', {});
+    check(
+      'POST /api/runtime/preview stays 422 E_NO_RUNTIME on Node mock even with runtime+motion',
+      r.status === 422 && r.json?.code === 'E_NO_RUNTIME',
+      `status=${r.status} code=${r.json?.code}`,
+    );
+    const beforeBadRuntime = await getJson('/api/state');
+    r = await request('POST', '/api/apply', {
+      expected_revision: rev,
+      expected_generation: gen,
+      ops: [{ op: 'set', path: 'runtime', value: { fps: 13, duration_s: 2, loop: true } }],
+    });
+    check(
+      'invalid runtime fps=13 -> 422 C_VALIDATION (op rollback)',
+      r.status === 422 && r.json?.code === 'C_VALIDATION' && Array.isArray(r.json?.details) && r.json.details.some((d) => d.path === 'runtime.fps'),
+      `status=${r.status} code=${r.json?.code} details=${JSON.stringify(r.json?.details?.slice(0, 1))}`,
+    );
+    r = await request('POST', '/api/apply', {
+      expected_revision: rev,
+      expected_generation: gen,
+      ops: [{ op: 'set', path: 'entities.hero_cube.motion', value: { spin_deg_per_s: [0, 4000, 0] } }],
+    });
+    check(
+      'invalid motion spin=4000 -> 422 C_VALIDATION (op rollback)',
+      r.status === 422 && r.json?.code === 'C_VALIDATION' && Array.isArray(r.json?.details) && r.json.details.some((d) => d.path === 'entities.hero_cube.motion.spin_deg_per_s'),
+      `status=${r.status} code=${r.json?.code}`,
+    );
+    state = await getJson('/api/state');
+    check(
+      'failed runtime/motion validation leaves rev/gen/log/undo untouched',
+      state.revision === beforeBadRuntime.revision &&
+        state.generation === beforeBadRuntime.generation &&
+        state.log.length === beforeBadRuntime.log.length &&
+        state.undo_depth === beforeBadRuntime.undo_depth,
+      `rev=${state.revision} gen=${state.generation}`,
+    );
+    r = await request('POST', '/api/apply', {
+      expected_revision: rev,
+      expected_generation: gen,
+      ops: [
+        { op: 'set', path: 'runtime', value: null },
+        { op: 'set', path: 'entities.hero_cube.motion', value: null },
+      ],
+    });
+    if (r.status === 200) track(r.json);
+    scene = await getJson('/api/scene');
+    runtime = await getJson('/api/runtime');
+    check(
+      'set runtime null + motion null removes both blocks (rev/gen+1) and runtime reports no runtime/motion',
+      r.status === 200 &&
+        rev === 16 &&
+        gen === 28 &&
+        !Object.hasOwn(scene.scene, 'runtime') &&
+        !Object.hasOwn(scene.scene.entities.hero_cube, 'motion') &&
+        runtime.available === false &&
+        /no runtime or motion/.test(runtime.reason) &&
+        runtime.fps === 8 &&
+        runtime.frame_count === 16,
+      `status=${r.status} rev=${rev} gen=${gen} reason=${runtime.reason}`,
+    );
 
     // final consistency: state <-> scene <-> models <-> usage
     state = await getJson('/api/state');

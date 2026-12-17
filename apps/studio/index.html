@@ -113,7 +113,7 @@
                 <div class="stage-overlay stage-bottom" id="playing-chip" hidden>
                   <span class="stage-chip stage-live">
                     <span class="live-dot" aria-hidden="true"></span>
-                    播放演示中 · 静态图对
+                    <span id="playing-chip-text">播放演示中 · 静态图对</span>
                   </span>
                 </div>
                 <div class="stage-progress" id="stage-progress" aria-hidden="true"><span></span></div>
@@ -130,6 +130,13 @@
                     <span class="icon" id="play-icon" aria-hidden="true"></span>
                     <span id="play-label">播放</span>
                   </button>
+                  <button type="button" class="btn btn-sm btn-transport" id="runtime-step-btn" hidden title="单步：暂停并前进一帧（运行时预览；没有预览时先生成）">
+                    <svg class="icon" viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                      <path d="M6 5.2l9 6.8-9 6.8V5.2z" fill="currentColor" stroke="none" />
+                      <path d="M18 5v14" />
+                    </svg>
+                    <span>单步</span>
+                  </button>
                   <button type="button" class="btn btn-sm btn-transport" id="reset-view-btn" title="回到 Before 并停止播放">
                     <svg class="icon" viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
                       <path d="M4 11a8 8 0 1 1 2.34 6.34" />
@@ -139,6 +146,12 @@
                   </button>
                 </div>
                 <span class="transport-note" id="transport-note">播放演示：before / after 静态图对</span>
+              </div>
+
+              <div class="runtime-bar" id="runtime-bar" hidden>
+                <span class="runtime-tag mono" id="runtime-tag">RUNTIME PREVIEW（烘焙帧）</span>
+                <span class="runtime-info mono" id="runtime-info">—</span>
+                <span class="runtime-msg" id="runtime-msg"></span>
               </div>
 
               <div class="viewport-foot">

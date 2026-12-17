@@ -4032,3 +4032,83 @@ details.raw-details {
     font-size: 9.5px;
   }
 }
+
+/* ── P2-1 runtime preview: step button + runtime info bar ─────────────────── */
+
+.runtime-bar {
+  flex: 0 0 auto;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  min-height: 0;
+  padding: 4px 8px;
+  border: 1px solid rgba(143, 184, 255, 0.22);
+  border-radius: 8px;
+  background: rgba(143, 184, 255, 0.055);
+  font-size: 10px;
+  line-height: 1.5;
+}
+
+.runtime-tag {
+  color: var(--blue);
+  font-size: 9px;
+  font-weight: 600;
+  letter-spacing: 0.04em;
+  white-space: nowrap;
+}
+
+.runtime-info {
+  color: var(--text-2);
+  font-size: 9.5px;
+  white-space: nowrap;
+}
+
+.runtime-msg {
+  margin-left: auto;
+  min-width: 0;
+  color: var(--faint);
+  font-size: 9.5px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.runtime-msg[data-tone="error"] {
+  color: #ffb4b4;
+}
+
+.runtime-msg[data-tone="dirty"] {
+  color: var(--amber);
+}
+
+.runtime-msg[data-tone="playing"] {
+  color: var(--accent-strong);
+}
+
+.runtime-msg[data-tone="ready"] {
+  color: var(--green);
+}
+
+.runtime-msg[data-tone="busy"] {
+  color: var(--blue);
+}
+
+#app[data-runtime-view="true"]:not([data-playing="true"]) .viewport-stage {
+  border-color: rgba(143, 184, 255, 0.3);
+  box-shadow: 0 0 0 1px rgba(143, 184, 255, 0.07);
+}
+
+@media (max-width: 760px) {
+  .runtime-msg {
+    flex: 1 1 100%;
+    margin-left: 0;
+    white-space: normal;
+    overflow: visible;
+    text-overflow: clip;
+  }
+
+  .runtime-info {
+    white-space: normal;
+  }
+}
