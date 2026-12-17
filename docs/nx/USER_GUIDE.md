@@ -123,6 +123,6 @@ cd D:\BaiduSyncdisk\wmj_work\XJ\Wgpu\engine
 ## 6. 相关文档
 
 - 本阶段报告：`P2_REPORT.md`
-- 设计基线：`../../DESIGN_V4.md`（工作区根）
+- 设计基线：`../design/DESIGN_V4.md`（仓库内副本；工作区根也有同一份）
 - 契约：`../rfcs/0004-studio-operable-api.md`、`../rfcs/0005-local-llm-interface.md`
 - 后端：`../crates/nx_studio_server/README.md`；前端：`../apps/studio/README.md`；本地接口：`../crates/nx_llm_local/README.md`

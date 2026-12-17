@@ -102,7 +102,7 @@
 ## 9. 交付文件索引
 
 - 使用指南：[`USER_GUIDE.md`](USER_GUIDE.md)（本次操作步骤/功能/限制/排障）
-- 设计：[`../../DESIGN_V4.md`](../../DESIGN_V4.md)（workspace 根），[`../rfcs/0004-studio-operable-api.md`](../rfcs/0004-studio-operable-api.md)，[`../rfcs/0005-local-llm-interface.md`](../rfcs/0005-local-llm-interface.md)
+- 设计：[`../design/DESIGN_V4.md`](../design/DESIGN_V4.md)（仓库内副本；workspace 根也有同一份），[`../rfcs/0004-studio-operable-api.md`](../rfcs/0004-studio-operable-api.md)，[`../rfcs/0005-local-llm-interface.md`](../rfcs/0005-local-llm-interface.md)
 - 后端：[`../crates/nx_studio_server/README.md`](../crates/nx_studio_server/README.md)
 - 前端：[`../apps/studio/README.md`](../apps/studio/README.md)
 - 本地接口：[`../crates/nx_llm_local/README.md`](../crates/nx_llm_local/README.md)
@@ -115,4 +115,4 @@
 - `93778b7` P2: Studio v2 operable UI + Node mock — Scene panel direct edits, history/checkpoints, model picker, usage, dynamic copy (mock smoke 141)
 - `3cc0677` P2: DESIGN_V4 companion RFCs (Studio v2 API, local LLM interface), user guide + P2 report, screenshots; CI covers nx_llm_local
 - `02f3012` P2: nx_llm_local interface stub (interface-only, untested by design) + one-command Studio launcher with DSH key loader
-- `DESIGN_V4.md` is a workspace-root document (outside the `engine/` git repository); the two RFCs and this report are committed.
+- `DESIGN_V4.md` exists at the workspace root and as a committed copy at `engine/docs/design/DESIGN_V4.md`; the two RFCs and this report are committed.
