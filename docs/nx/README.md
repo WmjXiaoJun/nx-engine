@@ -62,7 +62,7 @@ cargo run -p nx_studio_server --bin nx-studio-server -- --port 4180
 - `nx_gguf` — zero-dependency GGUF v2/v3 reader: metadata, tensor directory, on-demand dequantization (F32/F16/Q4_0/Q8_0) and architecture/tokenizer metadata helpers.
 - `nx_llm_local` — **interface-only** local LLM provider placeholder (`LocalProvider` + planned model catalogue; `chat_stream` returns structured `UnsupportedCapability`; no runtime/tests in this phase).
 
-See `docs/nx/KNOWN_ISSUES.md` for the known-issues list, `docs/nx/P0_REPORT.md` / `P1_REPORT.md` / `P2_REPORT.md` for phase reports, and **`docs/nx/USER_GUIDE.md`** for the hands-on Studio v2 walkthrough. The current full design baseline is **`docs/design/DESIGN_V4.md`** (a copy of the workspace-root `DESIGN_V4.md`; with RFC-0004 Studio API and RFC-0005 local-LLM interface).
+See `docs/nx/KNOWN_ISSUES.md` for the known-issues list, `docs/nx/P0_REPORT.md` / `P1_REPORT.md` / `P2_REPORT.md` / `P2_1_REPORT.md` for phase reports, and **`docs/nx/USER_GUIDE.md`** for the hands-on Studio v2 walkthrough. Online demo gallery: <https://wmjxiaojun.github.io/nx-engine/> (source: `demos/`, documented in `demos/README.md`). The current full design baseline is **`docs/design/DESIGN_V4.md`** (a copy of the workspace-root `DESIGN_V4.md`; with RFC-0004 Studio API and RFC-0005 local-LLM interface).
 
 ## Fork discipline
 

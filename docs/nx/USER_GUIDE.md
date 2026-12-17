@@ -2,6 +2,8 @@
 
 > 一句话：在 `engine` 目录运行 `.\start-studio.ps1`，浏览器打开 `http://127.0.0.1:4180/`，即可**直接改场景**或**用自然语言让 DeepSeek 改场景**，看到 before/after/diff、撤销/重做/检查点、模型与用量。
 
+**在线 Demo（无需安装）：** <https://wmjxiaojun.github.io/nx-engine/> · [demos/README](../demos/README.md) · **GitHub：** <https://github.com/WmjXiaoJun/nx-engine>（`demos/` 里有真实 DeepSeek 改场景、模型对比、手写直接编辑、原创场景和 Studio 历史故事）
+
 ![Studio v2（DSH key → DeepSeek 模式）](screenshots/studio-v2-deepseek.png)
 
 ![Studio v2（提示 → 待审核）](screenshots/studio-v2-review.png)
@@ -19,6 +21,7 @@ cd D:\BaiduSyncdisk\wmj_work\XJ\Wgpu\engine
 2. 若环境没有 `DEEPSEEK_API_KEY`，从本机 DSH 凭据（`%DSH_HOME%\.credentials.yaml` 或 `%USERPROFILE%\.dsh\.credentials.yaml` 的 `refs.DEEPSEEK_API_KEY`）读入，**只放进服务进程环境变量**，不打印、不写文件（你已授权使用这个 key）；
 3. 后台启动 `nx-studio-server` 于 `127.0.0.1:4180`，等待端口就绪后打开浏览器；
 4. 终端打印 URL / PID；停止用 `.\start-studio.ps1 -Stop`。
+5. **默认自动恢复上次项目**（`out/studio/project_state.json`：当前场景、检查点、最近日志、usage、选中的模型）；想从头开始用 `-Fresh`。
 
 常用参数：
 
@@ -30,6 +33,9 @@ cd D:\BaiduSyncdisk\wmj_work\XJ\Wgpu\engine
 | `-NoBrowser` | 不自动开浏览器 |
 | `-Foreground` | 在当前终端前台运行（Ctrl+C 停） |
 | `-Stop` | 停止由本脚本启动的服务器 |
+| `-Fresh` | 忽略并覆盖已保存的项目状态，回到初始场景（或 `-Scene` 指定场景） |
+| `-Scene demos\scenes\neon-tidal.json` | 用某个 demo 场景全新启动（隐含 `-Fresh`）；可玩 `demos/scenes/` 里的原创场景 |
+| `-NoPersist` | 本次不读也不写项目状态文件（纯内存，`autosave=关`） |
 
 > 安全：服务固定绑定 `127.0.0.1`，无鉴权/无 CORS，**不要暴露到公网**。屏幕共享/录屏时注意 `模型下拉` 不会显示 key（key 只在服务端环境变量里）。
 
@@ -70,9 +76,10 @@ cd D:\BaiduSyncdisk\wmj_work\XJ\Wgpu\engine
 ### 04 状态 Status
 
 - `REVISION / GENERATION`、待审核数、撤销栈/重做栈深度；
+- **自动保存 / 恢复**：`自动保存：开/关`、状态文件短路径（默认 `out/studio/project_state.json`）、最近保存时间；若本次启动从上次会话恢复，顶部会出现可关闭横幅，状态区与控制台也会提示「已从上次会话恢复：场景/检查点/用量保留；撤销/重做栈与 generation 已重置」；
 - 服务状态：API 在线、渲染 files、校验 `nx_scene` 校验、服务端 engine·Rust（mock 模式会是 mock 规划器）；
 - 指标：APPLIES / UNDOS / REDOS / RESTORES、APPLY MS、PLAN MS；
-- USAGE：requests、attempts、prompt_tokens、completion_tokens、reasoning_tokens、cached_tokens（会话累计，重启清零）；
+- USAGE：requests、attempts、prompt_tokens、completion_tokens、reasoning_tokens、cached_tokens（自动保存，重启保留；`-NoPersist` / `--no-persist` 时不落盘）；
 - 顶部 `刷新` 重新拉取 state/scene/models/usage/files。
 
 ## 3. 三个典型玩法
@@ -97,17 +104,17 @@ cd D:\BaiduSyncdisk\wmj_work\XJ\Wgpu\engine
 
 - 02 右上模型下拉：有 key 时可在 `DeepSeek Flash`、`DeepSeek V4 Pro` 间切（`POST /api/model`，不改场景/历史）。
 - 切到 `Offline Mock Planner` 后，prompt 会返回固定的暖光示例批（仅 minimal_scene 场景有意义）；适合离线验证 UI。
-- 切模型不会自动清空场景；想从头来：`.\start-studio.ps1 -Stop` 再启动（初始场景来自 `examples/nx/minimal_scene.json`；当前没有页面内 save/load）。
+- 切模型不会自动清空场景；想从头来：`.\start-studio.ps1 -Stop` 后用 `.\start-studio.ps1 -Fresh` 启动（初始场景来自 `examples/nx/minimal_scene.json`）。没有多存档槽/页面内 load，但自动保存+检查点已持久化。
 
 ## 4. 现在能做到 / 还不能做到
 
-**能（已实测）**：场景 JSON 实体/材质/灯光/相机/分辨率直接编辑；Before/After/Diff PNG 渲染与像素差异；prompt → 审核 → apply 闭环（真实 DeepSeek / 离线 mock / DeepSeek V4 Pro）；undo/redo；检查点创建/恢复；模型列表与切换（local 仅占位不可选）；usage 统计；409 冲突处理；完整四区响应式页面（桌面 + 移动窄屏）。
+**能（已实测）**：场景 JSON 实体/材质/灯光/相机/分辨率直接编辑；Before/After/Diff PNG 渲染与像素差异；prompt → 审核 → apply 闭环（真实 DeepSeek / 离线 mock / DeepSeek V4 Pro）；undo/redo；检查点创建/恢复；模型列表与切换（local 仅占位不可选）；usage 统计；409 冲突处理；完整四区响应式页面（桌面 + 移动窄屏）；**状态自动保存并在重启后恢复（场景/revision/检查点/日志/usage/选中模型）**，顶部有恢复提示；诊断端点 `/api/diagnostics`；在线 demo 画廊。
 
 **不能（下一步 P2-1 起，见 `DESIGN_V4.md`）**：
 
 - 没有实时 3D / 游戏运行循环：`播放` 只是 before/after 静态图对比；没有 PIE、暂停/单步、输入、物理、脚本、动画、音频、运行时 UI、网络。
 - 没有资产管线（glTF/贴图/字体/音频）、没有 2D/VFX/粒子/地形/后处理/IBL；渲染仅 cube/sphere/plane + 标准材质 + 方向/点光 + 透视相机。
-- 没有持久化/多场景/多用户/鉴权/公网 Gateway；重启会回到初始场景，检查点/usage/历史全部清零。
+- 持久化是**部分**：只保存当前场景、检查点快照、最近日志、usage、选中的模型；**undo/redo 栈、generation（恢复后从 0）、待审核批、计时/错误统计不保存**（重启后 generation 变化，旧待审核批会 409）；没有多存档槽/项目切换/页面内 load/检查点删除或重命名、无备份/迁移；损坏文件会被启动时回退并覆盖。多用户/鉴权/公网 Gateway 仍没有。
 - 没有流式输出（prompt 等整段返回）；没有本地 LLM 推理（`nx_llm_local` 仅接口占位，`local/*` 不可选；按你的要求本轮不测试本地）；没有 wasm 实测；CI 尚未在 GitHub 真跑。
 - 模型 readiness 在服务启动时确定：先启动再设置 key 不会生效，需 `-Stop` 后重新 `.\start-studio.ps1`。新增 key 不会在页面输入（避免浏览器侧存密钥）。
 
@@ -117,12 +124,14 @@ cd D:\BaiduSyncdisk\wmj_work\XJ\Wgpu\engine
 - **页面显示 mock / 模型下拉全是 not_configured**：确认你是在 `engine` 目录用 `.\start-studio.ps1` 启动（不加 `-NoKey`），终端应显示 provider DeepSeek；或手动设 `$env:DEEPSEEK_API_KEY` 后重新启动。请勿把 key 写进项目文件/提交。
 - **改了没生效**：Scene 面板要点“应用更改/应用设置”；检查 409 冲突提示；顶部 `刷新` 或刷新页面重读。
 - **渲染很慢/失败**：需要可用 wgpu 适配器（本机 RTX 3080 Ti / Vulkan 实测）；失败时状态不变并在界面/服务端 stderr 给错误；当前不支持改分辨率以外的高负载设置。
-- **想彻底重置**：`.\start-studio.ps1 -Stop` 后重新启动；如需重置到干净输出，可删 `engine/out/studio/` 下生成的 before/after/diff 与日志（不影响 git）。
+- **想彻底重置**：`.\start-studio.ps1 -Stop`，然后用 `.\start-studio.ps1 -Fresh` 启动（等价于忽略 `out/studio/project_state.json` 并重写成初始场景）；`-NoPersist` 可本次完全不读写状态。想连渲染产物一起清掉可删 `engine/out/studio/`（不影响 git；但检查点/状态在 `project_state.json` 里）。如果状态文件损坏或模型不再 ready，服务会记录 `persistence.load_failed` / `persistence.model_fallback` 并退回 `--scene` / 默认模型，不会崩溃。
+- **重启后提示 generation/undo 重置**：这是设计预期（完整撤销历史不持久化）；需要严格版本控制时重新读取 `/api/scene` 的 `generation` 再编辑。
 - **Node 离线 mock**（无需 Rust/GPU）：`cd engine\apps\studio; $env:PORT='4174'; node server.mjs; node smoke-test.mjs`。注意 Node mock **没有渲染器**（图像是演示静态图，`image_diff=null`，只有 mock 模型 ready）；真效果请用 `nx-studio-server`。
 
 ## 6. 相关文档
 
-- 本阶段报告：`P2_REPORT.md`
+- 本阶段报告：`P2_1_REPORT.md`（持久化/诊断/demo/发布）、`P2_REPORT.md`（Studio v2）
+- Demo 画廊：`../demos/README.md`（在线：<https://wmjxiaojun.github.io/nx-engine/>）
 - 设计基线：`../design/DESIGN_V4.md`（仓库内副本；工作区根也有同一份）
 - 契约：`../rfcs/0004-studio-operable-api.md`、`../rfcs/0005-local-llm-interface.md`
 - 后端：`../crates/nx_studio_server/README.md`；前端：`../apps/studio/README.md`；本地接口：`../crates/nx_llm_local/README.md`
