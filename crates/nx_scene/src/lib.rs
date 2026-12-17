@@ -17,6 +17,19 @@ pub const SCENE_SCHEMA_VERSION: u32 = 1;
 /// Maximum scene resolution accepted by validation.
 pub const MAX_IMAGE_DIMENSION: u32 = 8192;
 
+/// Maximum sampling rate of the baked runtime preview (frames per second).
+pub const RUNTIME_MAX_FPS: u32 = 12;
+/// Minimum runtime preview duration in seconds.
+pub const RUNTIME_MIN_DURATION_S: f32 = 1.0;
+/// Maximum runtime preview duration in seconds.
+pub const RUNTIME_MAX_DURATION_S: f32 = 4.0;
+/// Default preview sampling rate when a scene has no `runtime` block.
+pub const RUNTIME_DEFAULT_FPS: u32 = 8;
+/// Default preview duration when a scene has no `runtime` block.
+pub const RUNTIME_DEFAULT_DURATION_S: f32 = 2.0;
+/// Upper bound for angular speeds in `motion` (degrees per second).
+pub const MOTION_MAX_ANGULAR_SPEED_DEG_PER_S: f32 = 3600.0;
+
 fn default_version() -> u32 {
     SCENE_SCHEMA_VERSION
 }
@@ -61,8 +74,24 @@ fn default_scale() -> [f32; 3] {
     [1.0, 1.0, 1.0]
 }
 
+fn default_runtime_fps() -> u32 {
+    RUNTIME_DEFAULT_FPS
+}
+
+fn default_runtime_duration_s() -> f32 {
+    RUNTIME_DEFAULT_DURATION_S
+}
+
+fn default_orbit_speed() -> f32 {
+    30.0
+}
+
 fn is_zero() -> f32 {
     0.0
+}
+
+fn is_false(value: &bool) -> bool {
+    !*value
 }
 
 /// A complete scene document.
@@ -75,6 +104,14 @@ pub struct Scene {
     pub revision: u64,
     #[serde(default)]
     pub settings: RenderSettings,
+    /// Optional runtime preview configuration (baked motion preview).
+    ///
+    /// Presence of `runtime` or of any entity `motion` enables the Studio
+    /// "runtime preview" (Play/Pause/Step over pre-rendered frames). It does
+    /// not change the static render: at t = 0 every entity is exactly at its
+    /// authored transform.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub runtime: Option<RuntimeSettings>,
     #[serde(default)]
     pub entities: BTreeMap<String, Entity>,
     #[serde(default)]
@@ -87,6 +124,7 @@ impl Default for Scene {
             version: SCENE_SCHEMA_VERSION,
             revision: 0,
             settings: RenderSettings::default(),
+            runtime: None,
             entities: BTreeMap::new(),
             materials: BTreeMap::new(),
         }
@@ -202,6 +240,36 @@ impl Scene {
             }
         }
 
+        if let Some(runtime) = &self.runtime {
+            if !(1..=RUNTIME_MAX_FPS).contains(&runtime.fps) {
+                errors.push(
+                    SceneError::new(
+                        error_code::VALUE,
+                        format!(
+                            "runtime.fps must be in 1..={RUNTIME_MAX_FPS}, got {}",
+                            runtime.fps
+                        ),
+                    )
+                    .with_path("runtime.fps"),
+                );
+            }
+            if !runtime.duration_s.is_finite()
+                || runtime.duration_s < RUNTIME_MIN_DURATION_S
+                || runtime.duration_s > RUNTIME_MAX_DURATION_S
+            {
+                errors.push(
+                    SceneError::new(
+                        error_code::VALUE,
+                        format!(
+                            "runtime.duration_s must be finite and in {RUNTIME_MIN_DURATION_S}..={RUNTIME_MAX_DURATION_S}, got {}",
+                            runtime.duration_s
+                        ),
+                    )
+                    .with_path("runtime.duration_s"),
+                );
+            }
+        }
+
         for (id, entity) in &self.entities {
             if !is_valid_id(id) {
                 errors.push(
@@ -265,6 +333,52 @@ impl Scene {
                     )
                     .with_path(format!("entities.{id}.transform.scale")),
                 );
+            }
+
+            if let Some(motion) = &entity.motion {
+                let path = format!("entities.{id}.motion");
+                validate_vec3(
+                    &motion.spin_deg_per_s,
+                    true,
+                    false,
+                    &format!("{path}.spin_deg_per_s"),
+                    &mut errors,
+                );
+                for (index, speed) in motion.spin_deg_per_s.iter().enumerate() {
+                    if speed.is_finite() && speed.abs() > MOTION_MAX_ANGULAR_SPEED_DEG_PER_S {
+                        errors.push(
+                            SceneError::new(
+                                error_code::VALUE,
+                                format!(
+                                    "motion.spin_deg_per_s component must be within ±{MOTION_MAX_ANGULAR_SPEED_DEG_PER_S} deg/s"
+                                ),
+                            )
+                            .with_path(format!("{path}.spin_deg_per_s[{index}]")),
+                        );
+                    }
+                }
+                if let Some(orbit) = &motion.orbit {
+                    validate_vec3(
+                        &orbit.center,
+                        true,
+                        false,
+                        &format!("{path}.orbit.center"),
+                        &mut errors,
+                    );
+                    if !orbit.speed_deg_per_s.is_finite()
+                        || orbit.speed_deg_per_s.abs() > MOTION_MAX_ANGULAR_SPEED_DEG_PER_S
+                    {
+                        errors.push(
+                            SceneError::new(
+                                error_code::VALUE,
+                                format!(
+                                    "motion.orbit.speed_deg_per_s must be finite and within ±{MOTION_MAX_ANGULAR_SPEED_DEG_PER_S} deg/s"
+                                ),
+                            )
+                            .with_path(format!("{path}.orbit.speed_deg_per_s")),
+                        );
+                    }
+                }
             }
 
             if let Some(camera) = &entity.camera {
@@ -440,6 +554,44 @@ impl Scene {
             .map(|(id, entity)| (id.as_str(), entity))
     }
 
+    /// Runtime preview settings, or the defaults (8 fps, 2 s, loop) when the
+    /// scene has no `runtime` block. This does not validate the values; call
+    /// [`Scene::validate`] first for untrusted input.
+    pub fn runtime_settings(&self) -> RuntimeSettings {
+        self.runtime.clone().unwrap_or_default()
+    }
+
+    /// Preview sample times (`k / fps`, `k = 0..frame_count`) from the scene's
+    /// runtime block (or defaults). At `t = 0` the authored scene is unchanged.
+    pub fn preview_times(&self) -> Vec<f32> {
+        self.runtime_settings().sample_times()
+    }
+
+    /// True when at least one entity carries a `motion` block.
+    pub fn has_motion(&self) -> bool {
+        self.entities.values().any(|entity| entity.motion.is_some())
+    }
+
+    /// True when a runtime preview is meaningful: a `runtime` block exists or
+    /// some entity has `motion`.
+    pub fn supports_runtime_preview(&self) -> bool {
+        self.runtime.is_some() || self.has_motion()
+    }
+
+    /// Transform of entity `id` at `time_s` seconds of preview time, with its
+    /// `motion` applied on top of the authored transform. Returns `None` for an
+    /// unknown id.
+    ///
+    /// At `time_s == 0` the authored transform is returned unchanged. Unknown
+    /// motion values should have been rejected by [`Scene::validate`].
+    pub fn entity_transform_at(&self, id: &str, time_s: f32) -> Option<Transform> {
+        let entity = self.entities.get(id)?;
+        Some(match &entity.motion {
+            Some(motion) => motion.transform_at(&entity.transform, time_s),
+            None => entity.transform.clone(),
+        })
+    }
+
     /// Computes a semantic, deterministic diff between two scenes.
     pub fn diff(&self, other: &Scene) -> SceneDiff {
         let mut diff = SceneDiff::default();
@@ -447,6 +599,7 @@ impl Scene {
         diff.revision_after = other.revision;
         diff.version_changed = self.version != other.version;
         diff.settings_changed = self.settings != other.settings;
+        diff.runtime_changed = self.runtime != other.runtime;
 
         for id in self.entities.keys() {
             match other.entities.get(id) {
@@ -556,6 +709,122 @@ impl Default for RenderSettings {
     }
 }
 
+/// Runtime preview configuration (baked frames sampled at `fps` for
+/// `duration_s` seconds, looping when `loop` is true).
+///
+/// This is a preview/sampling contract, not a fixed-step game simulation:
+/// time values are `t = k / fps` for `k = 0..frame_count`, where
+/// `frame_count = ceil(duration_s * fps)` clamped to at least 2. At `t = 0`
+/// the scene is identical to its static authored state.
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct RuntimeSettings {
+    /// Frames sampled per second of preview time, in `1..=RUNTIME_MAX_FPS`.
+    #[serde(default = "default_runtime_fps")]
+    pub fps: u32,
+    /// Preview length in seconds, in `RUNTIME_MIN_DURATION_S..=RUNTIME_MAX_DURATION_S`.
+    #[serde(default = "default_runtime_duration_s")]
+    pub duration_s: f32,
+    /// Whether preview playback should loop.
+    #[serde(default = "default_true", rename = "loop")]
+    pub looping: bool,
+}
+
+impl Default for RuntimeSettings {
+    fn default() -> Self {
+        Self {
+            fps: default_runtime_fps(),
+            duration_s: default_runtime_duration_s(),
+            looping: true,
+        }
+    }
+}
+
+impl RuntimeSettings {
+    /// Number of frames sampled for this preview: `ceil(duration_s * fps)`,
+    /// clamped to at least 2. (Bounds are validated separately.)
+    pub fn frame_count(&self) -> u32 {
+        let frames = (self.duration_s.max(0.0) * self.fps as f32).ceil() as u32;
+        frames.max(2)
+    }
+
+    /// Sample times in seconds: `k / fps` for `k = 0..frame_count`.
+    pub fn sample_times(&self) -> Vec<f32> {
+        let fps = self.fps.max(1) as f32;
+        (0..self.frame_count())
+            .map(|k| k as f32 / fps)
+            .collect()
+    }
+}
+
+/// Deterministic motion applied on top of an entity's authored transform.
+///
+/// * `spin_deg_per_s` adds `spin * t` to `transform.rotation_euler_deg`
+///   (same YXZ Euler convention as the renderer).
+/// * `orbit` rotates the entity's authored XZ position around `orbit.center`
+///   by `orbit.speed_deg_per_s * t` degrees (Y is unchanged).
+///
+/// At `t = 0` both terms are zero, so `entity_transform_at(id, 0.0)` is
+/// exactly the authored transform.
+#[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct Motion {
+    /// Added angular velocity in degrees per second, per Euler axis (X, Y, Z).
+    #[serde(default, skip_serializing_if = "is_zero_vec")]
+    pub spin_deg_per_s: [f32; 3],
+    /// Optional circular orbit in the world XZ plane around a center.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub orbit: Option<Orbit>,
+}
+
+/// Circular orbit around a vertical (Y) axis through `center` in world XZ.
+///
+/// The radius is implicit: the distance between the entity's authored
+/// translation and `center` in the XZ plane. At `t = 0` the entity is at its
+/// authored position; positive `speed_deg_per_s` rotates it counter-clockwise
+/// when viewed from +Y (x → z for +90°).
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct Orbit {
+    /// World-space XZ center (Y is used only for its value; the orbit keeps the
+    /// entity's authored Y).
+    #[serde(default)]
+    pub center: [f32; 3],
+    /// Angular speed around the world Y axis, in degrees per second; default 30.
+    #[serde(default = "default_orbit_speed")]
+    pub speed_deg_per_s: f32,
+}
+
+impl Default for Orbit {
+    fn default() -> Self {
+        Self {
+            center: [0.0, 0.0, 0.0],
+            speed_deg_per_s: default_orbit_speed(),
+        }
+    }
+}
+
+impl Motion {
+    /// Evaluate this motion on `base` at `time_s` seconds. At `time_s == 0`
+    /// the authored transform is returned unchanged.
+    pub fn transform_at(&self, base: &Transform, time_s: f32) -> Transform {
+        let mut out = base.clone();
+        for (index, axis) in self.spin_deg_per_s.iter().enumerate() {
+            out.rotation_euler_deg[index] += axis * time_s;
+        }
+        if let Some(orbit) = &self.orbit {
+            let [x, y, z] = base.translation;
+            let [cx, _cy, cz] = orbit.center;
+            let angle = orbit.speed_deg_per_s.to_radians() * time_s;
+            let (sin, cos) = angle.sin_cos();
+            let dx = x - cx;
+            let dz = z - cz;
+            out.translation = [cx + dx * cos - dz * sin, y, cz + dx * sin + dz * cos];
+        }
+        out
+    }
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
 #[serde(deny_unknown_fields)]
 pub struct Entity {
@@ -574,6 +843,12 @@ pub struct Entity {
     pub light: Option<Light>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub mesh: Option<MeshRenderer>,
+    /// Optional deterministic motion for the baked runtime preview.
+    ///
+    /// At t = 0 the transform equals the authored `transform`; values describe
+    /// what happens as time advances. See [`Motion`] / [`Scene::entity_transform_at`].
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub motion: Option<Motion>,
     #[serde(default)]
     pub hidden: bool,
 }
@@ -588,6 +863,7 @@ impl Default for Entity {
             camera: None,
             light: None,
             mesh: None,
+            motion: None,
             hidden: false,
         }
     }
@@ -725,6 +1001,9 @@ pub struct SceneDiff {
     pub revision_after: u64,
     pub version_changed: bool,
     pub settings_changed: bool,
+    /// True when the optional `runtime` preview block changed.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub runtime_changed: bool,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub added_entities: Vec<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]

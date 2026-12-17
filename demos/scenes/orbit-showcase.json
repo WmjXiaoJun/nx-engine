@@ -1,0 +1,162 @@
+{
+  "version": 1,
+  "revision": 0,
+  "settings": {
+    "width": 640,
+    "height": 360,
+    "clear_color": [0.025, 0.035, 0.06],
+    "active_camera": "camera"
+  },
+  "runtime": {
+    "fps": 8,
+    "duration_s": 2.0,
+    "loop": true
+  },
+  "materials": {
+    "ground": {
+      "base_color": [0.13, 0.16, 0.21, 1.0],
+      "metallic": 0.15,
+      "roughness": 0.88
+    },
+    "red_metal": {
+      "base_color": [0.8, 0.17, 0.1, 1.0],
+      "metallic": 0.55,
+      "roughness": 0.32
+    },
+    "steel": {
+      "base_color": [0.68, 0.74, 0.82, 1.0],
+      "metallic": 0.92,
+      "roughness": 0.22
+    },
+    "ice": {
+      "base_color": [0.22, 0.52, 0.82, 1.0],
+      "metallic": 0.25,
+      "roughness": 0.3
+    },
+    "lamp_glow": {
+      "base_color": [1.0, 0.7, 0.3, 1.0],
+      "metallic": 0.0,
+      "roughness": 0.5,
+      "emissive": [2.4, 1.25, 0.35]
+    }
+  },
+  "entities": {
+    "sun": {
+      "description": "cool sky key light; sun target fixed at world origin",
+      "light": {
+        "type": "directional",
+        "color": [0.72, 0.82, 1.0],
+        "intensity": 6500.0
+      },
+      "transform": {
+        "rotation_euler_deg": [-48.0, 32.0, 0.0]
+      }
+    },
+    "camera": {
+      "description": "slow orbit around the stage; starts aimed at the origin",
+      "camera": {
+        "fov_deg": 48.0,
+        "near": 0.1,
+        "far": 200.0,
+        "active": true
+      },
+      "transform": {
+        "translation": [3.2, 1.65, 4.6],
+        "rotation_euler_deg": [-4.0, 34.8, 0.0]
+      },
+      "motion": {
+        "orbit": {"center": [0.0, 0.0, 0.0], "speed_deg_per_s": 90.0},
+        "spin_deg_per_s": [0.0, 90.0, 0.0]
+      }
+    },
+    "ground": {
+      "description": "dark stage floor",
+      "mesh": {
+        "primitive": "plane",
+        "material": "ground",
+        "cast_shadow": false
+      },
+      "transform": {
+        "translation": [0.0, 0.0, 0.0],
+        "scale": [14.0, 1.0, 14.0]
+      }
+    },
+    "hero_cube": {
+      "name": "Hero Cube",
+      "description": "spinning red metal cube",
+      "tags": ["hero", "editable", "motion"],
+      "mesh": {
+        "primitive": "cube",
+        "material": "red_metal",
+        "cast_shadow": true
+      },
+      "transform": {
+        "translation": [-0.2, 0.8, 0.0],
+        "rotation_euler_deg": [0.0, 20.0, 0.0],
+        "scale": [1.25, 1.25, 1.25]
+      },
+      "motion": {
+        "spin_deg_per_s": [0.0, 90.0, 0.0]
+      }
+    },
+    "steel_sphere": {
+      "name": "Orbiting Sphere",
+      "description": "steel sphere circling the stage",
+      "tags": ["motion"],
+      "mesh": {
+        "primitive": "sphere",
+        "material": "steel",
+        "cast_shadow": true
+      },
+      "transform": {
+        "translation": [1.95, 0.55, 0.3]
+      },
+      "motion": {
+        "orbit": {"center": [0.0, 0.0, 0.0], "speed_deg_per_s": 120.0},
+        "spin_deg_per_s": [25.0, 0.0, 0.0]
+      }
+    },
+    "ice_cube": {
+      "name": "Ice Cube",
+      "description": "blue cube drifting on an opposite orbit",
+      "tags": ["motion"],
+      "mesh": {
+        "primitive": "cube",
+        "material": "ice",
+        "cast_shadow": true
+      },
+      "transform": {
+        "translation": [-1.7, 0.55, -0.7],
+        "rotation_euler_deg": [0.0, -20.0, 0.0],
+        "scale": [0.8, 0.8, 0.8]
+      },
+      "motion": {
+        "orbit": {"center": [0.0, 0.0, 0.0], "speed_deg_per_s": -90.0},
+        "spin_deg_per_s": [0.0, -75.0, 0.0]
+      }
+    },
+    "lantern": {
+      "name": "Orbiting Lantern",
+      "description": "warm point light + emissive orb circling the stage",
+      "tags": ["motion", "light"],
+      "mesh": {
+        "primitive": "sphere",
+        "material": "lamp_glow",
+        "cast_shadow": false
+      },
+      "light": {
+        "type": "point",
+        "color": [1.0, 0.68, 0.36],
+        "intensity": 260.0,
+        "range": 9.0
+      },
+      "transform": {
+        "translation": [2.15, 1.45, 0.55],
+        "scale": [0.28, 0.28, 0.28]
+      },
+      "motion": {
+        "orbit": {"center": [0.0, 0.0, 0.0], "speed_deg_per_s": 120.0}
+      }
+    }
+  }
+}
