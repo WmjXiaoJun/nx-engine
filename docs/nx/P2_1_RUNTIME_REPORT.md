@@ -71,6 +71,7 @@
   - nx_scene 37（+5 runtime）、nx_commands 63（+12 runtime_set）、nx_llm_api 31、nx_llm_provider_openai 10、nx_image_diff 4、nx_gguf 107+1 ignored、nx_demo 21、nx_studio_server 118（+7）、nx_bevy_render 5+1 ignored。
   - `nx_llm_local` 仍仅 `cargo check`（接口占位，不做本地推理）。
 - `runtime-smoke.ps1` 62/62（真 GPU）、`smoke.ps1` 247/247、旧 browser E2E 58/58、Node mock smoke 158/158、runtime UI 走查 35/35（teammate）。
+- **GitHub Actions**：本次 runtime 推送后 `nx-ci`（run `50076930882`）在 GitHub 上 5/5 success —— 含 `nx_bevy_render` CPU tests（GPU 测试 ignored）与 158 条 Studio mock smoke；`wasm32` check 仍只覆盖 core/model crates。
 - 说明：一次组合 `cargo test` 出现过 provider 测试的瞬时失败（4 passed/6 failed），随后单包 5 次、组合两次均全绿；未复现（可能是并行构建/端口瞬态）。如需可在 CI 观察。
 - 未由 Lead 重跑：GPU ignored 测试（teammate 跑过 1 passed，14s）、runtime UI 35 条（teammate 跑过；Lead 复跑旧 E2E 58 + runtime API 62 + 截图确认 UI）。 
 - 未做：实时 60fps 渲染、物理/输入/动画 clip/骨骼、服务端运行状态机、wasm 运行时、CI 上 GPU 测试（GitHub runner 无 GPU；CI 只跑无 GPU 的 lib/集成测试与 wasm32 check）。

@@ -111,7 +111,7 @@ Latest verification (2026-12-17, Windows 11, Rust 1.97.1, RTX 3080 Ti / Vulkan):
 real server `smoke.ps1` **247/247**; real-GPU runtime preview `runtime-smoke.ps1` **62/62**; real backend × Studio headless Chrome E2E **58/58**;
 Node mock smoke **158/158**; runtime UI walkthrough **35/35** (teammate-run); demo gallery acceptance **42/42**; earlier real DeepSeek Studio live script **38/38** (teammate-run, DSH key; evidence under `out/studio/verify/`, not committed).
 Two real DeepSeek demo runs (Lead-run: `deepseek-flash` warm, `deepseek-v4-pro` cool; one paid request each) are in `demos/live-warm` and `demos/live-cool`.
-**GitHub Actions is now real:** `.github/workflows/nx.yml` ran on GitHub and passed all 5 jobs — Studio mock smoke, nx core tests (Ubuntu + Windows), nx Bevy integration tests (no GPU), and wasm32 check of the core/model crates (run `50054228554`). Upstream Bevy CI workflows were moved to `.github/bevy-workflows/` (inactive) so only NX CI runs. Bevy-engine wasm build + browser verification is still **not verified**.
+**GitHub Actions is now real:** `.github/workflows/nx.yml` runs on GitHub and passes all 5 jobs — Studio mock smoke (158 assertions), nx core tests (Ubuntu + Windows), nx Bevy integration tests (no GPU; includes `nx_studio_server --lib` and `nx_bevy_render` CPU tests), and wasm32 check of the core/model crates — latest runtime run `50076930882` (run `50054228554` was the first success). Upstream Bevy CI workflows were moved to `.github/bevy-workflows/` (inactive) so only NX CI runs. Bevy-engine wasm build + browser verification is still **not verified**.
 
 ---
 
