@@ -25,6 +25,9 @@ pub const DEFAULT_HOST: &str = "127.0.0.1";
 pub const DEFAULT_PORT: u16 = 4180;
 /// Default scene fixture, relative to the engine root.
 pub const DEFAULT_SCENE_REL: &str = "examples/nx/minimal_scene.json";
+
+/// Default project-state file, relative to the engine root (`out/studio/project_state.json`).
+pub const DEFAULT_STATE_FILE_REL: &str = "out/studio/project_state.json";
 /// Default model for the real DeepSeek provider (`NX_DEEPSEEK_MODEL` overrides).
 pub const DEFAULT_MODEL: &str = "deepseek-flash";
 /// Human label of the offline mock batch fixture.
@@ -135,6 +138,17 @@ pub struct Config {
     pub out_dir: PathBuf,
     /// Engine checkout root.
     pub engine_root: PathBuf,
+    /// Absolute path of the persisted project state (`--state-file`; default
+    /// `engine/out/studio/project_state.json`, independent of `--out-dir`).
+    pub state_file: PathBuf,
+    /// State file path shown in `/api/persistence`, `/api/state.persistence`
+    /// and logs (engine-relative when inside the checkout, else absolute).
+    pub state_file_label: String,
+    /// Auto-save/read project state (`--no-persist` disables both read and write).
+    pub persist: bool,
+    /// `--fresh`: ignore an existing state file and start from `--scene`
+    /// (the startup save overwrites the old state file unless `--no-persist`).
+    pub fresh: bool,
     /// Default model id when the real provider is active (`--model` / `NX_DEEPSEEK_MODEL`).
     pub model: String,
     /// Startup provider mode (key is redacted in `Debug`); drives DeepSeek readiness.
@@ -236,11 +250,24 @@ Real-engine backend for NX Studio v2 (apps/studio four-zone shell).
 
 options:
   --port <1-65535>       TCP port on 127.0.0.1 (default: $PORT or 4180; 4173 is reserved by an unrelated local service)
-  --scene <path>         initial scene JSON (default: examples/nx/minimal_scene.json)
+  --scene <path>         initial scene JSON, also the fallback if the state file is invalid (default: examples/nx/minimal_scene.json)
   --static-dir <dir>     directory with index.html/style.css/app.js (default: engine/apps/studio)
   --out-dir <dir>        render/artifact directory (default: engine/out/studio)
+  --state-file <path>    project state JSON for auto-save + resume (default: engine/out/studio/project_state.json;
+                         independent of --out-dir; relative paths resolve against cwd then the engine root)
+  --fresh                ignore an existing state file, start from --scene and overwrite it on startup
+  --no-persist           disable project-state persistence entirely: do NOT read/resume and do NOT write the state file
   --model <id>           default DeepSeek model id when DEEPSEEK_API_KEY is set (default: $NX_DEEPSEEK_MODEL or deepseek-flash)
   -h, --help             print this help
+
+project state (state file v1, default on):
+  On startup the server resumes from --state-file when it exists and is valid: current scene (with revision),
+  checkpoints (id/label/revision/generation/snapshot), audit log (last 200 entries), usage counters and the
+  selected model id. NOT persisted: the undo/redo stacks and the generation counter -- after a resume the
+  history is empty and generation restarts at 0; persisted model ids are restored only when still ready,
+  otherwise the default model is used (logged). A corrupt/incompatible state file is logged and ignored
+  (fallback to --scene; the startup save overwrites it). Auto-save (atomic temp+rename) runs after successful
+  apply/undo/redo/restore/checkpoint/model-switch/prompt and at startup; a failed save never fails the request.
 
 environment:
   DEEPSEEK_API_KEY       non-empty at startup -> DeepSeek models ready (default model deepseek/<--model>); unset/empty -> mock
@@ -249,6 +276,7 @@ environment:
 
 HTTP API (v2, loopback only):
   GET  /api/state  GET /api/scene  GET /api/models  GET /api/usage
+  GET  /api/persistence  GET /api/diagnostics
   POST /api/prompt  POST /api/apply  POST /api/undo  POST /api/redo
   POST /api/checkpoint  POST /api/restore  POST /api/model
   GET  /files/{before,after,diff}.png   GET / (studio static files)
@@ -309,6 +337,9 @@ pub fn parse_cli(args: &[String], env: &EnvInputs) -> Result<CliParse, String> {
     let mut static_flag: Option<String> = None;
     let mut out_flag: Option<String> = None;
     let mut model_flag: Option<String> = None;
+    let mut state_file_flag: Option<String> = None;
+    let mut fresh_flag = false;
+    let mut no_persist_flag = false;
 
     let mut index = 0;
     while index < args.len() {
@@ -317,11 +348,19 @@ pub fn parse_cli(args: &[String], env: &EnvInputs) -> Result<CliParse, String> {
             "--scene" => scene_flag = Some(take_value(args, &mut index, "--scene")?),
             "--static-dir" => static_flag = Some(take_value(args, &mut index, "--static-dir")?),
             "--out-dir" => out_flag = Some(take_value(args, &mut index, "--out-dir")?),
+            "--state-file" => state_file_flag = Some(take_value(args, &mut index, "--state-file")?),
+            "--fresh" => fresh_flag = true,
+            "--no-persist" => no_persist_flag = true,
             "--model" => model_flag = Some(take_value(args, &mut index, "--model")?),
             "-h" | "--help" => return Ok(CliParse::Help),
             other => return Err(format!("unknown argument `{other}`")),
         }
         index += 1;
+    }
+    if let Some(raw) = &state_file_flag {
+        if raw.trim().is_empty() {
+            return Err("--state-file requires a non-empty path".to_string());
+        }
     }
 
     let engine_root = engine_root();
@@ -373,6 +412,19 @@ pub fn parse_cli(args: &[String], env: &EnvInputs) -> Result<CliParse, String> {
         None => engine_root.join("out").join("studio"),
     };
 
+    // Project state file: default engine/out/studio/project_state.json (fixed,
+    // independent of --out-dir so the workspace survives render-dir overrides).
+    let state_file = match state_file_flag.as_deref().map(str::trim).filter(|value| !value.is_empty()) {
+        Some(raw) => resolve_input_path(raw, &engine_root),
+        None => engine_root.join("out").join("studio").join(crate::persistence::STATE_FILE_NAME),
+    };
+    let state_file_label = match state_file.strip_prefix(&engine_root) {
+        Ok(relative) => relative.to_string_lossy().replace('\\', "/"),
+        Err(_) => state_file.to_string_lossy().replace('\\', "/"),
+    };
+    let persist = !no_persist_flag;
+    let fresh = fresh_flag;
+
     // Model: --model > NX_DEEPSEEK_MODEL > deepseek-flash.
     let model = model_flag
         .as_deref()
@@ -403,6 +455,10 @@ pub fn parse_cli(args: &[String], env: &EnvInputs) -> Result<CliParse, String> {
         static_dir,
         out_dir,
         engine_root,
+        state_file,
+        state_file_label,
+        persist,
+        fresh,
         model,
         provider,
     }))
@@ -530,5 +586,54 @@ mod tests {
         assert!(config.static_dir.ends_with("apps/studio"));
         let error = parse_cli(&argv(&["--static-dir", "does/not/exist"]), &EnvInputs::default()).unwrap_err();
         assert!(error.contains("--static-dir is not a directory"));
+    }
+
+    #[test]
+    fn persistence_defaults_and_flags() {
+        // Default: enabled, resume-capable, default state file under engine/out/studio.
+        let config = run(&[], &EnvInputs::default());
+        assert!(config.persist);
+        assert!(!config.fresh);
+        assert_eq!(config.state_file, config.engine_root.join("out/studio/project_state.json"));
+        assert_eq!(config.state_file_label, "out/studio/project_state.json");
+        assert_eq!(config.state_file.file_name().expect("file name"), "project_state.json");
+
+        // --fresh only ignores the existing file; persistence stays enabled.
+        let config = run(&["--fresh"], &EnvInputs::default());
+        assert!(config.persist);
+        assert!(config.fresh);
+
+        // --no-persist disables persistence; --fresh may be combined with it.
+        let config = run(&["--no-persist"], &EnvInputs::default());
+        assert!(!config.persist);
+        assert!(!config.fresh);
+        let config = run(&["--fresh", "--no-persist"], &EnvInputs::default());
+        assert!(!config.persist);
+        assert!(config.fresh);
+
+        // --state-file resolves relative paths against the engine root when the
+        // file does not exist yet (fresh/isolated runs) and labels it relatively.
+        let config = run(
+            &["--state-file", "out/studio/_unit_tests/custom_state.json"],
+            &EnvInputs::default(),
+        );
+        assert_eq!(config.state_file, config.engine_root.join("out/studio/_unit_tests/custom_state.json"));
+        assert_eq!(config.state_file_label, "out/studio/_unit_tests/custom_state.json");
+
+        // An absolute state file outside the engine root keeps its absolute label.
+        let outside = std::env::temp_dir().join("nx_studio_state_test_never_created.json");
+        let config = run(&["--state-file", &outside.to_string_lossy()], &EnvInputs::default());
+        assert_eq!(config.state_file, outside);
+        assert_eq!(config.state_file_label, outside.to_string_lossy().replace('\\', "/"));
+
+        // --state-file needs a value; an empty value is rejected.
+        assert!(parse_cli(&argv(&["--state-file"]), &EnvInputs::default()).is_err());
+        let error = parse_cli(&argv(&["--state-file", "  "]), &EnvInputs::default()).unwrap_err();
+        assert!(error.contains("--state-file requires a non-empty path"));
+
+        // The usage text documents the new options and endpoints.
+        for needle in ["--state-file", "--fresh", "--no-persist", "/api/persistence", "/api/diagnostics", "state file v1"] {
+            assert!(USAGE.contains(needle), "usage is missing {needle}");
+        }
     }
 }

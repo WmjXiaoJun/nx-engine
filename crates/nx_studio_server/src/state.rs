@@ -49,6 +49,7 @@ use crate::config::{
 use crate::error::StudioError;
 use crate::media;
 use crate::models::{self, ModelInfo};
+use crate::persistence::{self, PersistedCheckpoint, PersistedState, PersistenceInfo, STATE_VERSION};
 use crate::prompt::{diff_brief, short_op_label, truncate_chars};
 use crate::usage::UsageTotals;
 
@@ -93,7 +94,11 @@ fn civil_from_days(days: i64) -> (i64, u32, u32) {
 // ── audit log ────────────────────────────────────────────────────────────────
 
 /// One audit-log entry (`GET /api/state` → `log`, time-ascending).
-#[derive(Clone, Debug, serde::Serialize)]
+///
+/// `Deserialize` is derived so the last [`LOG_LIMIT`] entries can be persisted
+/// in the project state file and restored on startup; all optional fields are
+/// skipped when `None` and default to `None` when missing from older files.
+#[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
 pub struct LogEntry {
     /// Monotonic sequence number (starts at 1).
     pub seq: u64,
@@ -535,6 +540,17 @@ pub struct StudioState {
     pub checkpoint_seq: u64,
     /// Session usage counters (`/api/usage`).
     pub usage: UsageTotals,
+    /// Number of redo steps currently available. `SceneStore` has no public
+    /// redo-depth getter, so it is tracked alongside the real history calls:
+    /// +1 per undo, -1 per redo, reset to 0 by apply/restore/resume.
+    pub redo_depth: usize,
+    /// Project-state persistence bookkeeping (`/api/persistence`,
+    /// `/api/state.persistence`, `/api/diagnostics`).
+    pub persistence: PersistenceInfo,
+    /// Error responses returned since start (diagnostics only, not persisted).
+    pub errors_total: u64,
+    /// Summary of the most recent error response (diagnostics only).
+    pub last_error: Option<Value>,
 }
 
 impl StudioState {
@@ -543,6 +559,7 @@ impl StudioState {
         store.set_undo_limit(UNDO_LIMIT);
         let started_at_iso = iso8601_now();
         let selected_model_id = config.default_model_id();
+        let persistence = PersistenceInfo::new(&config);
         let mut state = Self {
             store,
             log: Vec::new(),
@@ -563,25 +580,39 @@ impl StudioState {
             checkpoints: Vec::new(),
             checkpoint_seq: 0,
             usage: UsageTotals::default(),
+            redo_depth: 0,
+            persistence,
+            errors_total: 0,
+            last_error: None,
         };
-        let revision = state.store.revision();
-        let generation = state.store.generation();
-        let entities = state.store.scene().entities.len();
-        let materials = state.store.scene().materials.len();
-        state.add_log(
+        let source = format!("已加载 {}", state.config.scene_label);
+        state.log_startup(&source);
+        state
+    }
+
+    /// Appends the three startup audit entries (`studio.start`, `studio.mode`,
+    /// `studio.models`) describing the current store / model selection.
+    ///
+    /// `source` says where the initial state came from: `已加载 <scene>` for a
+    /// scene start, or `已从状态文件恢复（<path>）` after a successful resume.
+    fn log_startup(&mut self, source: &str) {
+        let revision = self.store.revision();
+        let generation = self.store.generation();
+        let entities = self.store.scene().entities.len();
+        let materials = self.store.scene().materials.len();
+        self.add_log(
             LogEntry::new(
                 "info",
                 "studio.start",
                 format!(
-                    "NX Studio engine server (v2) 启动：已加载 {}（revision {revision} · generation {generation}，{entities} 实体 / {materials} 材质）。",
-                    state.config.scene_label
+                    "NX Studio engine server (v2) 启动：{source}（revision {revision} · generation {generation}，{entities} 实体 / {materials} 材质）。"
                 ),
             )
             .with_revision(revision)
             .with_generation(generation),
         );
 
-        let model = state.current_model_info();
+        let model = self.current_model_info();
         let mode_message = if model.provider == "deepseek" {
             format!(
                 "运行模式：live — 当前模型 {}（provider deepseek / model {}）；DEEPSEEK_API_KEY 已设置，密钥只在进程内存中用于请求，不落盘、不打印。",
@@ -593,7 +624,7 @@ impl StudioState {
                 crate::mock_provider::MOCK_MODEL_ID
             )
         };
-        state.add_log(
+        self.add_log(
             LogEntry::new(
                 "info",
                 "studio.mode",
@@ -606,7 +637,7 @@ impl StudioState {
             .with_provider(&model.provider, &model.model),
         );
 
-        let entries = models::catalog(&state.config);
+        let entries = models::catalog(&self.config);
         let ids_with = |status: &str| -> String {
             let ids: Vec<&str> = entries
                 .iter()
@@ -619,7 +650,7 @@ impl StudioState {
                 ids.join(", ")
             }
         };
-        state.add_log(
+        self.add_log(
             LogEntry::new(
                 "info",
                 "studio.models",
@@ -628,13 +659,12 @@ impl StudioState {
                     ids_with(models::STATUS_READY),
                     ids_with(models::STATUS_NOT_CONFIGURED),
                     ids_with(models::STATUS_INTERFACE_ONLY),
-                    state.selected_model_id
+                    self.selected_model_id
                 ),
             )
             .with_revision(revision)
             .with_generation(generation),
         );
-        state
     }
 
     /// Appends an audit entry (assigning `seq` and `at`) and trims to [`LOG_LIMIT`].
@@ -647,6 +677,376 @@ impl StudioState {
             let overflow = self.log.len() - LOG_LIMIT;
             self.log.drain(0..overflow);
         }
+    }
+
+    // ── project-state persistence (P2-1: state file v1) ──────────────────────
+
+    /// Applies the startup persistence policy. Call **once** at startup, after
+    /// `StudioState::new` and before [`Self::bootstrap`]; the caller then does
+    /// one startup save (`persist_now("startup")`).
+    ///
+    /// * `--no-persist`: nothing is read or written; logs `persistence.disabled`.
+    /// * `--fresh`: the existing file is ignored; logs `persistence.fresh`; the
+    ///   startup save overwrites it.
+    /// * file missing: start from `--scene`; logs `persistence.start`.
+    /// * file valid: [`Self::apply_persisted`] (scene → store with revision
+    ///   kept, checkpoints, last-200 log, usage, model id when still ready;
+    ///   generation resets to 0 and undo/redo stay empty) + `persistence.resumed`.
+    /// * file unreadable/invalid: logs `persistence.load_failed` (warn) with the
+    ///   reason, keeps the `--scene` store; the startup save overwrites it.
+    pub fn init_persistence(&mut self) {
+        let config = self.config.clone();
+        self.persistence.enabled = config.persist;
+        self.persistence.path = config.state_file.clone();
+        self.persistence.path_label = config.state_file_label.clone();
+        self.persistence.last_load_error = None;
+        if !config.persist {
+            self.persistence.resumed_on_start = false;
+            self.persistence.saved_at = None;
+            self.persistence
+                .set_base_note("持久化已禁用（--no-persist）：不读取、不写入 state 文件；generation 与 undo/redo 栈始终不持久化。");
+            let path_label = self.persistence.path_label.clone();
+            self.add_log(LogEntry::new(
+                "info",
+                "persistence.disabled",
+                format!(
+                    "持久化已禁用（--no-persist）：不读取、不写入 state 文件（{path_label}）；本次从 --scene 开始，退出后不保留更改。"
+                ),
+            ));
+            return;
+        }
+        if config.fresh {
+            self.persistence.resumed_on_start = false;
+            self.persistence
+                .set_base_note("已启用自动保存；--fresh：忽略已有状态并从 --scene 开始、启动时覆盖 state 文件；不恢复 generation 与 undo/redo 栈（generation 从 0、历史清空）。");
+            let path_label = self.persistence.path_label.clone();
+            self.add_log(LogEntry::new(
+                "info",
+                "persistence.fresh",
+                format!(
+                    "已按 --fresh 忽略已有 state 文件（{path_label}），从 --scene 开始；启动保存会覆盖旧状态（若 --no-persist 则不写）。未恢复 generation 与 undo/redo 栈（generation 从 0、历史清空）。"
+                ),
+            ));
+            return;
+        }
+        if !self.persistence.exists() {
+            self.persistence.resumed_on_start = false;
+            self.persistence
+                .set_base_note("已启用自动保存；未找到 state 文件，从 --scene 开始并在启动时写入；不恢复 generation 与 undo/redo 栈（generation 从 0、历史清空）。");
+            let path_label = self.persistence.path_label.clone();
+            self.add_log(LogEntry::new(
+                "info",
+                "persistence.start",
+                format!(
+                    "未找到 state 文件（{path_label}）；从 --scene 开始，并将在启动时写入初始状态（自动保存已启用；generation 与 undo/redo 栈不持久化）。"
+                ),
+            ));
+            return;
+        }
+        match persistence::load_state(&config.state_file) {
+            Ok(persisted) => self.apply_persisted(persisted),
+            Err(reason) => {
+                let short = truncate_chars(&reason, 240);
+                let path_label = self.persistence.path_label.clone();
+                let revision = self.store.revision();
+                let generation = self.store.generation();
+                self.persistence.resumed_on_start = false;
+                self.persistence.last_load_error = Some(short.clone());
+                self.persistence
+                    .set_base_note("已启用自动保存；state 文件无法恢复，已回退到 --scene（启动保存会覆盖旧文件）；不恢复 generation 与 undo/redo 栈（generation 从 0、历史清空）。");
+                self.add_log(
+                    LogEntry::new(
+                        "warn",
+                        "persistence.load_failed",
+                        format!(
+                            "state 文件（{path_label}）无法恢复：{short}；已回退到 --scene（revision {revision}）继续启动。自动保存已启用时，下一次启动保存会覆盖损坏的旧文件；未恢复 generation 与 undo/redo 栈。"
+                        ),
+                    )
+                    .with_revision(revision)
+                    .with_generation(generation),
+                );
+            }
+        }
+    }
+
+    /// Replaces the in-memory state with a validated persisted snapshot:
+    /// store rebuilt from the persisted scene (its `revision` kept, `generation`
+    /// = 0, undo/redo empty), checkpoints with their original ids, the trimmed
+    /// audit log, usage, and the model id when it is still a `ready` catalog
+    /// entry (else the default model + a `persistence.model_fallback` warning).
+    fn apply_persisted(&mut self, persisted: PersistedState) {
+        let path_label = self.persistence.path_label.clone();
+        let revision = persisted.scene.revision;
+        // `normalize_and_validate` already validated the scene; rebuild the
+        // store from it: revision preserved, generation starts at 0, history empty.
+        let mut store = SceneStore::new(persisted.scene);
+        store.set_undo_limit(UNDO_LIMIT);
+        self.store = store;
+        self.redo_depth = 0;
+        self.usage = persisted.usage;
+        self.log = persisted.log; // already trimmed to the last LOG_LIMIT entries
+        self.log_seq = self
+            .log
+            .iter()
+            .map(|entry| entry.seq)
+            .max()
+            .unwrap_or(0)
+            .max(self.log.len() as u64);
+        let restored_log_len = self.log.len();
+        self.checkpoints = persisted
+            .checkpoints
+            .into_iter()
+            .map(|checkpoint| Checkpoint {
+                id: checkpoint.id,
+                label: checkpoint.label,
+                revision: checkpoint.revision,
+                generation: checkpoint.generation,
+                scene: checkpoint.scene,
+            })
+            .collect();
+        while self.checkpoints.len() > CHECKPOINT_LIMIT {
+            self.checkpoints.remove(0);
+        }
+        self.checkpoint_seq = self
+            .checkpoints
+            .iter()
+            .filter_map(|checkpoint| {
+                checkpoint
+                    .id
+                    .strip_prefix("cp-")
+                    .and_then(|number| number.parse::<u64>().ok())
+            })
+            .max()
+            .unwrap_or(0);
+        let checkpoint_count = self.checkpoints.len();
+        let usage_requests = self.usage.requests;
+
+        // Model id: restore only when the catalog entry is still ready.
+        let persisted_model_id = persisted.model_id;
+        let entries = models::catalog(&self.config);
+        let fallback_reason = match models::find(&entries, &persisted_model_id) {
+            Some(entry) if entry.status == models::STATUS_READY => None,
+            Some(entry) => Some(format!("status={}", entry.status)),
+            None => Some("不在当前模型目录中".to_string()),
+        };
+        let fallback = if fallback_reason.is_some() {
+            let default_id = self.config.default_model_id();
+            Some((persisted_model_id.clone(), default_id))
+        } else {
+            None
+        };
+        self.selected_model_id = match &fallback {
+            Some((_, default_id)) => default_id.clone(),
+            None => persisted_model_id.clone(),
+        };
+        self.persistence.resumed_on_start = true;
+        self.persistence.saved_at = Some(persisted.saved_at);
+        self.persistence.last_load_error = None;
+
+        self.log_startup(&format!("已从状态文件恢复（{path_label}）"));
+        self.add_log(
+            LogEntry::new(
+                "info",
+                "persistence.resumed",
+                format!(
+                    "已从 state 文件 {path_label} 恢复：scene revision {revision}（generation 重置为 0）、checkpoints {checkpoint_count} 个（原 id 保留）、审计日志 {restored_log_len} 条（保留最近 ≤{LOG_LIMIT} 条）、usage.requests {usage_requests}、模型 {}；未恢复 undo/redo 栈与 generation（历史清空）。",
+                    self.selected_model_id
+                ),
+            )
+            .with_revision(revision)
+            .with_generation(0),
+        );
+        if let Some((old_id, default_id)) = fallback {
+            self.persistence.set_base_note(format!(
+                "已启用自动保存；启动时从 state 文件恢复场景（含 revision）、检查点、审计日志、usage；未恢复 generation 与 undo/redo 栈（generation 从 0、历史清空）；持久化模型 `{old_id}` 不可用，已回退到默认模型 `{default_id}`。"
+            ));
+            let reason = fallback_reason.unwrap_or_else(|| "not ready".to_string());
+            let provider = self.current_model_info().provider;
+            self.add_log(
+                LogEntry::new(
+                    "warn",
+                    "persistence.model_fallback",
+                    format!(
+                        "持久化模型 `{old_id}` 当前不可用（{reason}）；已回退到默认模型 `{default_id}`（provider {provider}）。"
+                    ),
+                )
+                .with_revision(revision)
+                .with_generation(0),
+            );
+        } else {
+            self.persistence.set_base_note(
+                "已启用自动保存；启动时从 state 文件恢复场景（含 revision）、检查点、审计日志（最近 200 条）、usage 与模型选择；不恢复 generation 与 undo/redo 栈（generation 从 0、历史清空）。",
+            );
+        }
+    }
+
+    /// Serializes the persistable state and writes it atomically (temp file +
+    /// rename). Best effort: never panics and a failed save does **not** undo a
+    /// committed request. On failure the error is recorded on the persistence
+    /// summary (`last_save_error`, reflected in the note) and a
+    /// `persistence.save_failed` audit entry is appended; the next successful
+    /// save clears the error. Returns whether the save succeeded; no-op (false)
+    /// with `--no-persist`.
+    pub fn persist_now(&mut self, trigger: &str) -> bool {
+        if !self.persistence.enabled {
+            return false;
+        }
+        let saved_at = iso8601_now();
+        let state = PersistedState {
+            state_version: STATE_VERSION,
+            saved_at: saved_at.clone(),
+            server_version: Some(SERVER_VERSION.to_string()),
+            api_version: Some(API_VERSION),
+            model_id: self.selected_model_id.clone(),
+            scene: self.store.scene().clone(),
+            checkpoints: self
+                .checkpoints
+                .iter()
+                .map(|checkpoint| PersistedCheckpoint {
+                    id: checkpoint.id.clone(),
+                    label: checkpoint.label.clone(),
+                    revision: checkpoint.revision,
+                    generation: checkpoint.generation,
+                    scene: checkpoint.scene.clone(),
+                })
+                .collect(),
+            log: self.log.clone(),
+            usage: self.usage.clone(),
+        };
+        match persistence::save_state_atomic(&self.persistence.path, &state) {
+            Ok(()) => {
+                self.persistence.saved_at = Some(saved_at);
+                self.persistence.save_count += 1;
+                self.persistence.last_save_error = None;
+                true
+            }
+            Err(error) => {
+                let short = truncate_chars(&error, 240);
+                let path_label = self.persistence.path_label.clone();
+                let revision = self.store.revision();
+                let generation = self.store.generation();
+                self.persistence.last_save_error = Some(short.clone());
+                self.add_log(
+                    LogEntry::new(
+                        "error",
+                        "persistence.save_failed",
+                        format!(
+                            "自动保存失败（触发：{trigger} → {path_label}）：{short}；已成功的内存状态不受影响，后续操作会重试保存。"
+                        ),
+                    )
+                    .with_revision(revision)
+                    .with_generation(generation),
+                );
+                false
+            }
+        }
+    }
+
+    /// `GET /api/persistence` response: the state summary + `exists` + diagnostic extras.
+    pub fn persistence_json(&self) -> Value {
+        self.persistence.detail_json()
+    }
+
+    /// `GET /api/diagnostics` response: minimal, secret-free runtime diagnostics.
+    pub fn diagnostics_json(&self) -> Value {
+        let model = self.current_model_info();
+        let entries = models::catalog(&self.config);
+        let model_status = models::find(&entries, &self.selected_model_id)
+            .map(|entry| entry.status.clone())
+            .unwrap_or_else(|| "unknown".to_string());
+        let scene = self.store.scene();
+        let uptime_ms = (self.started_at.elapsed().as_secs_f64() * 1000.0).round() as u64;
+        json!({
+            "server_version": SERVER_VERSION,
+            "api_version": API_VERSION,
+            "contract": CONTRACT,
+            "pid": std::process::id(),
+            "uptime_ms": uptime_ms,
+            "started_at": self.started_at_iso,
+            "build": {
+                "profile": if cfg!(debug_assertions) { "debug" } else { "release" },
+                "debug_assertions": cfg!(debug_assertions),
+            },
+            "os": std::env::consts::OS,
+            "arch": std::env::consts::ARCH,
+            "scene": {
+                "path": self.config.scene_label,
+                "revision": self.store.revision(),
+                "generation": self.store.generation(),
+                "entities": scene.entities.len(),
+                "materials": scene.materials.len(),
+                "resolution": {"width": scene.settings.width, "height": scene.settings.height},
+            },
+            "state_file": {
+                "path": self.persistence.path_label,
+                "enabled": self.persistence.enabled,
+                "exists": self.persistence.exists(),
+                "resumed_on_start": self.persistence.resumed_on_start,
+                "saved_at": self.persistence.saved_at,
+                "save_count": self.persistence.save_count,
+                "last_save_error": self.persistence.last_save_error,
+                "last_load_error": self.persistence.last_load_error,
+            },
+            "resumed_on_start": self.persistence.resumed_on_start,
+            "persistence": self.persistence.detail_json(),
+            "model": {
+                "id": model.id,
+                "provider": model.provider,
+                "model": model.model,
+                "mode": model.mode,
+                "status": model_status,
+                "ready": model_status == models::STATUS_READY,
+            },
+            "history": {
+                "can_undo": self.store.can_undo(),
+                "can_redo": self.store.can_redo(),
+                "undo_depth": self.store.undo_depth(),
+                "redo_depth": self.redo_depth,
+                "undo_limit": UNDO_LIMIT,
+            },
+            "checkpoint_count": self.checkpoints.len(),
+            "checkpoint_limit": CHECKPOINT_LIMIT,
+            "usage": self.usage.to_json(),
+            "timings": {
+                "last_apply_ms": self.last_apply_ms,
+                "last_undo_ms": self.last_undo_ms,
+                "last_redo_ms": self.last_redo_ms,
+                "last_restore_ms": self.last_restore_ms,
+                "last_render_ms": self.last_render_ms,
+                "applies": self.applies,
+                "undos": self.undos,
+                "redos": self.redos,
+                "restores": self.restores,
+            },
+            "errors": {
+                "total": self.errors_total,
+                "last": self.last_error,
+            },
+            "paths": {
+                "out_dir": self.config.engine_relative(&self.config.out_dir),
+                "static_dir": self.config.engine_relative(&self.config.static_dir),
+                "engine_root": "engine/",
+            },
+            "notes": [
+                "generation 与 undo/redo 栈不持久化：重启后 generation 从 0、历史栈为空。",
+                "持久化内容：scene（含 revision）、checkpoints（id/label/revision/generation/snapshot）、审计日志最近 200 条、usage、选中的模型 id、saved_at、state_version=1。",
+                "模型 id 只在对应条目 ready 时恢复，否则回退默认模型并记 persistence.model_fallback 日志。",
+                "检查点恢复原 id；新检查点从最大 cp-N 继续且跳过已占用 id。",
+            ],
+        })
+    }
+
+    /// Records one error response for `/api/diagnostics` (in-memory only; never
+    /// appended to the audit log and never persisted).
+    pub fn record_error(&mut self, status: u16, code: &str, message: &str, path: Option<&str>) {
+        self.errors_total += 1;
+        self.last_error = Some(json!({
+            "at": iso8601_now(),
+            "status": status,
+            "code": code,
+            "message": truncate_chars(message, 200),
+            "path": path,
+        }));
     }
 
     /// Model facts for the currently selected model.
@@ -669,9 +1069,15 @@ impl StudioState {
         self.usage.to_json()
     }
 
-    /// Records one `/api/prompt` request against the usage counters.
+    /// Records one `/api/prompt` request against the usage counters and
+    /// auto-saves the state so usage survives a restart.
+    ///
+    /// A successful save adds no audit entry: `/api/prompt` still never changes
+    /// the scene, revision, generation, log, undo/redo or checkpoints. Only a
+    /// failed save appends `persistence.save_failed` (and never fails the prompt).
     pub fn record_prompt_usage(&mut self, attempts: usize, tokens: &UsageTotals) {
         self.usage.record_request(attempts, tokens);
+        self.persist_now("prompt");
     }
 
     /// Builds `GET /api/state` from the live store and in-memory state.
@@ -693,6 +1099,7 @@ impl StudioState {
             "checkpoints": self.checkpoints.iter().map(Checkpoint::summary_json).collect::<Vec<_>>(),
             "checkpoint_limit": CHECKPOINT_LIMIT,
             "usage": self.usage.to_json(),
+            "persistence": self.persistence.summary_json(),
             "metrics": {
                 "applies": self.applies,
                 "undos": self.undos,
@@ -723,6 +1130,10 @@ impl StudioState {
                 "render": "nx_bevy_render (child process) + nx_image_diff",
                 "out_dir": self.config.engine_relative(&self.config.out_dir),
                 "static_dir": self.config.engine_relative(&self.config.static_dir),
+            },
+            "links": {
+                "persistence": "/api/persistence",
+                "diagnostics": "/api/diagnostics",
             },
         })
     }
@@ -867,11 +1278,22 @@ impl StudioState {
     }
 
     /// Handles `POST /api/apply`: validate + render first, then commit.
+    ///
+    /// A committed apply clears the redo stack and is auto-saved. The save also
+    /// runs on the "committed but artifact swap failed" error path (state moved
+    /// even though the request returned an error); validation/CAS/render errors
+    /// leave the store untouched and do not save.
     pub fn apply_batch(&mut self, request: ApplyRequest) -> Result<Value, StudioError> {
         let config = self.config.clone();
+        let revision_before = self.store.revision();
+        let generation_before = self.store.generation();
         let result = self.apply_batch_inner(request, &config);
         if result.is_err() {
             cleanup_pending(&config);
+        }
+        if self.store.revision() != revision_before || self.store.generation() != generation_before {
+            self.redo_depth = 0;
+            self.persist_now("apply");
         }
         result
     }
@@ -1027,20 +1449,33 @@ impl StudioState {
 
     /// Handles `POST /api/undo` (see [`Self::navigate_history`]).
     pub fn undo(&mut self) -> Result<Value, StudioError> {
-        let config = self.config.clone();
-        let result = self.navigate_history(HistoryKind::Undo, &config);
-        if result.is_err() {
-            cleanup_pending(&config);
-        }
-        result
+        self.history_wrapper(HistoryKind::Undo)
     }
 
     /// Handles `POST /api/redo` (same response shape as undo; `store.redo()`).
     pub fn redo(&mut self) -> Result<Value, StudioError> {
+        self.history_wrapper(HistoryKind::Redo)
+    }
+
+    /// Runs a history step and, when it committed, tracks the redo depth and
+    /// auto-saves the state (including the "committed but artifact swap failed"
+    /// error path; empty-stack/render errors leave the state untouched).
+    fn history_wrapper(&mut self, kind: HistoryKind) -> Result<Value, StudioError> {
         let config = self.config.clone();
-        let result = self.navigate_history(HistoryKind::Redo, &config);
+        let is_undo = matches!(kind, HistoryKind::Undo);
+        let revision_before = self.store.revision();
+        let generation_before = self.store.generation();
+        let result = self.navigate_history(kind, &config);
         if result.is_err() {
             cleanup_pending(&config);
+        }
+        if self.store.revision() != revision_before || self.store.generation() != generation_before {
+            if is_undo {
+                self.redo_depth += 1;
+            } else {
+                self.redo_depth = self.redo_depth.saturating_sub(1);
+            }
+            self.persist_now(if is_undo { "undo" } else { "redo" });
         }
         result
     }
@@ -1194,8 +1629,14 @@ impl StudioState {
     pub fn create_checkpoint(&mut self, request: CheckpointRequest) -> Value {
         let revision = self.store.revision();
         let generation = self.store.generation();
-        self.checkpoint_seq += 1;
-        let id = format!("cp-{}", self.checkpoint_seq);
+        // Continue after the highest restored `cp-N`, skipping any occupied id.
+        let id = loop {
+            self.checkpoint_seq += 1;
+            let candidate = format!("cp-{}", self.checkpoint_seq);
+            if !self.checkpoints.iter().any(|checkpoint| checkpoint.id == candidate) {
+                break candidate;
+            }
+        };
         let label = request
             .label
             .unwrap_or_else(|| format!("rev {revision} · gen {generation}"));
@@ -1230,6 +1671,8 @@ impl StudioState {
             .with_generation(generation)
             .with_checkpoint(&id),
         );
+        // A checkpoint is persisted immediately so it survives a restart.
+        self.persist_now("checkpoint");
 
         let state_only = self.state_json();
         let mut response = state_only.clone();
@@ -1246,11 +1689,20 @@ impl StudioState {
     /// Handles `POST /api/restore`: commit a checkpoint snapshot through
     /// `SceneStore::restore` (revision = current + 1, generation + 1, redo
     /// cleared, previous state undoable) and refresh the render artifacts.
+    ///
+    /// A committed restore clears the redo stack and is auto-saved (also on
+    /// the committed-but-artifact-swap-failed error path).
     pub fn restore(&mut self, checkpoint_id: &str) -> Result<Value, StudioError> {
         let config = self.config.clone();
+        let revision_before = self.store.revision();
+        let generation_before = self.store.generation();
         let result = self.restore_inner(checkpoint_id, &config);
         if result.is_err() {
             cleanup_pending(&config);
+        }
+        if self.store.revision() != revision_before || self.store.generation() != generation_before {
+            self.redo_depth = 0;
+            self.persist_now("restore");
         }
         result
     }
@@ -1414,6 +1866,8 @@ impl StudioState {
                 .with_generation(generation)
                 .with_provider(&info.provider, &info.model),
             );
+            // Persist the selected model id (restored on resume only if still ready).
+            self.persist_now("model.switch");
         }
         Ok(self.models_json())
     }
@@ -1451,7 +1905,11 @@ mod tests {
     }
 
     fn state_for_tests() -> StudioState {
-        StudioState::new(Arc::new(config_for(EnvInputs::default(), &[])), SceneStore::new(minimal_scene()))
+        // --no-persist: unit tests must never read/write the workspace state file.
+        StudioState::new(
+            Arc::new(config_for(EnvInputs::default(), &["--no-persist"])),
+            SceneStore::new(minimal_scene()),
+        )
     }
 
     fn live_state_for_tests() -> StudioState {
@@ -1459,7 +1917,10 @@ mod tests {
             deepseek_api_key: Some("sk-test-only".to_string()),
             ..Default::default()
         };
-        StudioState::new(Arc::new(config_for(env, &[])), SceneStore::new(minimal_scene()))
+        StudioState::new(
+            Arc::new(config_for(env, &["--no-persist"])),
+            SceneStore::new(minimal_scene()),
+        )
     }
 
     /// State whose out-dir is an empty scratch directory (so "nothing was
@@ -1477,7 +1938,11 @@ mod tests {
                     .map(|d| d.as_nanos())
                     .unwrap_or(0)
             ));
-        let args = vec!["--out-dir".to_string(), out.to_string_lossy().to_string()];
+        let args = vec![
+            "--out-dir".to_string(),
+            out.to_string_lossy().to_string(),
+            "--no-persist".to_string(),
+        ];
         let config = match parse_cli(&args, &EnvInputs::default()).expect("config parses") {
             CliParse::Run(config) => config,
             CliParse::Help => panic!("unexpected help"),
@@ -1955,5 +2420,600 @@ mod tests {
         let (mode, model) = state.provider_selection().expect("mock selection");
         assert!(matches!(mode, ProviderMode::Mock));
         assert_eq!(model, crate::mock_provider::MOCK_MODEL_ID);
+    }
+
+    // ── P2-1 project-state persistence tests ─────────────────────────────────
+
+    /// Self-cleaning scratch directory under `out/studio/_unit_tests`.
+    struct PersistScratch(PathBuf);
+
+    impl PersistScratch {
+        fn new(tag: &str) -> Self {
+            let dir = crate::config::engine_root()
+                .join("out")
+                .join("studio")
+                .join("_unit_tests")
+                .join(format!(
+                    "persist_state_{tag}_{}_{}",
+                    std::process::id(),
+                    std::time::SystemTime::now()
+                        .duration_since(std::time::UNIX_EPOCH)
+                        .map(|d| d.as_nanos())
+                        .unwrap_or(0)
+                ));
+            std::fs::create_dir_all(&dir).expect("create persistence scratch dir");
+            Self(dir)
+        }
+
+        fn state_file(&self) -> PathBuf {
+            self.0.join("project_state.json")
+        }
+
+        fn out_dir(&self) -> PathBuf {
+            self.0.join("out")
+        }
+    }
+
+    impl Drop for PersistScratch {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
+    fn persistence_args(scratch: &PersistScratch, extra: &[&str]) -> Vec<String> {
+        let mut args = vec![
+            "--out-dir".to_string(),
+            scratch.out_dir().to_string_lossy().to_string(),
+            "--state-file".to_string(),
+            scratch.state_file().to_string_lossy().to_string(),
+        ];
+        for arg in extra {
+            args.push((*arg).to_string());
+        }
+        args
+    }
+
+    fn persistence_state(scratch: &PersistScratch, env: EnvInputs, extra: &[&str]) -> StudioState {
+        let args = persistence_args(scratch, extra);
+        let args: Vec<&str> = args.iter().map(String::as_str).collect();
+        StudioState::new(Arc::new(config_for(env, &args)), SceneStore::new(minimal_scene()))
+    }
+
+    /// A persisted snapshot with a changed scene/revision, two checkpoints
+    /// (`cp-1`, `cp-5`), three old log entries, non-zero usage and model `mock`.
+    fn persisted_fixture() -> PersistedState {
+        let mut scene = minimal_scene();
+        scene.revision = 7;
+        if let Some(hero) = scene.entities.get_mut("hero_cube") {
+            hero.name = Some("Persisted Hero".to_string());
+        }
+        let mut first_snapshot = minimal_scene();
+        first_snapshot.revision = 3;
+        let second_snapshot = scene.clone();
+        let mut log = Vec::new();
+        for (offset, event) in ["studio.start", "apply", "checkpoint"].iter().enumerate() {
+            let mut entry = LogEntry::new("info", event, format!("old {event}"));
+            entry.seq = 10 + offset as u64;
+            entry.at = "2026-12-16T08:00:00.000Z".to_string();
+            log.push(entry);
+        }
+        PersistedState {
+            state_version: STATE_VERSION,
+            saved_at: "2026-12-17T10:00:00.000Z".to_string(),
+            server_version: Some("0.1.0".to_string()),
+            api_version: Some(2),
+            model_id: "mock".to_string(),
+            scene,
+            checkpoints: vec![
+                PersistedCheckpoint {
+                    id: "cp-1".to_string(),
+                    label: "first".to_string(),
+                    revision: 3,
+                    generation: 2,
+                    scene: first_snapshot,
+                },
+                PersistedCheckpoint {
+                    id: "cp-5".to_string(),
+                    label: "later".to_string(),
+                    revision: 7,
+                    generation: 4,
+                    scene: second_snapshot,
+                },
+            ],
+            log,
+            usage: UsageTotals {
+                requests: 3,
+                attempts: 4,
+                prompt_tokens: 300,
+                completion_tokens: 40,
+                reasoning_tokens: 3,
+                cached_tokens: 2,
+            },
+        }
+    }
+
+    fn write_fixture(path: &Path, fixture: &PersistedState) {
+        if let Some(parent) = path.parent() {
+            std::fs::create_dir_all(parent).expect("create fixture dir");
+        }
+        persistence::save_state_atomic(path, fixture).expect("write fixture state");
+    }
+
+    #[test]
+    fn resume_restores_scene_revision_checkpoints_usage_model_and_log_but_resets_generation_and_history() {
+        let scratch = PersistScratch::new("resume");
+        let fixture = persisted_fixture();
+        write_fixture(&scratch.state_file(), &fixture);
+        let expected_usage = fixture.usage.clone();
+
+        let mut state = persistence_state(&scratch, EnvInputs::default(), &[]);
+        state.init_persistence();
+
+        // Resumed flag / persistence summary.
+        assert!(state.persistence.enabled);
+        assert!(state.persistence.resumed_on_start);
+        assert_eq!(state.persistence.saved_at.as_deref(), Some("2026-12-17T10:00:00.000Z"));
+        assert_eq!(state.persistence.last_load_error, None);
+        assert!(state.persistence.note().contains("从 state 文件恢复"));
+        assert!(state.persistence.note().contains("不恢复 generation"));
+        let persistence = state.state_json()["persistence"].clone();
+        assert_eq!(persistence.as_object().expect("object").len(), 5);
+        assert_eq!(persistence["enabled"], true);
+        assert_eq!(persistence["resumed_on_start"], true);
+        assert_eq!(persistence["saved_at"], "2026-12-17T10:00:00.000Z");
+        assert!(persistence["path"].as_str().expect("path").ends_with("project_state.json"));
+
+        // Scene with its revision; generation reset; history stacks empty.
+        assert_eq!(state.store.revision(), 7);
+        assert_eq!(state.store.scene().revision, 7);
+        assert_eq!(state.store.generation(), 0, "generation is never persisted");
+        assert_eq!(
+            state.store.scene().entities["hero_cube"].name.as_deref(),
+            Some("Persisted Hero")
+        );
+        assert!(!state.store.can_undo());
+        assert!(!state.store.can_redo());
+        assert_eq!(state.store.undo_depth(), 0);
+        assert_eq!(state.redo_depth, 0);
+
+        // Checkpoints with their original ids/labels/snapshots; sequence continues after cp-5.
+        let ids: Vec<&str> = state.checkpoints.iter().map(|cp| cp.id.as_str()).collect();
+        assert_eq!(ids, vec!["cp-1", "cp-5"]);
+        assert_eq!(state.checkpoints[0].label, "first");
+        assert_eq!(state.checkpoints[0].revision, 3);
+        assert_eq!(state.checkpoints[0].generation, 2);
+        assert_eq!(state.checkpoints[0].scene.revision, 3);
+        assert_eq!(state.checkpoints[1].label, "later");
+        assert_eq!(state.checkpoints[1].scene.revision, 7);
+        assert_eq!(state.checkpoint_seq, 5);
+
+        // Usage / model / log restored; startup entries appended after the old log.
+        assert_eq!(state.usage, expected_usage);
+        assert_eq!(state.selected_model_id, "mock");
+        assert_eq!(state.log.len(), 3 + 4);
+        assert_eq!(state.log[0].seq, 10);
+        assert_eq!(state.log[0].event, "studio.start");
+        assert_eq!(state.log[3].event, "studio.start");
+        assert!(state.log[3].message.contains("已从状态文件恢复"));
+        assert_eq!(state.log[4].event, "studio.mode");
+        assert_eq!(state.log[5].event, "studio.models");
+        assert_eq!(state.log[6].event, "persistence.resumed");
+        assert!(state.log[6].message.contains("revision 7"));
+        assert!(state.log[6].message.contains("generation 重置为 0"));
+        assert_eq!(state.log_seq, 16);
+        assert!(!state.log.iter().any(|entry| entry.event == "persistence.load_failed"));
+        assert!(!state.log.iter().any(|entry| entry.event == "persistence.model_fallback"));
+
+        // The next checkpoint continues after the restored max id and is auto-saved.
+        let response = state.create_checkpoint(CheckpointRequest {
+            label: Some("after-resume".to_string()),
+        });
+        assert_eq!(response["checkpoint"]["id"], "cp-6");
+        assert_eq!(response["checkpoint"]["label"], "after-resume");
+        assert_eq!(response["state"]["checkpoints"].as_array().expect("array").len(), 3);
+        assert_eq!(state.persistence.save_count, 1);
+        assert!(state.persistence.saved_at.is_some());
+        assert!(state.persistence.saved_at.as_deref() != Some("2026-12-17T10:00:00.000Z"));
+        let saved = persistence::load_state(&scratch.state_file()).expect("state file saved by checkpoint");
+        assert_eq!(saved.state_version, 1);
+        assert_eq!(saved.scene.revision, 7);
+        assert_eq!(saved.model_id, "mock");
+        assert_eq!(saved.usage, expected_usage);
+        let saved_ids: Vec<&str> = saved.checkpoints.iter().map(|cp| cp.id.as_str()).collect();
+        assert_eq!(saved_ids, vec!["cp-1", "cp-5", "cp-6"]);
+        assert_eq!(saved.checkpoints[2].label, "after-resume");
+        assert_eq!(saved.log.last().expect("last log").event, "checkpoint");
+        assert_eq!(saved.log.last().expect("last log").seq, 17);
+    }
+
+    #[test]
+    fn resume_trims_restored_log_to_last_200_and_keeps_sequence_monotonic() {
+        let scratch = PersistScratch::new("resume_logcap");
+        let mut fixture = persisted_fixture();
+        fixture.log = (1..=250u64)
+            .map(|seq| {
+                let mut entry = LogEntry::new("info", "old.apply", format!("old {seq}"));
+                entry.seq = seq;
+                entry.at = "2026-12-16T08:00:00.000Z".to_string();
+                entry
+            })
+            .collect();
+        write_fixture(&scratch.state_file(), &fixture);
+
+        let mut state = persistence_state(&scratch, EnvInputs::default(), &[]);
+        state.init_persistence();
+        assert_eq!(state.log.len(), LOG_LIMIT);
+        // Last 200 restored (51..=250) + 4 startup entries, trimmed back to 200: 55..=250 + new 4.
+        assert_eq!(state.log[0].seq, 55);
+        assert_eq!(state.log.last().expect("last").event, "persistence.resumed");
+        let resumed = state.log.iter().find(|entry| entry.event == "persistence.resumed").expect("resume log");
+        assert_eq!(resumed.seq, 254);
+        assert_eq!(state.log_seq, 254);
+        let events: Vec<&str> = state.log.iter().map(|entry| entry.event.as_str()).collect();
+        assert!(events.contains(&"studio.start"));
+    }
+
+    #[test]
+    fn resume_restores_model_id_only_when_ready_and_logs_fallback() {
+        // Mock mode + persisted DeepSeek model (not_configured) -> fallback to mock + warning.
+        let scratch = PersistScratch::new("resume_model");
+        let mut fixture = persisted_fixture();
+        fixture.model_id = "deepseek/deepseek-v4-pro".to_string();
+        write_fixture(&scratch.state_file(), &fixture);
+        let mut state = persistence_state(&scratch, EnvInputs::default(), &[]);
+        state.init_persistence();
+        assert_eq!(state.selected_model_id, "mock");
+        assert_eq!(state.state_json()["model"]["id"], "mock");
+        assert!(state.persistence.resumed_on_start);
+        let fallback = state
+            .log
+            .iter()
+            .find(|entry| entry.event == "persistence.model_fallback")
+            .expect("fallback log");
+        assert_eq!(fallback.level, "warn");
+        assert!(fallback.message.contains("deepseek/deepseek-v4-pro"));
+        assert!(fallback.message.contains("mock"));
+        assert!(state.persistence.note().contains("deepseek/deepseek-v4-pro"));
+        assert!(state.persistence.note().contains("回退"));
+
+        // Live mode + persisted v4-pro (ready) -> restored as-is, no fallback warning.
+        let live_env = EnvInputs {
+            deepseek_api_key: Some("sk-test-only".to_string()),
+            ..Default::default()
+        };
+        let mut state = persistence_state(&scratch, live_env.clone(), &[]);
+        state.init_persistence();
+        assert_eq!(state.selected_model_id, "deepseek/deepseek-v4-pro");
+        assert_eq!(state.state_json()["model"]["id"], "deepseek/deepseek-v4-pro");
+        assert_eq!(state.state_json()["model"]["provider"], "deepseek");
+        assert!(!state.log.iter().any(|entry| entry.event == "persistence.model_fallback"));
+        assert!(!state.persistence.note().contains("回退"));
+
+        // Live mode + persisted mock (ready) -> restores mock, not the deepseek default.
+        let mut fixture = persisted_fixture();
+        fixture.model_id = "mock".to_string();
+        write_fixture(&scratch.state_file(), &fixture);
+        let mut state = persistence_state(&scratch, live_env.clone(), &[]);
+        state.init_persistence();
+        assert_eq!(state.selected_model_id, "mock");
+        assert!(!state.log.iter().any(|entry| entry.event == "persistence.model_fallback"));
+
+        // Unknown persisted id -> default model + warning.
+        let mut fixture = persisted_fixture();
+        fixture.model_id = "nope/unknown".to_string();
+        write_fixture(&scratch.state_file(), &fixture);
+        let mut state = persistence_state(&scratch, live_env.clone(), &[]);
+        state.init_persistence();
+        assert_eq!(state.selected_model_id, "deepseek/deepseek-flash");
+        let fallback = state
+            .log
+            .iter()
+            .find(|entry| entry.event == "persistence.model_fallback")
+            .expect("fallback log");
+        assert!(fallback.message.contains("nope/unknown"));
+        assert!(fallback.message.contains("deepseek/deepseek-flash"));
+    }
+
+    #[test]
+    fn fresh_ignores_and_then_overwrites_resumed_state() {
+        let scratch = PersistScratch::new("fresh");
+        // Populate a state file: startup save + checkpoint + usage (each auto-saves).
+        let mut first = persistence_state(&scratch, EnvInputs::default(), &[]);
+        first.init_persistence();
+        assert!(first.log.iter().any(|entry| entry.event == "persistence.start"));
+        assert!(first.persist_now("startup"));
+        let _ = first.create_checkpoint(CheckpointRequest { label: Some("old-cp".to_string()) });
+        first.record_prompt_usage(1, &UsageTotals::default());
+        let before = persistence::load_state(&scratch.state_file()).expect("state before --fresh");
+        assert_eq!(before.checkpoints.len(), 1);
+        assert_eq!(before.usage.requests, 1);
+        let before_saved_at = before.saved_at.clone();
+
+        // --fresh: ignore the file, start from --scene, keep persistence on.
+        let mut fresh = persistence_state(&scratch, EnvInputs::default(), &["--fresh"]);
+        fresh.init_persistence();
+        assert!(!fresh.persistence.resumed_on_start);
+        assert_eq!(fresh.persistence.last_load_error, None);
+        assert!(fresh.persistence.note().contains("--fresh"));
+        assert_eq!(fresh.store.revision(), 0);
+        assert_eq!(fresh.store.generation(), 0);
+        assert!(fresh.checkpoints.is_empty());
+        assert_eq!(fresh.usage, UsageTotals::default());
+        assert!(fresh.log.iter().any(|entry| entry.event == "persistence.fresh"));
+        assert!(!fresh.log.iter().any(|entry| entry.event == "persistence.load_failed"));
+        assert!(!fresh.log.iter().any(|entry| entry.event == "checkpoint"));
+        assert!(!fresh.log.iter().any(|entry| entry.event == "persistence.resumed"));
+        assert_eq!(fresh.selected_model_id, "mock");
+
+        // Startup save overwrites the old file with the fresh state.
+        assert!(fresh.persist_now("startup"));
+        let after = persistence::load_state(&scratch.state_file()).expect("state after --fresh startup save");
+        assert_eq!(after.checkpoints.len(), 0);
+        assert_eq!(after.usage.requests, 0);
+        assert_eq!(after.scene.revision, 0);
+        assert_ne!(after.saved_at, before_saved_at);
+        let events: Vec<&str> = after.log.iter().map(|entry| entry.event.as_str()).collect();
+        assert!(events.contains(&"persistence.fresh"));
+        assert!(events.contains(&"studio.start"));
+        assert!(!events.contains(&"checkpoint"));
+        assert!(!events.contains(&"apply"));
+
+        // --fresh also ignores a corrupt file (no load_failed warning) and repairs it.
+        std::fs::write(scratch.state_file(), "{ corrupt on purpose").expect("write corrupt");
+        let mut fresh = persistence_state(&scratch, EnvInputs::default(), &["--fresh"]);
+        fresh.init_persistence();
+        assert!(!fresh.persistence.resumed_on_start);
+        assert_eq!(fresh.persistence.last_load_error, None);
+        assert!(!fresh.log.iter().any(|entry| entry.event == "persistence.load_failed"));
+        assert!(fresh.log.iter().any(|entry| entry.event == "persistence.fresh"));
+        assert!(fresh.persist_now("startup"));
+        let repaired = persistence::load_state(&scratch.state_file()).expect("fresh startup save repairs corrupt file");
+        assert_eq!(repaired.scene.revision, 0);
+    }
+
+    #[test]
+    fn corrupt_or_incompatible_state_file_falls_back_to_scene_and_is_repaired() {
+        let scratch = PersistScratch::new("corrupt");
+        std::fs::write(scratch.state_file(), "{ not valid json").expect("write corrupt");
+        let mut state = persistence_state(&scratch, EnvInputs::default(), &[]);
+        state.init_persistence();
+        assert!(!state.persistence.resumed_on_start);
+        assert!(state.persistence.last_load_error.is_some());
+        assert!(state.persistence.note().contains("无法恢复"));
+        assert!(state.persistence.note().contains("回退到 --scene"));
+        assert_eq!(state.store.revision(), 0);
+        assert_eq!(state.store.generation(), 0);
+        assert!(state.checkpoints.is_empty());
+        assert_eq!(state.usage, UsageTotals::default());
+        assert_eq!(state.selected_model_id, "mock");
+        assert_eq!(state.log.len(), 4, "3 startup entries + persistence.load_failed");
+        let failed = state.log.last().expect("last log");
+        assert_eq!(failed.event, "persistence.load_failed");
+        assert_eq!(failed.level, "warn");
+        assert!(failed.message.contains("state 文件"));
+        assert!(failed.message.contains("回退到 --scene"));
+        assert_eq!(state.state_json()["persistence"]["resumed_on_start"], false);
+        assert_eq!(state.state_json()["persistence"]["enabled"], true);
+        // Startup save overwrites the corrupt file with a valid initial state.
+        assert!(state.persist_now("startup"));
+        let repaired = persistence::load_state(&scratch.state_file()).expect("corrupt file repaired by startup save");
+        assert_eq!(repaired.scene.revision, 0);
+        assert_eq!(repaired.checkpoints.len(), 0);
+        assert!(repaired.log.iter().any(|entry| entry.event == "persistence.load_failed"));
+        assert!(state.persistence.last_load_error.is_some(), "load error kept for diagnostics");
+        assert_eq!(state.persistence.last_save_error, None);
+        assert!(state.persistence.saved_at.is_some());
+
+        // Valid JSON but invalid scene -> fallback, not a crash or silent resume.
+        let mut bad_scene = persisted_fixture();
+        bad_scene.scene.settings.width = 0;
+        write_fixture(&scratch.state_file(), &bad_scene);
+        let mut state = persistence_state(&scratch, EnvInputs::default(), &[]);
+        state.init_persistence();
+        assert!(!state.persistence.resumed_on_start);
+        assert!(state.persistence.last_load_error.as_deref().expect("reason").contains("scene 校验失败"));
+        assert_eq!(state.store.revision(), 0);
+        assert!(state.checkpoints.is_empty());
+        assert!(state.log.iter().any(|entry| entry.event == "persistence.load_failed" && entry.message.contains("scene 校验失败")));
+
+        // Unsupported state_version -> fallback with a clear reason.
+        let mut bad_version = persisted_fixture();
+        bad_version.state_version = 2;
+        write_fixture(&scratch.state_file(), &bad_version);
+        let mut state = persistence_state(&scratch, EnvInputs::default(), &[]);
+        state.init_persistence();
+        assert!(!state.persistence.resumed_on_start);
+        assert!(state.persistence.last_load_error.as_deref().expect("reason").contains("state_version 2"));
+        assert_eq!(state.store.revision(), 0);
+        assert!(state.checkpoints.is_empty());
+        assert_eq!(state.usage, UsageTotals::default());
+    }
+
+    #[test]
+    fn no_persist_never_reads_or_writes_the_state_file() {
+        let scratch = PersistScratch::new("nopersist");
+        let fixture = persisted_fixture();
+        write_fixture(&scratch.state_file(), &fixture);
+        let bytes_before = std::fs::read(scratch.state_file()).expect("read state before");
+
+        let mut state = persistence_state(&scratch, EnvInputs::default(), &["--no-persist"]);
+        state.init_persistence();
+        assert!(!state.persistence.enabled);
+        assert!(!state.persistence.resumed_on_start);
+        assert_eq!(state.persistence.saved_at, None);
+        assert_eq!(state.persistence.last_load_error, None);
+        assert!(state.persistence.note().contains("--no-persist"));
+        assert_eq!(state.store.revision(), 0);
+        assert_eq!(state.store.generation(), 0);
+        assert!(state.checkpoints.is_empty());
+        assert_eq!(state.usage, UsageTotals::default());
+        assert!(state.log.iter().any(|entry| entry.event == "persistence.disabled"));
+        assert!(!state.log.iter().any(|entry| entry.event == "persistence.resumed"));
+        assert_eq!(state.state_json()["persistence"]["enabled"], false);
+
+        assert!(!state.persist_now("startup"));
+        state.record_prompt_usage(1, &UsageTotals::default());
+        let response = state.create_checkpoint(CheckpointRequest { label: Some("ephemeral".to_string()) });
+        assert_eq!(response["checkpoint"]["id"], "cp-1");
+        assert!(!state.persist_now("apply"));
+        assert_eq!(state.persistence.saved_at, None);
+        assert_eq!(state.persistence.save_count, 0);
+        assert_eq!(state.persistence.last_save_error, None);
+
+        // The state file on disk was neither resumed nor touched.
+        let bytes_after = std::fs::read(scratch.state_file()).expect("read state after");
+        assert_eq!(bytes_before, bytes_after);
+        let untouched = persistence::load_state(&scratch.state_file()).expect("state file still valid");
+        assert_eq!(untouched.model_id, fixture.model_id);
+        assert_eq!(untouched.checkpoints.len(), 2);
+        assert_eq!(untouched.scene.revision, 7);
+        assert_eq!(state.log.iter().filter(|entry| entry.event == "persistence.save_failed").count(), 0);
+    }
+
+    #[test]
+    fn startup_save_writes_v1_state_and_a_failed_save_is_non_fatal_and_recovers() {
+        let scratch = PersistScratch::new("startup_save");
+        let mut state = persistence_state(&scratch, EnvInputs::default(), &[]);
+        state.init_persistence();
+        assert!(!state.persistence.exists());
+        assert!(state.persist_now("startup"));
+        assert_eq!(state.persistence.save_count, 1);
+        assert_eq!(state.persistence.last_save_error, None);
+        let saved = persistence::load_state(&scratch.state_file()).expect("startup-saved state");
+        assert_eq!(saved.state_version, 1);
+        assert_eq!(saved.saved_at, state.persistence.saved_at.clone().expect("saved_at"));
+        assert_eq!(saved.model_id, "mock");
+        assert_eq!(saved.scene.revision, 0);
+        assert!(saved.checkpoints.is_empty());
+        assert_eq!(saved.usage, UsageTotals::default());
+        assert_eq!(saved.log.len(), 4);
+        assert_eq!(saved.log.last().expect("last").event, "persistence.start");
+        let state_json = state.state_json();
+        assert_eq!(state_json["persistence"]["saved_at"], saved.saved_at);
+        assert_eq!(state_json["persistence"]["resumed_on_start"], false);
+
+        // A failing state-file path (a directory) must not break the server or
+        // already-successful operations: the failure is recorded, logged and
+        // later saves retry.
+        let blocked = scratch.0.join("blocked_state_dir");
+        std::fs::create_dir_all(&blocked).expect("blocked dir");
+        let args = vec![
+            "--out-dir".to_string(),
+            scratch.out_dir().to_string_lossy().to_string(),
+            "--state-file".to_string(),
+            blocked.to_string_lossy().to_string(),
+        ];
+        let args_ref: Vec<&str> = args.iter().map(String::as_str).collect();
+        let config = config_for(EnvInputs::default(), &args_ref);
+        let mut failing = StudioState::new(Arc::new(config), SceneStore::new(minimal_scene()));
+        failing.init_persistence();
+        assert!(failing.persistence.enabled);
+        assert!(!failing.persistence.exists(), "a directory is not a state file");
+        assert!(!failing.persist_now("startup"));
+        assert!(failing.persistence.last_save_error.is_some());
+        assert!(failing.persistence.note().contains("最近一次自动保存失败"));
+        assert_eq!(failing.persistence.saved_at, None);
+        assert_eq!(failing.persistence.save_count, 0);
+        assert_eq!(failing.log.last().expect("last").event, "persistence.save_failed");
+        assert_eq!(failing.log.last().expect("last").level, "error");
+
+        // A committed checkpoint still succeeds while saves fail (in-memory state intact).
+        let response = failing.create_checkpoint(CheckpointRequest { label: Some("still-works".to_string()) });
+        assert_eq!(response["checkpoint"]["id"], "cp-1");
+        assert_eq!(response["checkpoint"]["label"], "still-works");
+        assert_eq!(response["revision"], 0);
+        assert_eq!(status_check_ok(&failing), true);
+        assert_eq!(failing.log.last().expect("last").event, "persistence.save_failed");
+        assert_eq!(failing.persistence.last_save_error.as_deref().is_some(), true);
+        assert_eq!(failing.persistence.saved_at, None);
+
+        // Recover by pointing the state file at a writable path: the next save
+        // succeeds, clears the error and persists the in-memory checkpoint/log.
+        failing.persistence.path = scratch.state_file();
+        failing.persistence.path_label = "out/studio/_unit_tests/recovered.json".to_string();
+        assert!(failing.persist_now("after-recover"));
+        assert_eq!(failing.persistence.last_save_error, None);
+        assert!(!failing.persistence.note().contains("最近一次自动保存失败"));
+        assert_eq!(failing.persistence.save_count, 1);
+        assert!(failing.persistence.saved_at.is_some());
+        let recovered = persistence::load_state(&scratch.state_file()).expect("recovered state");
+        assert_eq!(recovered.checkpoints.len(), 1);
+        assert_eq!(recovered.checkpoints[0].id, "cp-1");
+        assert_eq!(recovered.checkpoints[0].label, "still-works");
+        assert!(recovered.log.iter().any(|entry| entry.event == "persistence.save_failed"));
+        assert!(recovered.log.iter().any(|entry| entry.event == "checkpoint"));
+    }
+
+    /// Small readability helper for the failing-save test: the store/history
+    /// state stayed usable after the failed saves.
+    fn status_check_ok(state: &StudioState) -> bool {
+        state.store.revision() == 0
+            && state.store.generation() == 0
+            && state.checkpoints.len() == 1
+            && state.selected_model_id == "mock"
+    }
+
+    #[test]
+    fn diagnostics_json_exposes_minimal_runtime_facts_error_counters_and_persistence_summary() {
+        let mut state = state_for_tests(); // --no-persist
+        let diag = state.diagnostics_json();
+        assert_eq!(diag["server_version"], SERVER_VERSION);
+        assert_eq!(diag["api_version"], API_VERSION);
+        assert_eq!(diag["contract"], CONTRACT);
+        assert_eq!(diag["pid"], std::process::id());
+        assert!(diag["uptime_ms"].as_u64().is_some());
+        assert!(diag["build"]["debug_assertions"].as_bool().is_some());
+        assert_eq!(diag["build"]["debug_assertions"], cfg!(debug_assertions));
+        assert_eq!(diag["scene"]["path"], "examples/nx/minimal_scene.json");
+        assert_eq!(diag["scene"]["revision"], 0);
+        assert_eq!(diag["scene"]["generation"], 0);
+        assert_eq!(diag["scene"]["entities"], 5);
+        assert_eq!(diag["scene"]["resolution"]["width"], 640);
+        assert_eq!(diag["resumed_on_start"], false);
+        assert_eq!(diag["state_file"]["enabled"], false);
+        assert_eq!(diag["state_file"]["resumed_on_start"], false);
+        assert_eq!(diag["state_file"]["saved_at"], Value::Null);
+        assert_eq!(diag["model"]["id"], "mock");
+        assert_eq!(diag["model"]["provider"], "mock");
+        assert_eq!(diag["model"]["status"], "ready");
+        assert_eq!(diag["model"]["ready"], true);
+        assert_eq!(diag["history"]["can_undo"], false);
+        assert_eq!(diag["history"]["can_redo"], false);
+        assert_eq!(diag["history"]["undo_depth"], 0);
+        assert_eq!(diag["history"]["redo_depth"], 0);
+        assert_eq!(diag["history"]["undo_limit"], UNDO_LIMIT);
+        assert_eq!(diag["checkpoint_count"], 0);
+        assert_eq!(diag["checkpoint_limit"], CHECKPOINT_LIMIT);
+        assert_eq!(diag["usage"]["requests"], 0);
+        for key in ["last_apply_ms", "last_undo_ms", "last_redo_ms", "last_restore_ms", "last_render_ms", "applies", "undos", "redos", "restores"] {
+            assert!(diag["timings"].get(key).is_some(), "timings missing {key}");
+        }
+        assert_eq!(diag["errors"]["total"], 0);
+        assert_eq!(diag["errors"]["last"], Value::Null);
+        assert_eq!(diag["persistence"]["enabled"], false);
+        assert!(diag["notes"].as_array().expect("notes array").len() >= 3);
+        assert!(!diag.to_string().contains("sk-test"));
+
+        // record_error updates only the diagnostics counters (not the audit log).
+        let log_len = state.log.len();
+        state.record_error(409, "C_NO_UNDO", "nothing to undo", Some("undo"));
+        state.record_error(404, "E_NOT_FOUND", "nope", None);
+        let diag = state.diagnostics_json();
+        assert_eq!(diag["errors"]["total"], 2);
+        assert_eq!(diag["errors"]["last"]["code"], "E_NOT_FOUND");
+        assert_eq!(diag["errors"]["last"]["status"], 404);
+        assert_eq!(diag["errors"]["last"]["message"], "nope");
+        assert_eq!(state.log.len(), log_len);
+        assert_eq!(diag["checkpoint_count"], 0);
+
+        // /api/state carries the exact 5-field persistence summary + endpoint links.
+        let state_json = state.state_json();
+        assert_eq!(state_json["persistence"].as_object().expect("object").len(), 5);
+        for key in ["enabled", "path", "resumed_on_start", "saved_at", "note"] {
+            assert!(state_json["persistence"].get(key).is_some(), "persistence missing {key}");
+        }
+        assert_eq!(state_json["links"]["persistence"], "/api/persistence");
+        assert_eq!(state_json["links"]["diagnostics"], "/api/diagnostics");
+        assert!(state_json["persistence"]["note"].as_str().expect("note").contains("--no-persist"));
     }
 }

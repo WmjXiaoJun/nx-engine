@@ -17,10 +17,15 @@
 //! `/api/state.usage` exposes the same summary).
 
 use nx_llm_api::Usage;
+use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 
 /// Cumulative usage counters for one server session.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
+///
+/// Serialized into the persisted project state (`state_version` 1) so usage
+/// survives a restart; missing fields in older/hand-written files default to 0.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
 pub struct UsageTotals {
     /// `/api/prompt` requests that reached the planner.
     pub requests: u64,

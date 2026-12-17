@@ -43,6 +43,7 @@ pub mod error;
 pub mod media;
 pub mod mock_provider;
 pub mod models;
+pub mod persistence;
 pub mod planner;
 pub mod prompt;
 pub mod server;

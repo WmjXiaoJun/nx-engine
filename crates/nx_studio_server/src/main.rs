@@ -12,6 +12,14 @@
 //! models at runtime. Hidden child mode `--render-only <scene.json> <out.png>`
 //! renders one scene with `nx_bevy_render` and exits (one Bevy `App` per
 //! process).
+//!
+//! P2-1: the studio workspace is persisted to `--state-file` (default
+//! `out/studio/project_state.json`) and resumed on the next start. Persisted:
+//! scene (incl. revision), checkpoints, the last 200 audit entries, usage and
+//! the selected model id. NOT persisted: the undo/redo stacks and `generation`
+//! (reset to 0 on resume). `--fresh` ignores the file, `--no-persist` disables
+//! reading and writing. A corrupt file logs `persistence.load_failed` and falls
+//! back to `--scene`.
 
 use std::process::ExitCode;
 use std::sync::{Arc, Mutex};
@@ -61,10 +69,19 @@ fn main() -> ExitCode {
 
     let config = Arc::new(config);
     let mut state = StudioState::new(config.clone(), SceneStore::new(scene));
+    // P2-1 project-state persistence: resume from --state-file when valid, or
+    // fall back to --scene; honour --fresh / --no-persist. This only loads state
+    // and appends audit entries — it never renders or saves.
+    state.init_persistence();
     if let Err(message) = state.bootstrap() {
         eprintln!("[studio] 警告：初始渲染失败：{message}");
         eprintln!("[studio] 服务器仍会启动：/api/state 可用；/files/* 返回 404 JSON，直到某次 apply/restore/undo/redo 渲染成功。");
     }
+    // Startup save: writes the initial (scene/fresh) or resumed state, creates
+    // the state file if absent and repairs/overwrites a corrupt or --fresh-ignored
+    // file. A failed save is only logged (persistence.save_failed) — the server
+    // keeps running and later saves retry.
+    state.persist_now("startup");
     let shared = Arc::new(Shared {
         config,
         state: Mutex::new(state),

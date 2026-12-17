@@ -1,16 +1,31 @@
 #requires -Version 5.1
 <#
-  smoke.ps1 - contract smoke test for nx-studio-server (v2, mock provider path).
+  smoke.ps1 - contract smoke test for nx-studio-server (v2 + P2-1 persistence/diagnostics, mock path).
 
-  Runs against an ALREADY RUNNING mock-mode server (start it yourself):
-      cargo run -p nx_studio_server --bin nx-studio-server -- --port 4180
-      # or: engine\target\debug\nx-studio-server.exe --port 4180
-      powershell -ExecutionPolicy Bypass -File engine\crates\nx_studio_server\scripts\smoke.ps1 -Base http://127.0.0.1:4180 -EngineRoot engine
+  MAIN server (must be a FRESH, persistence-enabled mock server with an ISOLATED state file so
+  the default out/studio/project_state.json is never touched):
+      cd engine
+      .\target\debug\nx-studio-server.exe --port 4180 --fresh --state-file out/studio/verify/smoke-state.json
+      # (equivalent: ... --port 4180 --state-file out/studio/verify/smoke-state.json   if the file is absent/old)
+      powershell -NoProfile -ExecutionPolicy Bypass -File crates\nx_studio_server\scripts\smoke.ps1 -Base http://127.0.0.1:4180 -EngineRoot . -StateFile out/studio/verify/smoke-state.json
+
+  --fresh makes startup ignore + overwrite any previous smoke state; the script requires the
+  main server to start at revision 0 / generation 0 / 0 checkpoints / usage 0.
+
+  RESTART-RESUME section (always appended): the script itself starts/stops isolated servers
+  on a free port (default 4188, --port <ResumePort>), with its own out-dir and state file in
+  out/studio/verify/resume/ (cleaned at the start of the section), using target/debug/nx-studio-server.exe.
+  It verifies: startup save -> prompt/apply -> checkpoint -> direct edit -> stop -> restart ->
+  /api/scene revision+content, checkpoint, usage, log and model restored (generation reset to 0,
+  undo/redo empty, resumed_on_start true) -> prompt guard uses generation 0 -> new cp-2 continues
+  after cp-1 -> restore cp-1 after resume -> undo/redo -> corrupt state file -> fallback to
+  --scene + persistence.load_failed + repair -> --fresh resets/overwrites -> --no-persist reads
+  and writes nothing -> failing state path (a directory) does not break successful requests.
+  The isolated servers are stopped at the end; logs stay in out/studio/verify/resume/.
 
   The script is ASCII-only (PowerShell 5.1 friendly), uses .NET HttpWebRequest
   so it can read non-2xx responses and binary PNG bodies, and leaves the
-  server at its initial revision (every apply / redo / restore is undone). It
-  covers:
+  main server at its initial revision (every apply / redo / restore is undone). It covers:
     * v0/P1: static files, media PNGs, 404/405/413, /api/state, /api/prompt
       (pending tool_call, no scene/log/revision change), /api/apply (revision+1,
       before/after/diff, outcome, scene_after.json), /api/undo, bad batches,
@@ -27,15 +42,31 @@
       (requests/attempts counted, tokens 0 for mock); resolution change via
       `set settings.width/height` (before re-rendered at the new size, diff
       same dimensions, undo back to 640x360).
+    * P2-1: GET /api/persistence (enabled/path/exists/resumed_on_start/saved_at/note +
+      state_version/save_count/last_*_error); GET /api/diagnostics (version/api/pid/uptime/
+      build/scene/state_file/resumed/model/history incl. redo_depth/checkpoint_count/usage/
+      timings/errors counters); /api/state.persistence exact 5-field summary + links; state
+      file v1 content; auto-save on mutations/prompts; restart-resume; --fresh; corrupted
+      file fallback; --no-persist; failed-save resilience.
 #>
 param(
   [string]$Base = 'http://127.0.0.1:4180',
-  [string]$EngineRoot = ''
+  [string]$EngineRoot = '',
+  [string]$StateFile = '',
+  [int]$ResumePort = 4188,
+  [string]$ServerExe = ''
 )
 
 $ErrorActionPreference = 'Stop'
 $script:pass = 0
 $script:fail = 0
+
+if ($EngineRoot -eq '') {
+  $EngineRoot = (Resolve-Path (Join-Path $PSScriptRoot '..\..\..')).Path
+} else {
+  $EngineRoot = (Resolve-Path $EngineRoot).Path
+}
+if ($ServerExe -eq '') { $ServerExe = Join-Path $EngineRoot 'target\debug\nx-studio-server.exe' }
 
 function Check {
   param([string]$Name, [bool]$Condition, [string]$Detail = '')
@@ -205,6 +236,27 @@ Check 'state.checkpoints/checkpoint_limit' ((Count-Of $s0.checkpoints) -eq 0 -an
 Check 'state.usage starts at zero' ([int]$s0.usage.requests -eq 0 -and [int]$s0.usage.attempts -eq 0 -and [int]$s0.usage.prompt_tokens -eq 0)
 Check 'state.log has startup entries' (@($s0.log).Count -ge 3 -and (Find-LogEvent $s0 'studio.start').Count -eq 1 -and (Find-LogEvent $s0 'studio.mode').Count -eq 1 -and (Find-LogEvent $s0 'studio.models').Count -eq 1)
 
+# ---------------------------------------------------------------- P2-1 persistence + diagnostics (main server)
+# The main server is documented to run with: --fresh --state-file out/studio/verify/smoke-state.json
+$pkeys = (@($s0.persistence.PSObject.Properties.Name | Sort-Object) -join ',')
+Check 'state.persistence is the exact 5-field summary (enabled,path,resumed_on_start,saved_at,note)' ($pkeys -eq 'enabled,note,path,resumed_on_start,saved_at' -and $s0.persistence.enabled -eq $true -and $s0.persistence.resumed_on_start -eq $false -and $s0.persistence.saved_at -ne $null -and $s0.persistence.note.Length -gt 0)
+Check 'state.links point at /api/persistence and /api/diagnostics' ($s0.links.persistence -eq '/api/persistence' -and $s0.links.diagnostics -eq '/api/diagnostics')
+$pers0 = Get-Json '/api/persistence'
+Check 'GET /api/persistence -> enabled, exists, resumed false, saved_at, note, state_version 1' ($pers0.enabled -eq $true -and $pers0.exists -eq $true -and $pers0.resumed_on_start -eq $false -and $pers0.saved_at -ne $null -and $pers0.note.Length -gt 0 -and [int]$pers0.state_version -eq 1 -and [int]$pers0.save_count -ge 1 -and $pers0.last_save_error -eq $null -and $pers0.last_load_error -eq $null -and $pers0.saved_at -eq $s0.persistence.saved_at)
+if ($StateFile -ne '') {
+  Check 'persistence.path ends with the -StateFile basename (isolated state file)' ($pers0.path -like ('*' + (Split-Path -Leaf $StateFile))) ("path=" + $pers0.path)
+  $sfPath = if ([System.IO.Path]::IsPathRooted($StateFile)) { $StateFile } else { Join-Path $EngineRoot $StateFile }
+  Check 'state file exists at -StateFile' (Test-Path $sfPath)
+  $sf0 = Get-Content $sfPath -Raw -Encoding UTF8 | ConvertFrom-Json
+  $sf0Events = @($sf0.log | ForEach-Object { $_.event })
+  Check 'state file v1 at startup: state_version 1, saved_at, model mock, scene rev 0, no checkpoints, usage 0' ([int]$sf0.state_version -eq 1 -and $sf0.saved_at -eq $s0.persistence.saved_at -and $sf0.model_id -eq 'mock' -and [int]$sf0.scene.revision -eq 0 -and @($sf0.checkpoints).Count -eq 0 -and [int]$sf0.usage.requests -eq 0)
+  Check 'state file startup log has studio.start + persistence.fresh (or persistence.start without --fresh)' (($sf0Events -contains 'persistence.fresh') -or ($sf0Events -contains 'persistence.start')) -and ($sf0Events -contains 'studio.start') -and ($sf0Events -notcontains 'persistence.resumed')
+}
+$d0 = Get-Json '/api/diagnostics'
+Check 'GET /api/diagnostics -> version/api/pid/uptime/build/scene' ($d0.server_version -eq '0.1.0' -and [int]$d0.api_version -eq 2 -and [int]$d0.pid -gt 0 -and $d0.uptime_ms -ge 0 -and $d0.build.debug_assertions -ne $null -and @('debug', 'release') -contains $d0.build.profile -and $d0.scene.path -like '*minimal_scene.json' -and [int]$d0.scene.revision -eq 0 -and [int]$d0.scene.generation -eq 0 -and [int]$d0.scene.entities -eq 5 -and [int]$d0.scene.resolution.width -eq 640)
+Check 'GET /api/diagnostics -> state_file/resumed/model/history/checkpoint_count/usage/timings/errors' ($d0.resumed_on_start -eq $false -and $d0.state_file.enabled -eq $true -and $d0.state_file.exists -eq $true -and $d0.state_file.resumed_on_start -eq $false -and $d0.state_file.path -eq $s0.persistence.path -and $d0.model.id -eq 'mock' -and $d0.model.provider -eq 'mock' -and $d0.model.status -eq 'ready' -and $d0.model.ready -eq $true -and [int]$d0.history.undo_depth -eq 0 -and [int]$d0.history.redo_depth -eq 0 -and $d0.history.can_undo -eq $false -and $d0.history.can_redo -eq $false -and [int]$d0.checkpoint_count -eq 0 -and [int]$d0.usage.requests -eq 0 -and @($d0.timings.PSObject.Properties.Name) -contains 'last_apply_ms' -and @($d0.timings.PSObject.Properties.Name) -contains 'last_undo_ms' -and @($d0.timings.PSObject.Properties.Name) -contains 'last_redo_ms' -and @($d0.timings.PSObject.Properties.Name) -contains 'last_restore_ms' -and [int]$d0.errors.total -eq 0 -and $d0.errors.last -eq $null -and $d0.persistence.enabled -eq $true -and $d0.persistence.exists -eq $true)
+Check 'diagnostics contains no secret-like strings' (-not (($d0 | ConvertTo-Json -Depth 8 -Compress) -match 'sk-[A-Za-z0-9_-]{20,}'))
+
 # ---------------------------------------------------------------- prompt (no scene state change)
 $promptText = 'warm the key light, warm the ground, rename the red cube to Ember Cube'
 $promptRes = Invoke-Studio -Method 'POST' -Path '/api/prompt' -Body (@{ text = $promptText } | ConvertTo-Json -Compress)
@@ -268,9 +320,14 @@ $afterUndo = Invoke-Studio -Method 'GET' -Path '/files/after.png'
 Check 'undo refreshes artifacts: after == before == restored scene' ($beforeUndo.Status -eq 200 -and $afterUndo.Status -eq 200 -and (Get-Hash $beforeUndo.Bytes) -eq (Get-Hash $afterUndo.Bytes))
 Write-SceneAfter 'scene_after.json back to rev0 + original names/values' { param($sa) ([int]$sa.revision -eq $rev0 -and $sa.entities.hero_cube.name -eq 'Hero Cube' -and $sa.entities.sun.light.color[1] -eq 0.93) }
 
+# diagnostics after undo: redo_depth becomes 1, last_undo_ms recorded
+$dUndo = Get-Json '/api/diagnostics'
+Check 'diagnostics after undo: redo_depth 1, undo_depth 0, can_redo true, last_undo_ms + last_apply_ms set' ([int]$dUndo.history.redo_depth -eq 1 -and [int]$dUndo.history.undo_depth -eq 0 -and $dUndo.history.can_undo -eq $false -and $dUndo.history.can_redo -eq $true -and $dUndo.timings.last_undo_ms -ne $null -and $dUndo.timings.last_apply_ms -ne $null -and [int]$dUndo.scene.revision -eq $rev0 -and [int]$dUndo.scene.generation -eq ($gen0 + 2))
 # empty undo stack
 $undoEmpty = Invoke-Studio -Method 'POST' -Path '/api/undo' -Body '{}'
 Check 'undo on empty stack -> 409 C_NO_UNDO + current_revision/generation' ($undoEmpty.Status -eq 409 -and $undoEmpty.Json.code -eq 'C_NO_UNDO' -and [int]$undoEmpty.Json.current_revision -eq $rev0 -and [int]$undoEmpty.Json.current_generation -eq ($gen0 + 2))
+$dErr = Get-Json '/api/diagnostics'
+Check 'diagnostics records last error (409 C_NO_UNDO); the error leaves the audit log unchanged' ($dErr.errors.total -ge 1 -and $dErr.errors.last.code -eq 'C_NO_UNDO' -and [int]$dErr.errors.last.status -eq 409 -and @((Get-State).log).Count -eq ($logCount0 + 2))
 
 # ---------------------------------------------------------------- bad batches: state unchanged
 $stateBeforeBad = Get-State
@@ -338,6 +395,8 @@ foreach ($case in @(
   @{ Method = 'POST'; Path = '/api/scene'; Body = '{}'; Allow = 'GET' },
   @{ Method = 'POST'; Path = '/api/models'; Body = '{}'; Allow = 'GET' },
   @{ Method = 'POST'; Path = '/api/usage'; Body = '{}'; Allow = 'GET' },
+  @{ Method = 'POST'; Path = '/api/persistence'; Body = '{}'; Allow = 'GET' },
+  @{ Method = 'POST'; Path = '/api/diagnostics'; Body = '{}'; Allow = 'GET' },
   @{ Method = 'POST'; Path = '/api/state'; Body = '{}'; Allow = 'GET' }
 )) {
   $res = Invoke-Studio -Method $case.Method -Path $case.Path -Body $case.Body
@@ -403,6 +462,9 @@ $beforeRedo = Invoke-Studio -Method 'GET' -Path '/files/before.png'
 $afterRedo = Invoke-Studio -Method 'GET' -Path '/files/after.png'
 Check 'redo refreshes artifacts: before == after == re-applied scene (640x360)' ($beforeRedo.Status -eq 200 -and $afterRedo.Status -eq 200 -and (Get-Hash $beforeRedo.Bytes) -eq (Get-Hash $afterRedo.Bytes) -and (Get-PngDims $afterRedo.Bytes).Width -eq 640 -and (Get-PngDims $afterRedo.Bytes).Height -eq 360)
 Write-SceneAfter 'scene_after.json after redo: rev1 warm scene' { param($sa) ([int]$sa.revision -eq $rev -and $sa.entities.hero_cube.name -eq 'Ember Cube' -and $sa.entities.sun.light.color[1] -eq 0.62) }
+
+$dRedo = Get-Json '/api/diagnostics'
+Check 'diagnostics after redo: redo_depth 0, undo_depth 1, last_redo_ms set, checkpoint_count 1' ([int]$dRedo.history.redo_depth -eq 0 -and [int]$dRedo.history.undo_depth -eq 1 -and $dRedo.history.can_redo -eq $false -and $dRedo.history.can_undo -eq $true -and $dRedo.timings.last_redo_ms -ne $null -and [int]$dRedo.checkpoint_count -eq 1 -and [int]$dRedo.scene.revision -eq $rev -and [int]$dRedo.scene.generation -eq $gen)
 
 # ---- redo on an empty stack
 $redoEmpty = Invoke-Studio -Method 'POST' -Path '/api/redo' -Body '{}'
@@ -567,6 +629,223 @@ $finalBefore = Invoke-Studio -Method 'GET' -Path '/files/before.png'
 $finalAfter = Invoke-Studio -Method 'GET' -Path '/files/after.png'
 Check 'final artifacts: 640x360 before == after (original scene)' ((Get-PngDims $finalBefore.Bytes).Width -eq 640 -and (Get-PngDims $finalAfter.Bytes).Height -eq 360 -and (Get-Hash $finalBefore.Bytes) -eq (Get-Hash $finalAfter.Bytes))
 Write-SceneAfter 'final scene_after.json: rev0 + original content' { param($sa) ([int]$sa.revision -eq 0 -and $sa.entities.hero_cube.name -eq 'Hero Cube' -and $sa.entities.sun.light.color[1] -eq 0.93 -and [int]$sa.settings.width -eq 640) }
+
+# ---- final persistence/diagnostics consistency (main server)
+$persEnd = Get-Json '/api/persistence'
+$dEnd = Get-Json '/api/diagnostics'
+Check 'final /api/persistence: enabled, exists, not resumed, saved_at == state, state_version 1, no errors' ($persEnd.enabled -eq $true -and $persEnd.exists -eq $true -and $persEnd.resumed_on_start -eq $false -and $persEnd.saved_at -eq $final.persistence.saved_at -and [int]$persEnd.state_version -eq 1 -and [int]$persEnd.save_count -ge 10 -and $persEnd.last_save_error -eq $null -and $persEnd.last_load_error -eq $null)
+Check 'final diagnostics: rev0/gen tracked, redo_depth > 0 & can_redo, 3 checkpoints, usage == /api/usage, errors counted' ([int]$dEnd.scene.revision -eq $rev0 -and [int]$dEnd.scene.generation -eq $gen -and $dEnd.history.can_undo -eq $false -and $dEnd.history.can_redo -eq $true -and [int]$dEnd.history.redo_depth -ge 1 -and [int]$dEnd.history.undo_depth -eq 0 -and [int]$dEnd.checkpoint_count -eq 3 -and [int]$dEnd.usage.requests -eq [int]$usageEnd.requests -and [int]$dEnd.usage.attempts -eq [int]$usageEnd.attempts -and [int]$dEnd.errors.total -gt 0 -and $dEnd.errors.last.code -ne $null -and $dEnd.model.id -eq 'mock' -and $dEnd.state_file.enabled -eq $true -and $dEnd.state_file.exists -eq $true -and [int]$dEnd.timings.last_restore_ms -gt 0)
+if ($StateFile -ne '') {
+  $sfPathEnd = if ([System.IO.Path]::IsPathRooted($StateFile)) { $StateFile } else { Join-Path $EngineRoot $StateFile }
+  $sfEnd = Get-Content $sfPathEnd -Raw -Encoding UTF8 | ConvertFrom-Json
+  $sfEndEvents = @($sfEnd.log | ForEach-Object { $_.event })
+  Check 'final state file v1 matches live state: rev0, 3 checkpoints, usage 3, model mock, log count == live cap <= 200' ([int]$sfEnd.state_version -eq 1 -and $sfEnd.saved_at -eq $final.persistence.saved_at -and [int]$sfEnd.scene.revision -eq $rev0 -and @($sfEnd.checkpoints).Count -eq 3 -and [int]$sfEnd.usage.requests -eq 3 -and $sfEnd.model_id -eq 'mock' -and @($sfEnd.log).Count -le 200 -and @($sfEnd.log).Count -eq $logCount)
+  Check 'final state file audit log has apply/undo/redo/checkpoint/restore events' ($sfEndEvents -contains 'apply' -and $sfEndEvents -contains 'undo' -and $sfEndEvents -contains 'redo' -and $sfEndEvents -contains 'checkpoint' -and $sfEndEvents -contains 'restore' -and $sfEndEvents -contains 'persistence.fresh')
+  Check 'final state file: checkpoints cp-1..cp-3; original scene (Hero Cube, 0.93, 640x360)' (@($sfEnd.checkpoints)[0].id -eq 'cp-1' -and @($sfEnd.checkpoints)[2].id -eq 'cp-3' -and $sfEnd.scene.entities.hero_cube.name -eq 'Hero Cube' -and $sfEnd.scene.entities.sun.light.color[1] -eq 0.93 -and [int]$sfEnd.scene.settings.width -eq 640)
+}
+
+# ================================================================ P2-1 restart-resume / --fresh / corrupt / --no-persist / failing save
+Write-Output '--- P2-1 persistence lifecycle (isolated servers, state-file, out-dir)'
+$mainBase = $Base
+$resumeDir = Join-Path $EngineRoot 'out/studio/verify/resume'
+if (Test-Path $resumeDir) { Remove-Item -Recurse -Force $resumeDir }
+New-Item -ItemType Directory -Force -Path $resumeDir | Out-Null
+$resumeState = Join-Path $resumeDir 'project_state.json'
+$resumeOut = Join-Path $resumeDir 'out'
+$resumeScene = Join-Path $EngineRoot 'examples/nx/minimal_scene.json'
+
+$foundPort = $false
+for ($i = 0; $i -lt 30; $i++) {
+  $candidate = $ResumePort + $i
+  $mainPort = ([uri]$mainBase).Port
+  if ($candidate -eq $mainPort) { continue }
+  if (-not (Get-NetTCPConnection -LocalPort $candidate -State Listen -ErrorAction SilentlyContinue)) { $ResumePort = $candidate; $foundPort = $true; break }
+}
+Check 'restart-resume: found a free isolated port' $foundPort
+$Base = "http://127.0.0.1:$ResumePort"
+Write-Output ("INFO  isolated port={0} state={1}" -f $ResumePort, $resumeState)
+
+function Wait-ForBanner {
+  param([string]$LogPath, $Process, [int]$TimeoutSec = 45)
+  $deadline = (Get-Date).AddSeconds($TimeoutSec)
+  while ((Get-Date) -lt $deadline) {
+    if ((Test-Path $LogPath) -and ((Get-Content $LogPath -Raw -Encoding UTF8) -like '*Stop     Ctrl+C*')) { return $true }
+    if ($Process.HasExited) { return $false }
+    Start-Sleep -Milliseconds 250
+  }
+  return $false
+}
+function Start-IsoServer {
+  param([string]$Tag, [string[]]$Extra = @())
+  $outLog = Join-Path $resumeDir ("server-" + $Tag + ".out.log")
+  $errLog = Join-Path $resumeDir ("server-" + $Tag + ".err.log")
+  Remove-Item -Force $outLog,$errLog -ErrorAction SilentlyContinue
+  $argList = @('--port', "$ResumePort", '--scene', $resumeScene, '--out-dir', $resumeOut, '--state-file', $resumeState) + $Extra
+  $proc = Start-Process -FilePath $ServerExe -ArgumentList $argList -WorkingDirectory $EngineRoot -PassThru -RedirectStandardOutput $outLog -RedirectStandardError $errLog -WindowStyle Hidden
+  $ready = Wait-ForBanner -LogPath $outLog -Process $proc -TimeoutSec 45
+  if (-not $ready) {
+    $tail = ''
+    if (Test-Path $outLog) { $tail = (Get-Content $outLog -Raw -Encoding UTF8) }
+    $errTail = ''
+    if (Test-Path $errLog) { $errTail = (Get-Content $errLog -Raw -Encoding UTF8) }
+    throw ("isolated server " + $Tag + " did not start; out=" + $tail + " err=" + $errTail)
+  }
+  return $proc
+}
+function Stop-IsoServer {
+  param($Process)
+  if ($null -ne $Process) {
+    try { if (-not $Process.HasExited) { Stop-Process -Id $Process.Id -Force -ErrorAction SilentlyContinue } } catch {}
+    try { $Process.WaitForExit(5000) | Out-Null } catch {}
+  }
+  for ($i = 0; $i -lt 50; $i++) {
+    if (-not (Get-NetTCPConnection -LocalPort $ResumePort -State Listen -ErrorAction SilentlyContinue)) { break }
+    Start-Sleep -Milliseconds 120
+  }
+}
+function Read-StateFile {
+  param([string]$Path)
+  return (Get-Content $Path -Raw -Encoding UTF8 | ConvertFrom-Json)
+}
+
+$iso = $null
+try {
+  # ---------- A: prompt -> apply -> checkpoint -> direct edit; state file auto-saved
+  $iso = Start-IsoServer 'a'
+  $sa = Get-State
+  Check 'isolated A: fresh start rev0/gen0, persistence enabled, not resumed, saved_at set' ([int]$sa.revision -eq 0 -and [int]$sa.generation -eq 0 -and $sa.persistence.enabled -eq $true -and $sa.persistence.resumed_on_start -eq $false -and $sa.persistence.saved_at -ne $null -and @($sa.checkpoints).Count -eq 0 -and [int]$sa.usage.requests -eq 0)
+  $pa = Get-Json '/api/persistence'
+  $da = Get-Json '/api/diagnostics'
+  Check 'isolated A: /api/persistence enabled/exists/v1/save_count>=1; diagnostics pid == process, resumed false' ($pa.enabled -eq $true -and $pa.exists -eq $true -and $pa.resumed_on_start -eq $false -and [int]$pa.state_version -eq 1 -and [int]$pa.save_count -ge 1 -and $pa.last_load_error -eq $null -and $da.pid -eq $iso.Id -and $da.resumed_on_start -eq $false -and [int]$da.state_file.save_count -ge 1)
+  $fa = Read-StateFile $resumeState
+  Check 'isolated A: startup state file: state_version 1, saved_at == state, scene rev0, no checkpoints, usage 0' ([int]$fa.state_version -eq 1 -and $fa.saved_at -eq $sa.persistence.saved_at -and [int]$fa.scene.revision -eq 0 -and @($fa.checkpoints).Count -eq 0 -and [int]$fa.usage.requests -eq 0 -and $fa.model_id -eq 'mock')
+  $rpA = Invoke-Studio -Method 'POST' -Path '/api/prompt' -Body '{"text":"warm the light for persistence resume"}'
+  $rbA = $rpA.Json.tool_call.arguments.batch
+  Check 'isolated A: prompt -> mock batch expected_revision 0 + expected_generation 0, 3 ops' ($rpA.Status -eq 200 -and [int]$rbA.expected_revision -eq 0 -and [int]$rbA.expected_generation -eq 0 -and @($rbA.ops).Count -eq 3)
+  $apA = Invoke-Studio -Method 'POST' -Path '/api/apply' -Body (@{ batch = $rbA } | ConvertTo-Json -Depth 12 -Compress)
+  Check 'isolated A: apply warm batch -> rev1/gen1, light 0.62' ($apA.Status -eq 200 -and [int]$apA.Json.revision -eq 1 -and [int]$apA.Json.generation -eq 1 -and $apA.Json.scene_summary.light.color[1] -eq 0.62)
+  $cpA = Invoke-Studio -Method 'POST' -Path '/api/checkpoint' -Body '{"label":"resume-cp"}'
+  Check 'isolated A: checkpoint cp-1 (resume-cp) @ rev1/gen1 -> 201' ($cpA.Status -eq 201 -and $cpA.Json.checkpoint.id -eq 'cp-1' -and $cpA.Json.checkpoint.label -eq 'resume-cp' -and [int]$cpA.Json.checkpoint.revision -eq 1 -and [int]$cpA.Json.checkpoint.generation -eq 1)
+  $directA = @{ ops = @(@{ op = 'rename'; id = 'hero_cube'; name = 'Persisted Hero' }, @{ op = 'set_transform'; id = 'hero_cube'; translation = @(0.4, 0.9, 0.0) }); expected_revision = 1; expected_generation = 1 } | ConvertTo-Json -Depth 12 -Compress
+  $deA = Invoke-Studio -Method 'POST' -Path '/api/apply' -Body $directA
+  Check 'isolated A: direct edit (rename+set_transform) after checkpoint -> rev2/gen2' ($deA.Status -eq 200 -and [int]$deA.Json.revision -eq 2 -and [int]$deA.Json.generation -eq 2 -and $deA.Json.outcome.applied_ops -eq 2)
+  $sa2 = Get-State
+  Check 'isolated A: state rev2/gen2, cp-1 kept, usage requests 1, can_undo true' ([int]$sa2.revision -eq 2 -and [int]$sa2.generation -eq 2 -and @($sa2.checkpoints).Count -eq 1 -and @($sa2.checkpoints)[0].label -eq 'resume-cp' -and [int]$sa2.usage.requests -eq 1 -and $sa2.can_undo -eq $true -and $sa2.can_redo -eq $false)
+  $dA = Get-Json '/api/diagnostics'
+  Check 'isolated A: diagnostics undo_depth 2, redo_depth 0, checkpoint_count 1, last_apply_ms > 0, errors 0' ([int]$dA.history.undo_depth -eq 2 -and [int]$dA.history.redo_depth -eq 0 -and $dA.history.can_undo -eq $true -and $dA.history.can_redo -eq $false -and [int]$dA.checkpoint_count -eq 1 -and [int]$dA.usage.requests -eq 1 -and $dA.timings.last_apply_ms -gt 0 -and [int]$dA.errors.total -eq 0)
+  $fa2 = Read-StateFile $resumeState
+  Check 'isolated A: state file after mutations: scene rev2 Persisted Hero, cp-1 snapshot rev1 Ember Cube, usage 1, log has apply/checkpoint' ([int]$fa2.scene.revision -eq 2 -and $fa2.scene.entities.hero_cube.name -eq 'Persisted Hero' -and $fa2.scene.entities.hero_cube.transform.translation[1] -eq 0.9 -and @($fa2.checkpoints).Count -eq 1 -and @($fa2.checkpoints)[0].id -eq 'cp-1' -and @($fa2.checkpoints)[0].label -eq 'resume-cp' -and @($fa2.checkpoints)[0].scene.entities.hero_cube.name -eq 'Ember Cube' -and [int]$fa2.checkpoints[0].revision -eq 1 -and [int]$fa2.usage.requests -eq 1 -and @($fa2.log | ForEach-Object { $_.event }) -contains 'apply' -and @($fa2.log | ForEach-Object { $_.event }) -contains 'checkpoint' -and $fa2.saved_at -eq $sa2.persistence.saved_at)
+  Stop-IsoServer $iso; $iso = $null
+
+  # ---------- B: restart with the same state file -> resume (generation 0, history empty)
+  $iso = Start-IsoServer 'b'
+  $sb = Get-State
+  Check 'isolated B resume: rev2 restored, generation 0, history empty, checkpoints cp-1, usage 1' ([int]$sb.revision -eq 2 -and [int]$sb.generation -eq 0 -and $sb.can_undo -eq $false -and $sb.can_redo -eq $false -and [int]$sb.undo_depth -eq 0 -and @($sb.checkpoints).Count -eq 1 -and @($sb.checkpoints)[0].id -eq 'cp-1' -and @($sb.checkpoints)[0].label -eq 'resume-cp' -and [int]$sb.checkpoints[0].revision -eq 1 -and [int]$sb.checkpoints[0].generation -eq 1 -and [int]$sb.usage.requests -eq 1 -and [int]$sb.usage.attempts -eq 1)
+  Check 'isolated B resume: persistence.resumed_on_start true, saved_at set, model mock' ($sb.persistence.resumed_on_start -eq $true -and $sb.persistence.saved_at -ne $null -and $sb.persistence.enabled -eq $true -and $sb.model.id -eq 'mock')
+  $scB = Get-Json '/api/scene'
+  Check 'isolated B resume: /api/scene restored (Persisted Hero, translation 0.4/0.9, light 0.62), rev2/gen0, empty history' ([int]$scB.revision -eq 2 -and [int]$scB.generation -eq 0 -and $scB.scene.entities.hero_cube.name -eq 'Persisted Hero' -and $scB.scene.entities.hero_cube.transform.translation[0] -eq 0.4 -and $scB.scene.entities.hero_cube.transform.translation[1] -eq 0.9 -and $scB.scene.entities.sun.light.color[1] -eq 0.62 -and $scB.history.can_undo -eq $false -and $scB.history.can_redo -eq $false -and @($scB.checkpoints).Count -eq 1)
+  $evB = @($sb.log | ForEach-Object { $_.event })
+  Check 'isolated B resume: old log restored (checkpoint/apply) + persistence.resumed + startup entries, <= 200' ($evB -contains 'checkpoint' -and $evB -contains 'apply' -and $evB -contains 'persistence.resumed' -and $evB -contains 'studio.start' -and @($sb.log).Count -le 200)
+  $dB = Get-Json '/api/diagnostics'
+  $pbB = Get-Json '/api/persistence'
+  Check 'isolated B resume: diagnostics/persistence resumed true, checkpoint_count 1, history depths 0, saved_at matches' ($dB.resumed_on_start -eq $true -and $dB.state_file.resumed_on_start -eq $true -and [int]$dB.checkpoint_count -eq 1 -and [int]$dB.history.undo_depth -eq 0 -and [int]$dB.history.redo_depth -eq 0 -and [int]$dB.usage.requests -eq 1 -and $pbB.enabled -eq $true -and $pbB.exists -eq $true -and $pbB.resumed_on_start -eq $true -and $pbB.saved_at -eq $sb.persistence.saved_at -and $pbB.last_load_error -eq $null)
+
+  # post-resume prompt guards use generation 0 (generation is not persisted)
+  $rpB = Invoke-Studio -Method 'POST' -Path '/api/prompt' -Body '{"text":"warm again after resume"}'
+  $rbB = $rpB.Json.tool_call.arguments.batch
+  Check 'isolated B: post-resume prompt batch expected_revision 2 + expected_generation 0; usage becomes 2' ($rpB.Status -eq 200 -and [int]$rbB.expected_revision -eq 2 -and [int]$rbB.expected_generation -eq 0 -and [int]$rpB.Json.preview.generation_before -eq 0 -and [int]$rpB.Json.preview.generation_after -eq 1 -and [int]((Get-State).usage.requests) -eq 2)
+
+  # new checkpoint continues after the restored cp-1
+  $cpB = Invoke-Studio -Method 'POST' -Path '/api/checkpoint' -Body '{"label":"post-resume"}'
+  Check 'isolated B: new checkpoint -> cp-2 (no collision with restored cp-1), 2 checkpoints' ($cpB.Status -eq 201 -and $cpB.Json.checkpoint.id -eq 'cp-2' -and $cpB.Json.checkpoint.label -eq 'post-resume' -and @($cpB.Json.state.checkpoints).Count -eq 2 -and @($cpB.Json.state.checkpoints)[0].id -eq 'cp-1' -and @($cpB.Json.state.checkpoints)[1].id -eq 'cp-2')
+
+  # restore the restored cp-1 after resume: content from the persisted snapshot, revision advances, undoable
+  $rsB = Invoke-Studio -Method 'POST' -Path '/api/restore' -Body '{"id":"cp-1"}'
+  $rsBj = $rsB.Json
+  Check 'isolated B: restore cp-1 after resume -> rev 2->3, gen 0->1, checkpoint cp-1, image_diff > 0' ($rsB.Status -eq 200 -and [int]$rsBj.revision -eq 3 -and [int]$rsBj.generation -eq 1 -and [int]$rsBj.outcome.revision_before -eq 2 -and [int]$rsBj.outcome.revision_after -eq 3 -and [int]$rsBj.outcome.generation_before -eq 0 -and [int]$rsBj.outcome.generation_after -eq 1 -and $rsBj.outcome.checkpoint.id -eq 'cp-1' -and $rsBj.outcome.image_diff.changed_pixels -gt 0 -and $rsBj.can_undo -eq $true -and $rsBj.can_redo -eq $false)
+  $scRB = Get-Json '/api/scene'
+  Check 'isolated B: restored content: Ember Cube, transform 0.75, light 0.62; checkpoints [cp-1,cp-2]; undo_depth 1' ($scRB.scene.entities.hero_cube.name -eq 'Ember Cube' -and $scRB.scene.entities.hero_cube.transform.translation[1] -eq 0.75 -and [int]$scRB.scene.entities.hero_cube.transform.translation[0] -eq 0 -and $scRB.scene.entities.sun.light.color[1] -eq 0.62 -and [int]$scRB.revision -eq 3 -and [int]$scRB.generation -eq 1 -and @($scRB.checkpoints).Count -eq 2 -and $scRB.history.undo_depth -eq 1 -and $scRB.history.can_undo -eq $true -and $scRB.history.can_redo -eq $false)
+  $dRB = Get-Json '/api/diagnostics'
+  Check 'isolated B: diagnostics after restore: undo_depth 1, redo_depth 0, restores 1, checkpoint_count 2, last_restore_ms > 0' ([int]$dRB.history.undo_depth -eq 1 -and [int]$dRB.history.redo_depth -eq 0 -and [int]$dRB.timings.restores -eq 1 -and [int]$dRB.checkpoint_count -eq 2 -and [int]$dRB.scene.revision -eq 3 -and $dRB.timings.last_restore_ms -gt 0)
+  $fsB = Read-StateFile $resumeState
+  Check 'isolated B: state file after restore: scene rev3 Ember Cube, 2 checkpoints, usage 2, log has persistence.resumed/restore/checkpoint' ([int]$fsB.scene.revision -eq 3 -and $fsB.scene.entities.hero_cube.name -eq 'Ember Cube' -and @($fsB.checkpoints).Count -eq 2 -and [int]$fsB.usage.requests -eq 2 -and @($fsB.log | ForEach-Object { $_.event }) -contains 'persistence.resumed' -and @($fsB.log | ForEach-Object { $_.event }) -contains 'restore' -and @($fsB.log | ForEach-Object { $_.event }) -contains 'checkpoint')
+
+  # undo / redo after restore (both auto-save; redo_depth tracked)
+  $unB = Invoke-Studio -Method 'POST' -Path '/api/undo' -Body '{}'
+  $unBj = $unB.Json
+  $dB2 = Get-Json '/api/diagnostics'
+  Check 'isolated B: undo after restore -> rev2/gen2, Persisted Hero content, redo_depth 1' ($unB.Status -eq 200 -and [int]$unBj.revision -eq 2 -and [int]$unBj.generation -eq 2 -and [int]$unBj.outcome.revision_after -eq 2 -and $unBj.can_redo -eq $true -and [int]$dB2.history.redo_depth -eq 1 -and [int]$dB2.history.undo_depth -eq 0 -and (Get-Json '/api/scene').scene.entities.hero_cube.name -eq 'Persisted Hero')
+  $reB = Invoke-Studio -Method 'POST' -Path '/api/redo' -Body '{}'
+  $reBj = $reB.Json
+  $dB3 = Get-Json '/api/diagnostics'
+  Check 'isolated B: redo after undo -> rev3/gen3, cp-1 snapshot content, redo_depth 0' ($reB.Status -eq 200 -and [int]$reBj.revision -eq 3 -and [int]$reBj.generation -eq 3 -and $reBj.can_redo -eq $false -and [int]$dB3.history.redo_depth -eq 0 -and [int]$dB3.history.undo_depth -eq 1 -and (Get-Json '/api/scene').scene.entities.hero_cube.name -eq 'Ember Cube')
+  Stop-IsoServer $iso; $iso = $null
+
+  # ---------- C: --fresh ignores the saved state and overwrites it at startup
+  $iso = Start-IsoServer 'fresh' @('--fresh')
+  $sfc = Get-State
+  $evC = @($sfc.log | ForEach-Object { $_.event })
+  Check 'isolated C --fresh: rev0/gen0, no checkpoints/usage, not resumed, note mentions --fresh' ([int]$sfc.revision -eq 0 -and [int]$sfc.generation -eq 0 -and @($sfc.checkpoints).Count -eq 0 -and [int]$sfc.usage.requests -eq 0 -and $sfc.persistence.resumed_on_start -eq $false -and $sfc.persistence.note -like '*--fresh*' -and $sfc.model.id -eq 'mock')
+  Check 'isolated C --fresh: log has persistence.fresh, no old checkpoint/apply/resume entries' ($evC -contains 'persistence.fresh' -and $evC -notcontains 'checkpoint' -and $evC -notcontains 'persistence.resumed' -and $evC -notcontains 'apply')
+  $fc = Read-StateFile $resumeState
+  Check 'isolated C --fresh: state file rewritten: rev0, 0 checkpoints, usage 0, log without checkpoint, saved_at == state' ([int]$fc.scene.revision -eq 0 -and $fc.scene.entities.hero_cube.name -eq 'Hero Cube' -and @($fc.checkpoints).Count -eq 0 -and [int]$fc.usage.requests -eq 0 -and @($fc.log | ForEach-Object { $_.event }) -notcontains 'checkpoint' -and $fc.saved_at -eq $sfc.persistence.saved_at)
+  $saFresh = Get-Content (Join-Path $resumeOut 'scene_after.json') -Raw -Encoding UTF8 | ConvertFrom-Json
+  Check 'isolated C --fresh: scene_after.json in isolated out-dir is the rev0 original (Hero Cube)' ([int]$saFresh.revision -eq 0 -and $saFresh.entities.hero_cube.name -eq 'Hero Cube')
+  Stop-IsoServer $iso; $iso = $null
+
+  # ---------- D: corrupt state file -> load_failed log, fallback to --scene, repaired at startup
+  [System.IO.File]::WriteAllText($resumeState, '{ this is not a valid project state ', (New-Object System.Text.UTF8Encoding($false)))
+  $iso = Start-IsoServer 'corrupt'
+  $sd = Get-State
+  $evD = @($sd.log | ForEach-Object { $_.event })
+  $pd = Get-Json '/api/persistence'
+  $dd = Get-Json '/api/diagnostics'
+  Check 'isolated D corrupt: starts from --scene (rev0/gen0, no checkpoints/usage, Hero Cube), not resumed' ([int]$sd.revision -eq 0 -and [int]$sd.generation -eq 0 -and @($sd.checkpoints).Count -eq 0 -and [int]$sd.usage.requests -eq 0 -and $sd.persistence.resumed_on_start -eq $false -and (Get-Json '/api/scene').scene.entities.hero_cube.name -eq 'Hero Cube')
+  Check 'isolated D corrupt: persistence.load_failed warning logged; last_load_error + note mention --scene fallback' ($evD -contains 'persistence.load_failed' -and $evD -notcontains 'persistence.resumed' -and $pd.last_load_error.Length -gt 0 -and $pd.resumed_on_start -eq $false -and $sd.persistence.note -like '*--scene*' -and $dd.resumed_on_start -eq $false -and $dd.state_file.last_load_error.Length -gt 0)
+  $fd = Read-StateFile $resumeState
+  Check 'isolated D corrupt: startup save repaired the file (valid v1, rev0, no checkpoints) and saved_at set' ($pd.exists -eq $true -and $pd.saved_at -ne $null -and [int]$fd.state_version -eq 1 -and [int]$fd.scene.revision -eq 0 -and @($fd.checkpoints).Count -eq 0 -and @($fd.log | ForEach-Object { $_.event }) -notcontains 'checkpoint')
+  Stop-IsoServer $iso; $iso = $null
+
+  # ---------- E: --no-persist neither reads nor writes the state file
+  $nopersistBefore = Get-FileHash -Algorithm SHA256 -Path $resumeState
+  $iso = Start-IsoServer 'nopersist' @('--no-persist')
+  $se = Get-State
+  $pe = Get-Json '/api/persistence'
+  $evE = @($se.log | ForEach-Object { $_.event })
+  Check 'isolated E --no-persist: enabled false, not resumed, saved_at null, note mentions --no-persist' ($se.persistence.enabled -eq $false -and $se.persistence.resumed_on_start -eq $false -and $se.persistence.saved_at -eq $null -and $se.persistence.note -like '*--no-persist*' -and $pe.enabled -eq $false -and $pe.resumed_on_start -eq $false -and $pe.saved_at -eq $null -and $evE -contains 'persistence.disabled')
+  Check 'isolated E --no-persist: starts from --scene (rev0, no checkpoints, usage 0); /api/persistence.exists reflects the untouched file' ([int]$se.revision -eq 0 -and [int]$se.generation -eq 0 -and @($se.checkpoints).Count -eq 0 -and [int]$se.usage.requests -eq 0 -and $pe.exists -eq $true)
+  $rpE = Invoke-Studio -Method 'POST' -Path '/api/prompt' -Body '{"text":"no persist mock prompt"}'
+  $rbE = $rpE.Json.tool_call.arguments.batch
+  $apE = Invoke-Studio -Method 'POST' -Path '/api/apply' -Body (@{ batch = $rbE } | ConvertTo-Json -Depth 12 -Compress)
+  $se2 = Get-State
+  $nopersistAfter = Get-FileHash -Algorithm SHA256 -Path $resumeState
+  Check 'isolated E --no-persist: prompt+apply work (rev1/gen1) but the state file is byte-identical (hash equal, still rev0)' ($apE.Status -eq 200 -and [int]$se2.revision -eq 1 -and [int]$se2.generation -eq 1 -and $se2.persistence.saved_at -eq $null -and $nopersistAfter.Hash -eq $nopersistBefore.Hash -and [int]((Read-StateFile $resumeState).scene.revision) -eq 0)
+  Stop-IsoServer $iso; $iso = $null
+
+  # ---------- F: a failing state path (a directory) is logged, never breaks successful requests
+  $blockedState = Join-Path $resumeDir 'blocked_state_dir'
+  New-Item -ItemType Directory -Force -Path $blockedState | Out-Null
+  $blockedOut = Join-Path $resumeDir 'out_blocked'
+  $iso = Start-IsoServer 'failing' @('--state-file', $blockedState, '--out-dir', $blockedOut)
+  $sf = Get-State
+  $pf = Get-Json '/api/persistence'
+  $evF = @($sf.log | ForEach-Object { $_.event })
+  Check 'isolated F failing save: server starts; persistence.save_failed logged; last_save_error set; saved_at null; note includes error' ($evF -contains 'persistence.save_failed' -and $sf.persistence.enabled -eq $true -and $sf.persistence.saved_at -eq $null -and $pf.exists -eq $false -and $pf.last_save_error.Length -gt 0 -and ([string]$sf.persistence.note).Contains([string]$pf.last_save_error))
+  $rpF = Invoke-Studio -Method 'POST' -Path '/api/prompt' -Body '{"text":"prompt while save fails"}'
+  $cpF = Invoke-Studio -Method 'POST' -Path '/api/checkpoint' -Body '{"label":"while-save-fails"}'
+  $sf2 = Get-State
+  $pf2 = Get-Json '/api/persistence'
+  $evF2 = @($sf2.log | ForEach-Object { $_.event })
+  Check 'isolated F failing save: prompt 200 + checkpoint 201 still succeed; in-memory state intact (usage 1, cp-1); saved_at stays null' ($rpF.Status -eq 200 -and $cpF.Status -eq 201 -and $cpF.Json.checkpoint.id -eq 'cp-1' -and @($sf2.checkpoints).Count -eq 1 -and [int]$sf2.usage.requests -eq 1 -and $sf2.persistence.saved_at -eq $null -and $pf2.last_save_error.Length -gt 0 -and ([string]$pf2.note).Contains([string]$pf2.last_save_error))
+  Check 'isolated F failing save: diagnostics state_file.exists false + last_save_error; audit log has >=2 persistence.save_failed entries' ($evF2 -contains 'persistence.save_failed' -and @($sf2.log | Where-Object { $_.event -eq 'persistence.save_failed' }).Count -ge 2 -and (Get-Json '/api/diagnostics').state_file.exists -eq $false -and (Get-Json '/api/diagnostics').state_file.last_save_error.Length -gt 0)
+  Stop-IsoServer $iso; $iso = $null
+} catch {
+  Check 'restart-resume section completed without exceptions' $false ("exception: " + $_.Exception.Message)
+} finally {
+  if ($null -ne $iso) { Stop-IsoServer $iso }
+  $Base = $mainBase
+}
+Write-Output ("INFO  restart-resume evidence: {0}" -f $resumeDir)
 
 Write-Output ("RESULT pass={0} fail={1}" -f $script:pass, $script:fail)
 if ($script:fail -gt 0) { exit 1 }

@@ -23,8 +23,16 @@
  *   refresh / API cleanup -> undo x2 back to rev 0 / gen 10; state, metrics,
  *                   usage, log events and checkpoints verified via HTTP
  *
- * Run against a FRESH mock-mode server (restart it between runs):
+ * Run against a FRESH mock-mode server. P2-1 persistence auto-resumes the state file by
+ * default, so start the server with --fresh + an isolated state file (never the default
+ * out/studio/project_state.json), e.g.:
+ *   cd engine
+ *   .\target\debug\nx-studio-server.exe --port 4180 --fresh --state-file out/studio/verify/e2e-state.json
  *   node crates/nx_studio_server/scripts/browser-e2e.mjs http://127.0.0.1:4180
+ *
+ * The flow checks the v2 UI and ends at rev 0 / generation 10 / 1 checkpoint / usage 2;
+ * the E2E leaves the state file at out/studio/verify/e2e-state.json (rev 0, cp-1, usage 2).
+ * Extra /api/state.persistence + links fields are additive and ignored by the frontend.
  *
  * Env: CHROME_PATH (default Chrome on Windows), CDP_PORT (default 9333),
  *      E2E_OUT_DIR (default out/studio/verify).

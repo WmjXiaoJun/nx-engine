@@ -336,7 +336,7 @@ fn require_method(method: &str, expected: &str) -> Result<(), StudioError> {
     }
 }
 
-const API_ENDPOINTS_HINT: &str = "可用端点：GET /api/state · GET /api/scene · POST /api/prompt · POST /api/apply · POST /api/undo · POST /api/redo · POST /api/checkpoint · POST /api/restore · GET /api/models · POST /api/model · GET /api/usage";
+const API_ENDPOINTS_HINT: &str = "可用端点：GET /api/state · GET /api/scene · GET /api/models · GET /api/usage · GET /api/persistence · GET /api/diagnostics · POST /api/prompt · POST /api/apply · POST /api/undo · POST /api/redo · POST /api/checkpoint · POST /api/restore · POST /api/model";
 
 fn route(req: &HttpRequest, shared: &Shared) -> Result<HttpResponse, StudioError> {
     let path = req.path.as_str();
@@ -374,6 +374,22 @@ fn route_api(req: &HttpRequest, shared: &Shared) -> Result<HttpResponse, StudioE
             let payload = {
                 let guard = lock_state(&shared.state);
                 guard.usage_json()
+            };
+            Ok(HttpResponse::json(200, &payload))
+        }
+        "/api/persistence" => {
+            require_method(method, "GET")?;
+            let payload = {
+                let guard = lock_state(&shared.state);
+                guard.persistence_json()
+            };
+            Ok(HttpResponse::json(200, &payload))
+        }
+        "/api/diagnostics" => {
+            require_method(method, "GET")?;
+            let payload = {
+                let guard = lock_state(&shared.state);
+                guard.diagnostics_json()
             };
             Ok(HttpResponse::json(200, &payload))
         }
@@ -792,6 +808,10 @@ fn handle_connection(mut stream: TcpStream, shared: &Arc<Shared>) {
             (method, path, result)
         }
         ReadOutcome::Reject(error) => {
+            {
+                let mut guard = lock_state(&shared.state);
+                guard.record_error(error.status, &error.code, &error.message, error.path.as_deref());
+            }
             let response = HttpResponse::from_error(&error);
             if let Err(write_error) = write_response(&mut stream, &response) {
                 eprintln!("[studio] 写响应失败：{write_error}");
@@ -807,7 +827,15 @@ fn handle_connection(mut stream: TcpStream, shared: &Arc<Shared>) {
 
     let response = match result {
         Ok(response) => response,
-        Err(error) => HttpResponse::from_error(&error),
+        Err(error) => {
+            // Diagnostics only: count error responses + remember the last one
+            // (in memory, never persisted, never appended to the audit log).
+            {
+                let mut guard = lock_state(&shared.state);
+                guard.record_error(error.status, &error.code, &error.message, error.path.as_deref());
+            }
+            HttpResponse::from_error(&error)
+        }
     };
     if let Err(write_error) = write_response(&mut stream, &response) {
         eprintln!("[studio] 写响应失败：{write_error}");
@@ -837,14 +865,23 @@ pub fn bind(config: &Config) -> Result<TcpListener, String> {
 
 fn print_banner(shared: &Shared) {
     let config = &shared.config;
-    let (revision, generation, entities, materials, current_id) = {
+    let (revision, generation, entities, materials, current_id, persistence_line) = {
         let guard = lock_state(&shared.state);
+        let p = &guard.persistence;
+        let line = format!(
+            "{}（{}；{}；saved_at {}）",
+            p.path_label,
+            if p.enabled { "自动保存开启" } else { "--no-persist 禁用" },
+            if p.resumed_on_start { "启动已恢复" } else { "启动未恢复" },
+            p.saved_at.clone().unwrap_or_else(|| "—".to_string())
+        );
         (
             guard.store.revision(),
             guard.store.generation(),
             guard.store.scene().entities.len(),
             guard.store.scene().materials.len(),
             guard.selected_model_id.clone(),
+            line,
         )
     };
     let entries = models::catalog(config);
@@ -875,10 +912,14 @@ fn print_banner(shared: &Shared) {
         "  Out      {}（before.png / after.png / diff.png / scene_after.json）",
         config.engine_relative(&config.out_dir)
     );
+    println!("  State    {persistence_line}");
+    println!("           （state v1：scene/checkpoints/审计日志≤200/usage/模型 id；不存 generation 与 undo/redo 栈）");
     println!("  Render   nx_bevy_render 子进程（--render-only）+ nx_image_diff；history/checkpoint = SceneStore + 内存快照");
     println!("  Routes   GET  /                  Studio 四区页面（apps/studio）");
-    println!("           GET  /api/state          state + generation + 日志 + 指标 + usage + model + checkpoints");
+    println!("           GET  /api/state          state + generation + 日志 + 指标 + usage + model + checkpoints + persistence");
     println!("           GET  /api/scene          完整场景 JSON + history(can_undo/can_redo/undo_depth) + checkpoints");
+    println!("           GET  /api/persistence    state 文件 enabled/path/exists/resumed_on_start/saved_at/note");
+    println!("           GET  /api/diagnostics    version/pid/uptime/build/scene/model/timings/history/usage/errors");
     println!("           POST /api/prompt         provider/mock → apply 批（expected_revision + expected_generation；仅累计 usage）");
     println!("           POST /api/apply          CAS(rev+gen) → 渲染 + diff（分辨率变化自动按新尺寸重渲染 before）→ 提交");
     println!("           POST /api/undo|redo      SceneStore::undo/redo → 重渲染当前场景 → 返回 state + outcome");
@@ -959,7 +1000,13 @@ mod tests {
     fn shared_with(env: EnvInputs, tag: &str) -> Arc<Shared> {
         // Use an empty scratch out-dir so `/files/*` is guaranteed missing and
         // the tests never depend on artifacts left behind by a real server run.
-        let args = vec!["--out-dir".to_string(), scratch_out_dir(tag)];
+        // --no-persist: the tests must never read or write the workspace state file;
+        // persistence is exercised explicitly by the dedicated tests below.
+        let args = vec![
+            "--out-dir".to_string(),
+            scratch_out_dir(tag),
+            "--no-persist".to_string(),
+        ];
         let config = match parse_cli(&args, &env).expect("default config") {
             CliParse::Run(config) => config,
             CliParse::Help => panic!("unexpected help"),
@@ -967,6 +1014,65 @@ mod tests {
         let config = Arc::new(config);
         let scene = Scene::from_json_str(MINIMAL_SCENE_JSON).expect("minimal scene");
         let state = StudioState::new(config.clone(), SceneStore::new(scene));
+        Arc::new(Shared {
+            config,
+            state: Mutex::new(state),
+        })
+    }
+
+    /// Shared state with persistence enabled against an isolated state file and
+    /// out-dir under `out/studio/_unit_tests` (never the workspace state file).
+    /// Runs `init_persistence` and (unless `--fresh` is passed) a startup save.
+    fn shared_with_persistence(env: EnvInputs, tag: &str, extra_args: &[&str]) -> Arc<Shared> {
+        let out = scratch_out_dir(&format!("{tag}_out"));
+        let state_dir = scratch_out_dir(&format!("{tag}_state"));
+        let state_file = std::path::Path::new(&state_dir).join("project_state.json");
+        let mut args = vec![
+            "--out-dir".to_string(),
+            out,
+            "--state-file".to_string(),
+            state_file.to_string_lossy().to_string(),
+        ];
+        for arg in extra_args {
+            args.push((*arg).to_string());
+        }
+        let config = match parse_cli(&args, &env).expect("persistence test config") {
+            CliParse::Run(config) => config,
+            CliParse::Help => panic!("unexpected help"),
+        };
+        let config = Arc::new(config);
+        let scene = Scene::from_json_str(MINIMAL_SCENE_JSON).expect("minimal scene");
+        let mut state = StudioState::new(config.clone(), SceneStore::new(scene));
+        state.init_persistence();
+        state.persist_now("startup");
+        Arc::new(Shared {
+            config,
+            state: Mutex::new(state),
+        })
+    }
+
+    /// Shared state at an explicit (deterministic) out-dir/state-file pair —
+    /// used by the HTTP restart/resume tests. Runs `init_persistence` and one
+    /// startup save, mirroring `main`.
+    fn shared_at(env: EnvInputs, out: &str, state_file: &str, extra_args: &[&str]) -> Arc<Shared> {
+        let mut args = vec![
+            "--out-dir".to_string(),
+            out.to_string(),
+            "--state-file".to_string(),
+            state_file.to_string(),
+        ];
+        for arg in extra_args {
+            args.push((*arg).to_string());
+        }
+        let config = match parse_cli(&args, &env).expect("shared_at config") {
+            CliParse::Run(config) => config,
+            CliParse::Help => panic!("unexpected help"),
+        };
+        let config = Arc::new(config);
+        let scene = Scene::from_json_str(MINIMAL_SCENE_JSON).expect("minimal scene");
+        let mut state = StudioState::new(config.clone(), SceneStore::new(scene));
+        state.init_persistence();
+        state.persist_now("startup");
         Arc::new(Shared {
             config,
             state: Mutex::new(state),
@@ -1662,5 +1768,277 @@ mod tests {
         .expect("batch parses");
         assert_eq!(batch.expected_revision, Some(1));
         assert_eq!(batch.expected_generation, Some(4));
+    }
+
+    // ── P2-1 persistence + diagnostics over HTTP ─────────────────────────────
+
+    fn json_keys(value: &Value) -> Vec<String> {
+        value
+            .as_object()
+            .expect("object")
+            .keys()
+            .cloned()
+            .collect()
+    }
+
+    #[test]
+    fn persistence_and_diagnostics_endpoints_over_http() {
+        let shared = shared_with_persistence(EnvInputs::default(), "persist_http", &[]);
+
+        // /api/state: exact 5-field persistence summary + links; existing fields kept.
+        let (status, _, state) = roundtrip(shared.clone(), &get("/api/state"));
+        assert_eq!(status, 200);
+        let mut keys = json_keys(&state["persistence"]);
+        keys.sort();
+        assert_eq!(keys, vec!["enabled", "note", "path", "resumed_on_start", "saved_at"]);
+        assert_eq!(state["persistence"]["enabled"], true);
+        assert!(state["persistence"]["path"].as_str().expect("path").ends_with("project_state.json"));
+        assert_eq!(state["persistence"]["resumed_on_start"], false);
+        assert!(state["persistence"]["saved_at"].as_str().expect("saved_at").ends_with('Z'));
+        assert!(state["persistence"]["note"].as_str().expect("note").contains("自动保存"));
+        assert_eq!(state["links"]["persistence"], "/api/persistence");
+        assert_eq!(state["links"]["diagnostics"], "/api/diagnostics");
+        // Existing v2 fields are untouched.
+        assert_eq!(state["revision"], 0);
+        assert_eq!(state["generation"], 0);
+        assert_eq!(state["checkpoints"].as_array().expect("checkpoints").len(), 0);
+        assert_eq!(state["model"]["id"], "mock");
+
+        // Startup save exists on disk and matches the summary.
+        let saved_at = state["persistence"]["saved_at"].as_str().expect("saved_at").to_string();
+        let saved = crate::persistence::load_state(&shared.config.state_file).expect("startup state file");
+        assert_eq!(saved.state_version, 1);
+        assert_eq!(saved.saved_at, saved_at);
+        assert_eq!(saved.model_id, "mock");
+        assert_eq!(saved.scene.revision, 0);
+        assert!(saved.checkpoints.is_empty());
+        assert_eq!(saved.usage.requests, 0);
+        let events: Vec<&str> = saved.log.iter().map(|entry| entry.event.as_str()).collect();
+        assert!(events.contains(&"studio.start"));
+        assert!(events.contains(&"persistence.start"));
+
+        // GET /api/persistence: summary + exists + diagnostic extras.
+        let (status, _, persistence) = roundtrip(shared.clone(), &get("/api/persistence"));
+        assert_eq!(status, 200);
+        for key in [
+            "enabled", "path", "exists", "resumed_on_start", "saved_at", "note",
+            "state_version", "save_count", "last_save_error", "last_load_error",
+        ] {
+            assert!(persistence.get(key).is_some(), "/api/persistence missing {key}");
+        }
+        assert_eq!(persistence["enabled"], true);
+        assert_eq!(persistence["exists"], true);
+        assert_eq!(persistence["resumed_on_start"], false);
+        assert_eq!(persistence["saved_at"], saved_at);
+        assert_eq!(persistence["state_version"], 1);
+        assert_eq!(persistence["save_count"], 1);
+        assert_eq!(persistence["last_save_error"], Value::Null);
+        assert_eq!(persistence["last_load_error"], Value::Null);
+        assert_eq!(persistence["path"], state["persistence"]["path"]);
+
+        // GET /api/diagnostics: minimal, secret-free runtime diagnostics.
+        let (status, _, diag) = roundtrip(shared.clone(), &get("/api/diagnostics"));
+        assert_eq!(status, 200);
+        assert_eq!(diag["server_version"], crate::config::SERVER_VERSION);
+        assert_eq!(diag["api_version"], crate::config::API_VERSION);
+        assert_eq!(diag["contract"], "studio-v0");
+        assert_eq!(diag["pid"], std::process::id());
+        assert!(diag["uptime_ms"].as_u64().is_some());
+        assert_eq!(diag["build"]["debug_assertions"], cfg!(debug_assertions));
+        assert!(diag["build"]["profile"].as_str().is_some());
+        assert_eq!(diag["scene"]["path"], "examples/nx/minimal_scene.json");
+        assert_eq!(diag["scene"]["revision"], 0);
+        assert_eq!(diag["scene"]["generation"], 0);
+        assert_eq!(diag["scene"]["entities"], 5);
+        assert_eq!(diag["scene"]["materials"], 3);
+        assert_eq!(diag["scene"]["resolution"]["width"], 640);
+        assert_eq!(diag["state_file"]["path"], state["persistence"]["path"]);
+        assert_eq!(diag["state_file"]["enabled"], true);
+        assert_eq!(diag["state_file"]["exists"], true);
+        assert_eq!(diag["state_file"]["resumed_on_start"], false);
+        assert_eq!(diag["state_file"]["save_count"], 1);
+        assert_eq!(diag["resumed_on_start"], false);
+        assert_eq!(diag["model"]["id"], "mock");
+        assert_eq!(diag["model"]["provider"], "mock");
+        assert_eq!(diag["model"]["status"], "ready");
+        assert_eq!(diag["model"]["ready"], true);
+        assert_eq!(diag["history"]["can_undo"], false);
+        assert_eq!(diag["history"]["can_redo"], false);
+        assert_eq!(diag["history"]["undo_depth"], 0);
+        assert_eq!(diag["history"]["redo_depth"], 0);
+        assert_eq!(diag["history"]["undo_limit"], crate::config::UNDO_LIMIT);
+        assert_eq!(diag["checkpoint_count"], 0);
+        assert_eq!(diag["checkpoint_limit"], crate::config::CHECKPOINT_LIMIT);
+        assert_eq!(diag["usage"]["requests"], 0);
+        assert_eq!(diag["usage"]["attempts"], 0);
+        for key in ["last_apply_ms", "last_undo_ms", "last_redo_ms", "last_restore_ms", "last_render_ms"] {
+            assert!(diag["timings"].get(key).is_some(), "timings missing {key}");
+        }
+        assert_eq!(diag["errors"]["total"], 0);
+        assert_eq!(diag["errors"]["last"], Value::Null);
+        assert_eq!(diag["persistence"]["enabled"], true);
+        assert_eq!(diag["persistence"]["exists"], true);
+        assert!(diag["notes"].as_array().expect("notes").len() >= 3);
+        let diag_text = diag.to_string();
+        assert!(!diag_text.contains("sk-"), "diagnostics must never leak a key");
+        assert!(!diag_text.contains("DEEPSEEK_API_KEY="));
+
+        // Method guards for the new read-only endpoints.
+        let (status, headers, body) = roundtrip(shared.clone(), &post("/api/persistence", "{}"));
+        assert_eq!(status, 405);
+        assert!(headers.contains("allow: get"));
+        assert_eq!(body["code"], "E_METHOD_NOT_ALLOWED");
+        let (status, headers, body) = roundtrip(shared.clone(), &post("/api/diagnostics", "{}"));
+        assert_eq!(status, 405);
+        assert!(headers.contains("allow: get"));
+        assert_eq!(body["code"], "E_METHOD_NOT_ALLOWED");
+
+        // Error counters: the two 405s are recorded (diagnostics only, no audit log entry).
+        let (_, _, state_after_guards) = roundtrip(shared.clone(), &get("/api/state"));
+        let log_len_after_guards = state_after_guards["log"].as_array().expect("log").len();
+        let (_, _, diag) = roundtrip(shared.clone(), &get("/api/diagnostics"));
+        assert_eq!(diag["errors"]["total"], 2);
+        assert_eq!(diag["errors"]["last"]["code"], "E_METHOD_NOT_ALLOWED");
+        assert_eq!(diag["errors"]["last"]["status"], 405);
+
+        // A checkpoint auto-saves: save_count grows, the state file has cp-1.
+        let (status, _, cp) = roundtrip(shared.clone(), &post("/api/checkpoint", r#"{"label":"http-persist"}"#));
+        assert_eq!(status, 201);
+        assert_eq!(cp["checkpoint"]["id"], "cp-1");
+        let (_, _, persistence) = roundtrip(shared.clone(), &get("/api/persistence"));
+        assert_eq!(persistence["save_count"], 2);
+        assert_ne!(persistence["saved_at"], saved_at);
+        let (_, _, state) = roundtrip(shared.clone(), &get("/api/state"));
+        assert_eq!(state["persistence"]["saved_at"], persistence["saved_at"]);
+        assert_eq!(state["persistence"]["resumed_on_start"], false);
+        let saved = crate::persistence::load_state(&shared.config.state_file).expect("state after checkpoint");
+        assert_eq!(saved.checkpoints.len(), 1);
+        assert_eq!(saved.checkpoints[0].id, "cp-1");
+        assert_eq!(saved.checkpoints[0].label, "http-persist");
+        assert_eq!(saved.saved_at, persistence["saved_at"]);
+        assert_eq!(saved.log.last().expect("last log").event, "checkpoint");
+
+        // A 409 records the last error and leaves the log/state unchanged.
+        let (status, _, body) = roundtrip(shared.clone(), &post("/api/undo", "{}"));
+        assert_eq!(status, 409);
+        assert_eq!(body["code"], "C_NO_UNDO");
+        let (_, _, diag) = roundtrip(shared.clone(), &get("/api/diagnostics"));
+        assert_eq!(diag["errors"]["total"], 3);
+        assert_eq!(diag["errors"]["last"]["code"], "C_NO_UNDO");
+        assert_eq!(diag["errors"]["last"]["status"], 409);
+        assert_eq!(diag["checkpoint_count"], 1);
+        let (_, _, state) = roundtrip(shared.clone(), &get("/api/state"));
+        assert_eq!(state["log"].as_array().expect("log").len(), log_len_after_guards + 1);
+
+        // A no-op model switch does not save; a real switch auto-saves `model_id`.
+        let (_, _, _) = roundtrip(shared.clone(), &post("/api/model", r#"{"id":"mock"}"#));
+        let (_, _, persistence) = roundtrip(shared.clone(), &get("/api/persistence"));
+        assert_eq!(persistence["save_count"], 2);
+
+        // Unknown API hint lists the two new endpoints.
+        let (status, _, body) = roundtrip(shared.clone(), &get("/api/nope"));
+        assert_eq!(status, 404);
+        let hint = body["hint"].as_str().expect("hint");
+        assert!(hint.contains("/api/persistence"));
+        assert!(hint.contains("/api/diagnostics"));
+        assert!(hint.contains("/api/scene"));
+    }
+
+    #[test]
+    fn persistence_resumes_and_fresh_over_http() {
+        let root = scratch_out_dir("resume_http");
+        let out = std::path::Path::new(&root).join("out").to_string_lossy().to_string();
+        let state_file = std::path::Path::new(&root).join("project_state.json").to_string_lossy().to_string();
+
+        // Run 1: fresh state, checkpoint + one mock prompt (usage) -> auto-saved.
+        let shared1 = shared_at(EnvInputs::default(), &out, &state_file, &[]);
+        let (status, _, state) = roundtrip(shared1.clone(), &get("/api/state"));
+        assert_eq!(status, 200);
+        assert_eq!(state["persistence"]["resumed_on_start"], false);
+        assert_eq!(state["persistence"]["enabled"], true);
+        let (status, _, cp) = roundtrip(shared1.clone(), &post("/api/checkpoint", r#"{"label":"http-resume"}"#));
+        assert_eq!(status, 201);
+        assert_eq!(cp["checkpoint"]["id"], "cp-1");
+        let (status, _, prompt) = roundtrip(shared1.clone(), &post("/api/prompt", r#"{"text":"warm"}"#));
+        assert_eq!(status, 200);
+        assert_eq!(prompt["requires_review"], true);
+        let (_, _, state) = roundtrip(shared1.clone(), &get("/api/state"));
+        assert_eq!(state["usage"]["requests"], 1);
+        assert_eq!(state["usage"]["attempts"], 1);
+        let saved = crate::persistence::load_state(std::path::Path::new(&state_file)).expect("state after run 1");
+        assert_eq!(saved.checkpoints.len(), 1);
+        assert_eq!(saved.usage.requests, 1);
+        drop(shared1);
+
+        // Run 2: same state file -> resume scene (revision), checkpoints, usage,
+        // model and log; generation stays 0 and history is empty.
+        let shared2 = shared_at(EnvInputs::default(), &out, &state_file, &[]);
+        let (status, _, state) = roundtrip(shared2.clone(), &get("/api/state"));
+        assert_eq!(status, 200);
+        assert_eq!(state["revision"], 0);
+        assert_eq!(state["generation"], 0);
+        assert_eq!(state["persistence"]["resumed_on_start"], true);
+        assert!(state["persistence"]["note"].as_str().expect("note").contains("从 state 文件恢复"));
+        assert_eq!(state["checkpoints"].as_array().expect("checkpoints").len(), 1);
+        assert_eq!(state["checkpoints"][0]["id"], "cp-1");
+        assert_eq!(state["checkpoints"][0]["label"], "http-resume");
+        assert_eq!(state["usage"]["requests"], 1);
+        assert_eq!(state["usage"]["attempts"], 1);
+        assert_eq!(state["can_undo"], false);
+        assert_eq!(state["can_redo"], false);
+        assert_eq!(state["undo_depth"], 0);
+        assert_eq!(state["model"]["id"], "mock");
+        let log_events: Vec<&str> = state["log"].as_array().expect("log").iter().filter_map(|e| e["event"].as_str()).collect();
+        assert!(log_events.contains(&"checkpoint"), "old audit log must be restored: {log_events:?}");
+        assert!(log_events.contains(&"persistence.resumed"));
+        assert!(log_events.contains(&"persistence.start"));
+
+        let (status, _, scene) = roundtrip(shared2.clone(), &get("/api/scene"));
+        assert_eq!(status, 200);
+        assert_eq!(scene["checkpoints"].as_array().expect("checkpoints").len(), 1);
+        assert_eq!(scene["history"]["can_undo"], false);
+        assert_eq!(scene["history"]["can_redo"], false);
+        let (_, _, diag) = roundtrip(shared2.clone(), &get("/api/diagnostics"));
+        assert_eq!(diag["resumed_on_start"], true);
+        assert_eq!(diag["state_file"]["resumed_on_start"], true);
+        assert_eq!(diag["checkpoint_count"], 1);
+        assert_eq!(diag["scene"]["generation"], 0);
+        assert_eq!(diag["usage"]["requests"], 1);
+
+        // Restored checkpoints keep their ids; the next one continues without collision.
+        let (status, _, cp) = roundtrip(shared2.clone(), &post("/api/checkpoint", r#"{"label":"after-resume"}"#));
+        assert_eq!(status, 201);
+        assert_eq!(cp["checkpoint"]["id"], "cp-2");
+        assert_eq!(cp["checkpoints"].as_array().expect("checkpoints").len(), 2);
+        let saved = crate::persistence::load_state(std::path::Path::new(&state_file)).expect("state after resume");
+        let ids: Vec<&str> = saved.checkpoints.iter().map(|cp| cp.id.as_str()).collect();
+        assert_eq!(ids, vec!["cp-1", "cp-2"]);
+        assert_eq!(saved.scene.revision, 0);
+        assert_eq!(saved.usage.requests, 1);
+        assert!(saved.log.iter().any(|entry| entry.event == "persistence.resumed"));
+        drop(shared2);
+
+        // Run 3: --fresh ignores the state and overwrites it on startup save.
+        let shared3 = shared_at(EnvInputs::default(), &out, &state_file, &["--fresh"]);
+        let (_, _, state) = roundtrip(shared3.clone(), &get("/api/state"));
+        assert_eq!(state["revision"], 0);
+        assert_eq!(state["generation"], 0);
+        assert_eq!(state["persistence"]["resumed_on_start"], false);
+        assert!(state["persistence"]["note"].as_str().expect("note").contains("--fresh"));
+        assert_eq!(state["checkpoints"].as_array().expect("checkpoints").len(), 0);
+        assert_eq!(state["usage"]["requests"], 0);
+        let log_events: Vec<&str> = state["log"].as_array().expect("log").iter().filter_map(|e| e["event"].as_str()).collect();
+        assert!(log_events.contains(&"persistence.fresh"));
+        assert!(!log_events.contains(&"checkpoint"));
+        assert!(!log_events.contains(&"persistence.resumed"));
+        let saved = crate::persistence::load_state(std::path::Path::new(&state_file)).expect("state after --fresh");
+        assert_eq!(saved.checkpoints.len(), 0);
+        assert_eq!(saved.usage.requests, 0);
+        assert_eq!(saved.scene.revision, 0);
+        assert!(saved.log.iter().any(|entry| entry.event == "persistence.fresh"));
+        assert!(!saved.log.iter().any(|entry| entry.event == "checkpoint"));
+        drop(shared3);
+
+        let _ = std::fs::remove_dir_all(&root);
     }
 }

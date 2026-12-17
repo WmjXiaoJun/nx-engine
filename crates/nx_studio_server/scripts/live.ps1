@@ -7,6 +7,13 @@
   startup). This script never reads, prints or stores the key; it only talks
   HTTP to the local server.
 
+  P2-1: project state persists by default, and this script expects a FRESH
+  server at rev0/gen0 with empty checkpoints/usage. Start the server with
+  --fresh and an isolated state file, e.g.
+      .\target\debug\nx-studio-server.exe --port 4181 --fresh --state-file out/studio/verify/live-state.json
+  (It still works with --no-persist.) The state file is auto-saved by the server
+  after the prompt/mutations below; the script itself only reads/writes HTTP.
+
   Flow (fresh live server expected):
       GET  /api/state                 current deepseek/deepseek-flash, rev 0 / gen 0
       GET  /api/models                DeepSeek flash + v4-pro ready, mock ready, local interface_only
