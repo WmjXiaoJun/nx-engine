@@ -17,6 +17,8 @@
   const PRIMITIVES = ['cube', 'sphere', 'plane'];
   const ID_RE = /^[A-Za-z_][A-Za-z0-9_-]{0,63}$/;
   const MATERIAL_ID_RE = /^[A-Za-z_][A-Za-z0-9_-]{0,63}$/;
+  const RESUME_NOTICE =
+    '已从上次会话恢复：场景/检查点/用量保留；撤销/重做栈与 generation 已重置。';
 
   const ICONS = {
     play: '<svg viewBox="0 0 24 24" width="13" height="13" fill="currentColor" aria-hidden="true"><path d="M8 5.2v13.6L19 12 8 5.2z"/></svg>',
@@ -47,6 +49,9 @@
     refreshBtn: $('#refresh-btn'),
     refreshLabel: $('#refresh-label'),
     modelBadge: $('#model-badge'),
+    resumeBanner: $('#resume-banner'),
+    resumeBannerText: $('#resume-banner-text'),
+    resumeBannerDismiss: $('#resume-banner-dismiss'),
 
     viewportRevChip: $('#viewport-rev-chip'),
     viewportMediaChip: $('#viewport-media-chip'),
@@ -103,6 +108,8 @@
     server: null,
     connected: false,
     loading: true,
+    resumeBannerDismissed: false,
+    resumeNoticeShown: false,
     busy: null, // null | 'prompt' | 'apply' | 'edit' | 'undo' | 'redo' | 'restore' | 'checkpoint' | 'model' | 'refresh'
     pending: null, // { promptText, batch, preview, receivedAt, ... }
     pendingAssistant: null, // { statusEl, toolWaitEl }
@@ -316,6 +323,8 @@
       metrics: isPlainObject(payload.metrics) ? payload.metrics : {},
       server: isPlainObject(payload.server) ? payload.server : {},
       fixtures: isPlainObject(payload.fixtures) ? payload.fixtures : {},
+      // P2-1: optional — old backends omit it; the UI degrades gracefully.
+      persistence: isPlainObject(payload.persistence) ? payload.persistence : null,
     };
   }
 
@@ -478,6 +487,48 @@
     state.server = normalizeState(payload);
     state.connected = true;
     state.loading = false;
+    // P2-1: resume notice goes to the console once per page session; the
+    // top banner and status block are rendered from the same persisted flag.
+    const persistence = persistenceInfo(state.server);
+    if (persistence.available && persistence.resumed && !state.resumeNoticeShown) {
+      state.resumeNoticeShown = true;
+      appendSystem('warn', RESUME_NOTICE, { code: 'persistence.resumed' });
+    }
+  }
+
+  // ── persistence info (P2-1; optional state.persistence) ────────────────────
+
+  function persistenceInfo(server = state.server) {
+    const raw = server?.persistence;
+    if (!isPlainObject(raw)) {
+      return { available: false, enabled: null, path: '', resumed: false, saved_at: null, note: '' };
+    }
+    return {
+      available: true,
+      enabled: raw.enabled === true ? true : raw.enabled === false ? false : null,
+      path: typeof raw.path === 'string' ? raw.path.trim() : '',
+      resumed: raw.resumed_on_start === true,
+      saved_at:
+        typeof raw.saved_at === 'string' && raw.saved_at.trim().length > 0 ? raw.saved_at.trim() : null,
+      note: typeof raw.note === 'string' ? raw.note.trim() : '',
+    };
+  }
+
+  function shortPersistencePath(value) {
+    const path = String(value ?? '').replace(/\\/g, '/');
+    if (!path) return '—';
+    if (path.length <= 52) return path;
+    const parts = path.split('/').filter(Boolean);
+    const tail = parts.slice(-3).join('/');
+    return tail ? `…/${tail}` : path;
+  }
+
+  function formatSavedAt(value) {
+    if (!value) return '尚未保存';
+    const date = new Date(value);
+    if (Number.isNaN(date.getTime())) return String(value);
+    const pad = (number) => String(number).padStart(2, '0');
+    return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())} ${pad(date.getHours())}:${pad(date.getMinutes())}:${pad(date.getSeconds())}`;
   }
 
   // ── v2 helpers: current model, scene, history ──────────────────────────────
@@ -885,6 +936,16 @@
 
     const introModel = els.transcript.querySelector('[data-intro-model]');
     if (introModel) introModel.textContent = modelShort();
+
+    // P2-1: persistent-session resume banner (only when the backend says so).
+    const persistence = persistenceInfo(state.server);
+    const showResume =
+      !!state.server && persistence.available && persistence.resumed && !state.resumeBannerDismissed;
+    if (els.resumeBanner) {
+      if (els.resumeBannerText) els.resumeBannerText.textContent = RESUME_NOTICE;
+      els.resumeBanner.hidden = !showResume;
+    }
+    els.app.dataset.resumed = String(showResume);
   }
 
   function renderModelSelector() {
@@ -1750,6 +1811,100 @@
     );
   }
 
+  function buildPersistenceBlock(server) {
+    const p = persistenceInfo(server);
+    const chip = p.available
+      ? el(
+          'span',
+          {
+            class: 'chip',
+            dataset: { tone: p.enabled === true ? 'ok' : p.enabled === false ? 'idle' : 'warn' },
+            title:
+              p.enabled === null
+                ? 'state.persistence.enabled 字段缺失'
+                : '来自 state.persistence.enabled',
+          },
+          p.enabled === true ? '自动保存：开' : p.enabled === false ? '自动保存：关' : '自动保存：未知',
+        )
+      : el(
+          'span',
+          { class: 'chip', dataset: { tone: 'idle' }, title: '当前后端未提供 state.persistence' },
+          '自动保存：不可用',
+        );
+    const children = [
+      el('div', { class: 'block-head' }, el('span', { class: 'eyebrow', text: 'PERSISTENCE / 持久化' }), chip),
+    ];
+    if (!p.available) {
+      children.push(
+        el('p', {
+          class: 'empty-hint-inline',
+          text: '不可用（旧后端未提供 state.persistence）；不影响其他功能。',
+        }),
+      );
+      return el(
+        'div',
+        { class: 'status-block persistence-block', id: 'persistence-block', dataset: { available: 'false' } },
+        children,
+      );
+    }
+    children.push(
+      el(
+        'div',
+        { class: 'persist-grid' },
+        el(
+          'div',
+          { class: 'persist-cell' },
+          el('span', { class: 'persist-k', text: '状态文件' }),
+          el('span', {
+            class: 'persist-v mono',
+            title: p.path || 'persistence.path 缺失',
+            text: p.path ? shortPersistencePath(p.path) : '—',
+          }),
+        ),
+        el(
+          'div',
+          { class: 'persist-cell' },
+          el('span', { class: 'persist-k', text: '最近保存' }),
+          el('span', {
+            class: 'persist-v mono',
+            title: p.saved_at ? `${p.saved_at}（按本地时间显示）` : 'saved_at = null（尚未保存）',
+            text: formatSavedAt(p.saved_at),
+          }),
+        ),
+        el(
+          'div',
+          { class: 'persist-cell' },
+          el('span', { class: 'persist-k', text: '会话恢复' }),
+          el('span', { class: 'persist-v', text: p.resumed ? '已从上次会话恢复' : '未恢复（新会话）' }),
+        ),
+      ),
+    );
+    if (p.note) children.push(el('p', { class: 'persist-note', text: p.note }));
+    if (p.resumed) {
+      children.push(
+        el(
+          'p',
+          { class: 'persist-resume', role: 'status' },
+          el('span', { class: 'persist-resume-dot', 'aria-hidden': 'true' }),
+          el('span', { text: RESUME_NOTICE }),
+        ),
+      );
+    }
+    return el(
+      'div',
+      {
+        class: 'status-block persistence-block',
+        id: 'persistence-block',
+        dataset: {
+          available: 'true',
+          enabled: String(p.enabled),
+          resumed: String(p.resumed),
+        },
+      },
+      children,
+    );
+  }
+
   function renderStatus() {
     const body = els.statusBody;
     body.replaceChildren();
@@ -1867,6 +2022,9 @@
         checkItem('服务端', isMockServer ? 'mock · Node' : serverMode === 'engine' ? 'engine · Rust' : serverMode, isMockServer ? 'mock' : 'ok'),
       ),
     );
+
+    // P2-1: persistence status (state.persistence; old backends degrade cleanly).
+    body.append(buildPersistenceBlock(server));
 
     body.append(
       el(
@@ -4025,6 +4183,10 @@
     els.redoBtn.addEventListener('click', () => redoLast());
     els.refreshBtn.addEventListener('click', () => manualRefresh());
     els.modelSelect.addEventListener('change', () => switchModel(els.modelSelect.value));
+    els.resumeBannerDismiss?.addEventListener('click', () => {
+      state.resumeBannerDismissed = true;
+      renderTopbar();
+    });
 
     // Scene panel: static tabs + delegated form/input events for dynamic content.
     for (const tab of els.sceneTabs) {

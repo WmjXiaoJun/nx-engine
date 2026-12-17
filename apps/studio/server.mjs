@@ -1142,6 +1142,21 @@ function scenePayload() {
   };
 }
 
+/**
+ * P2-1 persistence (mock): shape mirrors the real backend's state.persistence,
+ * but nothing is written to disk — the scene/checkpoints/usage stay in memory
+ * and a restart returns to the fixture scene with resumed_on_start = false.
+ */
+function mockPersistence() {
+  return {
+    enabled: true,
+    path: 'out/studio/project_state.json',
+    resumed_on_start: false,
+    saved_at: new Date().toISOString(),
+    note: 'Node mock：模拟自动保存（场景/检查点/用量仅在内存中，不落盘；重启会回到示例场景）。真实后端会把它们写入状态文件并在下次启动时恢复。',
+  };
+}
+
 function publicState() {
   return {
     revision: store.revision,
@@ -1179,6 +1194,8 @@ function publicState() {
       generation: cp.generation,
     })),
     usage: usagePayload(),
+    // P2-1: automatic-save status (mock simulation; see mockPersistence()).
+    persistence: mockPersistence(),
     fixtures: clone(store.fixtures),
     server: {
       mode: 'mock',

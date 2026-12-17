@@ -10,6 +10,12 @@
 > **用量（usage）统计**、**历史与最近变更明细（含像素差异）**，并去掉 P1 的硬编码 MOCK / 「未接入」等假文案
 > （mock 状态一律由服务端字段驱动，仅在确实为 mock provider / mock server 时标注）。
 >
+> **P2-1 配套 UI（2026-12-17 第二轮）**：状态区新增 `PERSISTENCE / 持久化` 块（读取 `state.persistence`：自动保存 开/关、
+> 状态文件、最近保存时间、note；`resumed_on_start=true` 时顶部横幅 + 状态区 + 控制台一次性通知，字段缺失优雅降级为
+> 「不可用 / 旧后端」）；页脚新增「在线 Demos ↗」「GitHub ↗」外链（新窗口、`rel="noopener"`）；Node mock 补同名
+> `persistence`。**P2-1 的真实后端字段在本文写完时尚未落地** → 真实 `state.persistence` 显示待 studio-backend 完成后
+> 复核（§6 末、§7.5）；本轮 UI 用 mock + 响应拦截（resumed / 缺失 / 关闭 / 移动端）验证。见 §3、§5.3。
+>
 > 本轮已用真实 `nx-studio-server` 做集成走查：**studio-backend 自带的 v2 browser E2E（58 条断言）对
 > 「本前端 + 真实后端」全部通过**；另外对 Scene 直接编辑（含 800×450 分辨率修改后的真实重渲染、CAS 冲突）
 > 做了 23 条断言的一次性浏览器走查，全部通过（见 §7.3）。
@@ -110,6 +116,14 @@ cd engine
 
 固定四区（桌面 2×2：左上 Viewport、左下 提示/控制台、右上 变更审核 Review & History、右下 状态 Status；
 窄屏按此顺序单列）。顶栏：品牌 + `v2`、当前场景标题/文件名、动态模型徽标（如 `MOCK` / `LIVE`）、连接状态、刷新。
+
+- **页脚外链（`.site-footer`，桌面固定在页面底部；≤1180 跟随页面）**：`在线 Demos ↗` → `https://wmjxiaojun.github.io/nx-engine/`
+  （`#link-demos`）、`GitHub ↗` → `https://github.com/WmjXiaoJun/nx-engine`（`#link-github`）；均 `target="_blank"` +
+  `rel="noopener"`，带 `title` 提示新窗口，样式为低调胶囊链接、不抢主操作。
+- **恢复横幅（`#resume-banner`，位于顶栏之下，仅 `state.persistence.resumed_on_start === true` 时显示）**：
+  「已从上次会话恢复：场景/检查点/用量保留；撤销/重做栈与 generation 已重置。」；可点 `×`（`#resume-banner-dismiss`）关闭，
+  仅隐藏横幅（状态区仍保留通知）。同一页面会话只在控制台追加**一次**系统行（`persistence.resumed` 标签），重复刷新不重复提示；
+  `#app[data-resumed]` 同步 true/false。**generation 以本次服务端返回值为准（已重置），界面不沿用旧值推断**。
 
 ### 3.1 01 Viewport / 视口 / 运行
 
@@ -246,6 +260,13 @@ mock 与真实后端都提供。`/api/scene` 缺失（P1 后端）时面板显�
   （来自 `GET /api/usage`；mock 的 token 均为 0，真实后端 live 模式由 provider 返回）；`/api/usage` 不可用时显示提示；
 - **MODEL / PROVIDER**：当前模型（provider / model / id / 状态 / 说明），以及**全部模型目录**（`#model-list`：每项
   display_name + id + 状态 + 原因 + capabilities）；local 两项明确 `interface_only`（不假装可用）；
+- **PERSISTENCE / 持久化（P2-1，`#persistence-block`）**：读取 `state.persistence` →
+  `自动保存：开 / 关`（字段缺失时 `自动保存：未知`）、`状态文件`（短路径；过长折叠为 `…/out/studio/project_state.json`，
+  `title` 为完整路径）、`最近保存`（本地时间 `YYYY-MM-DD HH:mm:ss`；`saved_at:null` 显示「尚未保存」）、
+  `会话恢复`（已从上次会话恢复 / 未恢复（新会话））、`note`；`resumed_on_start=true` 时额外显示一条与顶部横幅相同文案的
+  醒目通知（`data-resumed="true"`）。**字段整体缺失**（旧后端 / 旧 Node mock）时显示 `自动保存：不可用` +
+  「不可用（旧后端未提供 state.persistence）；不影响其他功能。」（`data-available="false"`），不报错、不影响其余区块；
+  `enabled:false` / `saved_at:null` 等部分缺失也按字段缺省优雅显示。
 - **最近错误**（可关闭）：含稳定 `code`、hint；**日志 / 审计**：`state.log` 最新在上，带 `rev/gen/ops/ms` 标签（apply / undo / redo /
   checkpoint / restore / model / prompt 等），最多 200 条。
 
@@ -255,11 +276,11 @@ mock 与真实后端都提供。`/api/scene` 缺失（P1 后端）时面板显�
 
 | 文件 | 作用 |
 | --- | --- |
-| `index.html` | 静态骨架：顶栏 + 四区 + Viewport 内的 Scene 面板（tabs / 搜索 / 列表 / 编辑器 / 设置），无内联脚本/样式 |
-| `style.css` | 深色视觉、四区网格、Scene 面板、历史/检查点、模型目录、usage、响应式（≤1180 / ≤760）与 reduced-motion |
-| `app.js` | 全部客户端逻辑：fetch、Scene 表单 → ops、审阅/历史/检查点、模型切换、usage、分步回放、离线/错误处理（vanilla JS，无框架） |
-| `server.mjs` | v2 mock server（Node 内置模块）：静态/媒体/API；内存场景 + revision/generation + undo/redo/checkpoint/restore + 模型目录 + usage |
-| `smoke-test.mjs` | 零依赖冒烟测试（随机端口自起临时 server，跑完停止；**141 条断言**，v2 全量契约） |
+| `index.html` | 静态骨架：顶栏 + 恢复横幅 + 四区 + Viewport 内的 Scene 面板（tabs / 搜索 / 列表 / 编辑器 / 设置）+ 页脚外链，无内联脚本/样式 |
+| `style.css` | 深色视觉、四区网格、Scene 面板、历史/检查点、模型目录、usage、持久化块、恢复横幅、页脚外链、响应式（≤1180 / ≤760）与 reduced-motion |
+| `app.js` | 全部客户端逻辑：fetch、Scene 表单 → ops、审阅/历史/检查点、模型切换、usage、持久化展示/恢复提示、分步回放、离线/错误处理（vanilla JS，无框架） |
+| `server.mjs` | v2 mock server（Node 内置模块）：静态/媒体/API；内存场景 + revision/generation + undo/redo/checkpoint/restore + 模型目录 + usage + `persistence` 模拟 |
+| `smoke-test.mjs` | 零依赖冒烟测试（随机端口自起临时 server，跑完停止；**144 条断言**，v2 全量契约 + persistence） |
 | `README.md` | 本文档 |
 
 **不修改** `engine/apps/studio/` 之外的任何文件。`server.mjs` 只读 `engine/examples/nx/{minimal_scene,warm_light_batch}.json`
@@ -275,6 +296,7 @@ mock 与真实后端都提供。`/api/scene` 缺失（P1 后端）时面板显�
 | 场景事务 | `server.mjs` JS 实现（镜像 `nx_commands` 子集） | spawn/delete/set/set_transform/set_light/set_material/rename；CAS、原子、校验、undo/redo/checkpoint/restore |
 | 渲染图 | 优先 `engine/out/demo/{before,after,diff}.png` → `engine/out` 回退 → 占位 SVG | 静态演示对；mock **不重渲染**（真实后端按 revision 重渲染） |
 | 模型目录 | 内嵌 `MODEL_CATALOG` | mock ready；deepseek×2 `not_configured`；local×2 `interface_only`（Node mock 无 provider） |
+| `persistence`（P2-1） | `server.mjs` 的 `mockPersistence()` | `{enabled:true, path:"out/studio/project_state.json", resumed_on_start:false, saved_at:<当前 ISO>, note}`；**仅状态模拟，不写盘**；每次读取 `saved_at` 为当前 ISO |
 
 **mock 语义（v2，已由 smoke-test 覆盖）**
 
@@ -287,6 +309,10 @@ mock 与真实后端都提供。`/api/scene` 缺失（P1 后端）时面板显�
 - 模型切换：仅 `ready` 可切（mock 只有 `mock`）；切换不触碰 scene/revision/generation/undo；写 `model` 日志；
 - usage：每次 prompt `attempts+1`，成功 `requests+1`；mock tokens 全 0；失败 prompt 也计 attempts；`/api/state.usage` 与 `/api/usage` 一致；
 - 检查点、usage、日志均内存态，重启即清空；`/api/state` 另含 `checkpoints`、`usage` 元数据（与真实后端对齐）。
+- **persistence（P2-1 mock）**：`/api/state.persistence` 固定 `enabled:true`、`path:"out/studio/project_state.json"`、
+  `resumed_on_start:false`（mock 不落盘，重启回示例场景，不会从文件恢复）、`saved_at` 为读取时刻的当前 ISO、`note` 明示
+  「内存模拟、不落盘」。真实后端的持久化会在下次启动恢复场景/检查点/用量并置 `resumed_on_start:true`，同时**重置
+  撤销/重做栈与 generation**（UI 据此显示恢复通知，见 §3/§3.5）。
 
 **mock 与真实后端（nx-studio-server v2）差异**
 
@@ -299,6 +325,7 @@ mock 与真实后端都提供。`/api/scene` 缺失（P1 后端）时面板显�
 | 校验 | 形状子集 | 完整 `nx_scene` + `nx_commands`（`nx_scene 校验`） |
 | 状态字段 | 补了 `checkpoints` / `usage` / `generation` 等 v2 对齐字段 | 权威实现；`state.server.contract` 可能仍为 `studio-v0`（兼容字段，前端不依赖） |
 | 检查点 HTTP 状态 | 200 | 201（前端 2xx 均视为成功） |
+| 持久化 `state.persistence` | 模拟值：`enabled:true` / `path:"out/studio/project_state.json"` / `resumed_on_start:false` / `saved_at` 当前 ISO；不写盘 | P2-1 后端落地后：真实状态文件路径、`saved_at` 最近保存时间、`resumed_on_start` 恢复标志；**写完本文时该字段尚未出现在真实后端源码/二进制中 → 待联调复核** |
 
 ---
 
@@ -341,6 +368,12 @@ v2/扩展：`generation`、`can_undo`、`can_redo`、`undo_depth`、`redo_depth`
 `media`（可缺省）、`fixtures`、`server{mode,version,contract,host,port,engine_root}`。
 `model`：`{id,provider,model,mode,label,note,…}`；`scene_summary`：`id,title,revision,entities,materials,entity_ids[],material_ids[],hero,light{id,type,color,intensity},active_camera,resolution{width,height}`。
 `log` 时间正序；条目 `seq,at,level,event,message` + 可选 `revision,generation,ops,revision_before/after,generation_before/after,apply_ms,undo_ms,redo_ms,restore_ms,undo_depth,prompt,provider,model,checkpoint,render_ms,image_diff`。
+
+**`persistence`（P2-1，可缺省）**：`{enabled:boolean, path:string, resumed_on_start:boolean, saved_at:ISO|null, note?:string}`。
+`enabled` = 自动保存开关；`path` = 状态文件路径（UI 显示短路径，完整路径在 `title`）；`saved_at` = 最近保存时间
+（`null` → 尚未保存）；`resumed_on_start=true` = 本次启动从持久化状态恢复（场景/检查点/用量保留，**撤销/重做栈与
+generation 已重置**，该值由后端给出，前端不推断）。字段整体缺失 → 状态区显示 `自动保存：不可用` / 「旧后端未提供」
+（§3.5）；mock 返回见 §4（`enabled:true`, `path:"out/studio/project_state.json"`, `resumed_on_start:false`, `saved_at` 当前 ISO）。
 
 ### 5.4 `POST /api/prompt`
 
@@ -513,6 +546,12 @@ light type∈{directional,point}、color 3 有限、intensity≥0；material 规
 
 > live DeepSeek 模式（`DEEPSEEK_API_KEY`）未由本轮前端走查使用；studio-backend 的 README 记录了其 live v2 验证（38 条断言）。
 > 真实后端后端仍可能继续演进（错误文案、`state.server.contract` 等）；前端只依赖 §5 的稳定字段/端点，联调时以两端 README 为准。
+>
+> **P2-1（persistence UI）联调状态**：写完本段时（2026-12-17 晚）真实 `nx-studio-server` 的源码/二进制**尚未包含
+> `persistence` 字段**，本轮未跑 cargo；因此真实后端下的 `state.persistence` 显示**待 studio-backend 落地后复核**：
+> 预期 `GET /api/state.persistence` → 状态区显示 自动保存 / 状态文件 / 最近保存；若从持久化文件恢复（`resumed_on_start:true`）
+> → 顶部横幅 + 状态区通知 + 控制台系统行出现。本轮已用 Node mock 的 `persistence` 与 CDP 响应拦截（resumed / 缺失 /
+> `enabled:false`+`saved_at:null` / 移动端）验证了 UI 各态（§7.5）。
 
 ---
 
@@ -526,17 +565,18 @@ light type∈{directional,point}、color 3 有限、intensity≥0；material 规
 ```powershell
 cd engine/apps/studio
 node smoke-test.mjs
-# ... RESULT pass=141 fail=0
+# ... RESULT pass=144 fail=0
 # Server stopped. (started on http://127.0.0.1:<随机空闲端口>)
 ```
 
-`smoke-test.mjs` 自起随机端口 mock server（跑完停止），**141 条断言全过**。覆盖：静态/媒体/回退、state/scene v2 字段、
+`smoke-test.mjs` 自起随机端口 mock server（跑完停止），**144 条断言全过**。覆盖：静态/媒体/回退、state/scene v2 字段、
 模型目录（ready / not_configured / interface_only / 未知 / 切换隔离 / 日志）、usage（prompt 计数、失败 attempts、state 对账）、
 prompt 不改状态（batch 含 expected_revision+expected_generation、plan 双守卫、usage 累加）、apply（batch/direct、CAS rev→gen、
 stale 409、空 ops、dry_run、原子回滚、嵌套 set、set_transform/set_light/set_material、整块 materials）、
 undo/redo 多级（含空栈 409、apply 清 redo、redo 空栈）、checkpoint（创建/默认 label/元数据/FIFO 64/不改 rev-gen-undo）、
 restore（前进 revision/递增 generation/内容回滚/可 undo/清 redo/未知 404/重复 restore）、模型切换不触碰场景、
-`/api/usage` 与 `/api/state.usage` 一致、405/404/路径穿越、最终一致性（rev 0 / 场景复原）。
+`/api/usage` 与 `/api/state.usage` 一致、**persistence mock 形状（enabled:true / path / resumed_on_start:false / saved_at 当前 ISO /
+note；编辑后仍 enabled 且未 resumed）**、405/404/路径穿越、最终一致性（rev 0 / 场景复原）。
 
 ### 7.2 mock 浏览器走查（headless Chrome + CDP；一次性脚本，未随包交付）
 
@@ -570,6 +610,28 @@ restore（前进 revision/递增 generation/内容回滚/可 undo/清 redo/未�
   studio-backend 的 4180 未停止、未写入其 `out/studio`；临时 `--out-dir`、E2E 输出目录、一次性 CDP 脚本与截图均已删除；
 - smoke-test 自起随机端口并自停；无残留监听/进程。
 
+### 7.5 P2-1 配套 UI 走查（persistence / 恢复通知 / 外链；一次性 CDP 脚本，未随包交付）
+
+headless Chrome + CDP，在 1440×900 与 390×844 下用 `Fetch` 响应拦截 `/api/state` 注入三种 `persistence` 状态；**28 条断言全过**，
+无 JS 异常 / console error：
+
+- **默认 mock**：`#persistence-block` 显示 `自动保存：开`、`out/studio/project_state.json`、`最近保存 <本地时间 YYYY-MM-DD HH:mm:ss>`
+  （`title` 保留原始 ISO）、mock note（不落盘）；`data-available/true`、`data-resumed/false`；`#resume-banner` 隐藏、控制台无恢复行；
+  桌面 1440×900 下块与页脚均可见，无横向溢出；
+- **`resumed_on_start:true`（拦截注入）**：顶部 `#resume-banner` 显示「已从上次会话恢复：场景/检查点/用量保留；撤销/重做栈与
+  generation 已重置。」；状态区同文案通知（`data-resumed=true`）+ 控制台**恰好 1 条**系统行（`persistence.resumed`）；
+  显示本次服务端 generation（0，不沿用旧值）；点 `×` 后仅横幅隐藏、状态区通知仍在；随后刷新不再重复通知；
+- **旧后端（拦截删除 `state.persistence`）**：`自动保存：不可用` + 「不可用（旧后端未提供 state.persistence）；不影响其他功能。」
+  （`data-available=false`）；无横幅、无 `.alert-error`，场景列表/usage 等照常；无 console error；
+- **`enabled:false` + `saved_at:null` + 长绝对路径（拦截注入）**：`自动保存：关`、路径折叠为 `…/out/studio/project_state.json`、
+  `最近保存 尚未保存`、note 显示；无横幅；
+- **移动端 390×844**：默认与 resumed 两态均无横向溢出（`scrollWidth=390`）；恢复横幅（高 47、right=390）、持久化块、页脚外链
+  均在 390px 内；两外链的 `href`/`target=_blank`/`rel=noopener` 在桌面精确校验（`https://wmjxiaojun.github.io/nx-engine/`、
+  `https://github.com/WmjXiaoJun/nx-engine`）。
+
+> 真实后端 `state.persistence` 本轮尚未就绪（§6 末）；其 `resumed_on_start=true` 的真实重启恢复场景待 studio-backend 落地后按要求用
+> curl / headless 复核。UI 已通过 mock 与拦截覆盖 resumed / missing / disabled / 移动端全部状态。
+
 ---
 
 ## 8. 已知限制与缺口
@@ -590,6 +652,9 @@ restore（前进 revision/递增 generation/内容回滚/可 undo/清 redo/未�
    表单区/历史区较长时需滚动（实体列表限高、编辑器在下方；审核区/状态区独立滚动）。
 8. **联调边界**：`nx-studio-server` 由 studio-backend 维护，可能继续演进；本轮以 2026-12-17 的 v2 实现与 58 条 E2E 为准。
    真实后端 `state.server.contract` 可能仍写 `studio-v0`（前端不依赖该字段）。
+9. **P2-1 持久化 UI 联调边界**：真实 `nx-studio-server` 的 `state.persistence` 字段需 studio-backend 的 P2-1 落地；本轮未跑 cargo，
+   仅验证 Node mock 值与响应拦截注入的 resumed / missing / disabled 状态。Node mock 的 persistence 只是模拟（不写盘，重启不恢复，
+   `resumed_on_start` 恒 false）；真实后端重启恢复后的「撤销/重做栈与 generation 已重置」由后端负责，前端只在字段为 true 时显示通知。
 
 ---
 
@@ -606,6 +671,8 @@ restore（前进 revision/递增 generation/内容回滚/可 undo/清 redo/未�
   不吞 pending、不清用户输入（prompt 失败保留文本）。
 - **零依赖、零构建**：`fetch` + 原生 DOM；`server.mjs` 仅 Node 内置模块；真实后端直接托管这 3 个静态文件。
 - **兼容降级**：P1 后端（无 v2 端点）仍能加载/提示/审核/undo；v2 能力按端点存在性自动启用（§5.11）。
+- **持久化提示不 pretend**：`persistence` 缺失就显示「不可用 / 旧后端」，不假装已开启；`resumed_on_start` 只在后端给 true 时出现
+  横幅/通知，文案明确「撤销/重做栈与 generation 已重置」，不沿用旧 generation；mock 的模拟值在 note 中明示不落盘。
 - **安全基线**：mock 只绑回环、静态白名单、API 错误不泄堆栈（`STUDIO_DEBUG=1` 除外）、动态文本一律 `textContent`（不拼 `innerHTML`，
   图标用内置 SVG 常量 + `innerHTML` 仅用于常量）、`files` 只接受同源路径；无鉴权仅本机演示。
 
@@ -618,7 +685,7 @@ restore（前进 revision/递增 generation/内容回滚/可 undo/清 redo/未�
 | 视口/运行：播放、相机、点选、画面/序列帧 | before/after/diff + 静态图对播放/重置；Scene 面板可直接选实体/相机/light 并编辑；真实后端按 revision 重渲染 | 实时运行时/相机轨道/点选拾取/序列帧仍未接；播放是静态图对 |
 | 提示/控制台：输入框、计划与工具调用、上下文 | 输入框 + 计划分步回放 + `apply` tool_call（双守卫）+ 模型选择器 + 模型目录 | 仍是 HTTP 一次性 JSON + 客户端回放，无 SSE/WS 流式；无上下文选择器/代码粘贴 |
 | 变更审核：diff + 画面 + 接受/拒绝/回滚/检查点/历史/审计 | SceneDiff + 3 图 + ops/raw batch + 接受/拒绝 + undo/redo + 检查点创建/恢复 + 历史/最近变更/像素指标 + 日志；直接编辑也走审核式 apply | 仍无文件级/行级文本 diff、受影响测试、分支、评论 |
-| 状态：错误/日志/统计/测试/模型/显存/构建 | revision+generation、错误、日志、applies/undos/redos/restores/耗时、usage、模型目录/当前、自检（API/渲染/校验/服务端） | GPU/显存/推理耗时、构建/测试评测、trace 仍未接（未假装有） |
+| 状态：错误/日志/统计/测试/模型/显存/构建 | revision+generation、错误、日志、applies/undos/redos/restores/耗时、usage、模型目录/当前、自检（API/渲染/校验/服务端）、P2-1 持久化（自动保存/状态文件/最近保存/恢复提示） | GPU/显存/推理耗时、构建/测试评测、trace 仍未接（未假装有） |
 | 网页应用、轻量、独立于引擎核心 | 纯静态前端 + Node 内置 mock；真实后端直接托管同一静态目录；无构建/无 npm 依赖 | 符合「删掉 Studio 不影响引擎构建/运行」；本任务未改 Rust |
 | 不做停靠/多窗口/主题/插件面板/定制编辑器 | 未做（固定四区 + 单一深色主题 + 轻量 Scene 面板） | — |
 
@@ -642,13 +709,22 @@ restore（前进 revision/递增 generation/内容回滚/可 undo/清 redo/未�
 - P1 四区 / 既有选择器（`#conn-label`、`#scene-name`、`#viewport-rev-chip`、`#viewport-media-chip`、
   `#viewport-source-label`、`#scene-meta`、`#review-body`、`#accept-btn`、`#undo-btn`、`#status-body`、`.plan-item`、`.tool-call`、
   `#review-body .shot`、`#review-status-chip` 等）；P1 的提示/审核/undo 语义；静态白名单 4 文件；P1 后端缺 v2 端点时优雅降级。
-- `smoke-test.mjs` 由 56 条扩展到 **141 条**（v2 全量）。
+- `smoke-test.mjs` 由 56 条 → **141 条**（v2 全量）→ **144 条**（P2-1 persistence）。
 
-**验证记录（本轮）**
+**验证记录（v2 轮，P2-1 之前）**
 - `node smoke-test.mjs` → 141 pass / 0 fail；
 - mock headless 浏览器走查（桌面 + 390×844 移动）→ 93 pass / 0 fail（4 条预期失败路径 console）；
 - 真实 `nx-studio-server` v2 联调：其 `browser-e2e.mjs` → **58 pass / 0 fail**；
   Scene 直接编辑一次性走查 → 23 pass / 0 fail（含真实渲染 800×450、active_camera、复制/删除、409 冲突）。
+
+**P2-1 配套 UI（后续小改，2026-12-17 晚）**
+- 状态区 `PERSISTENCE / 持久化`（`#persistence-block`）：`自动保存：开/关`、状态文件短路径、最近保存本地时间、note、
+  `resumed_on_start` 通知块；字段缺失 → `自动保存：不可用` / 旧后端提示；`#app[data-resumed]` 同步。
+- 顶部 `#resume-banner` 恢复通知（可关闭；控制台一次性系统行 `persistence.resumed`；generation 用本次服务端值）；
+  页脚 `#link-demos` / `#link-github` 外链（`target=_blank`、`rel=noopener`）。
+- Node mock `state.persistence`（enabled true / path `out/studio/project_state.json` / resumed_on_start false / saved_at 当前 ISO / note）；
+  `smoke-test.mjs` 141 → **144 条**（+3 persistence 断言，仍全过）。
+- 验证：P2-1 UI 走查 **28 pass / 0 fail**（默认 mock、拦截 resumed、missing、disabled+null、移动端两态）；真实后端字段**待联调**。
 
 ---
 

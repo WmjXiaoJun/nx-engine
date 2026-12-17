@@ -57,6 +57,15 @@
         </div>
       </header>
 
+      <!-- P2-1: shown only when state.persistence.resumed_on_start === true -->
+      <aside class="resume-banner" id="resume-banner" role="status" aria-live="polite" hidden>
+        <span class="resume-banner-dot" aria-hidden="true"></span>
+        <span class="resume-banner-text" id="resume-banner-text">已从上次会话恢复：场景/检查点/用量保留；撤销/重做栈与 generation 已重置。</span>
+        <button type="button" class="resume-banner-dismiss" id="resume-banner-dismiss" aria-label="关闭恢复通知" title="关闭通知">
+          <span aria-hidden="true">×</span>
+        </button>
+      </aside>
+
       <main class="workspace">
         <!-- ── 01 Viewport / 运行 ─────────────────────────────────────────── -->
         <section class="zone zone-viewport" aria-labelledby="viewport-title">
@@ -274,6 +283,14 @@
           </div>
         </section>
       </main>
+
+      <footer class="site-footer" aria-label="项目外链">
+        <span class="site-footer-note">NX Engine · Studio v2</span>
+        <nav class="site-footer-links" aria-label="外部链接（新窗口打开）">
+          <a class="footer-link" id="link-demos" href="https://wmjxiaojun.github.io/nx-engine/" target="_blank" rel="noopener" title="在线 Demos（新窗口打开）">在线 Demos <span class="footer-ext" aria-hidden="true">↗</span></a>
+          <a class="footer-link" id="link-github" href="https://github.com/WmjXiaoJun/nx-engine" target="_blank" rel="noopener" title="GitHub 仓库（新窗口打开）">GitHub <span class="footer-ext" aria-hidden="true">↗</span></a>
+        </nav>
+      </footer>
     </div>
   </body>
 </html>

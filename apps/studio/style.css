@@ -3804,3 +3804,231 @@ details.raw-details {
     margin-left: auto;
   }
 }
+
+/* ── P2-1: persistence status, resume banner, external links ──────────────── */
+
+.resume-banner {
+  flex: 0 0 auto;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 16px;
+  font-size: 11px;
+  line-height: 1.55;
+  color: #ffe2b5;
+  background: linear-gradient(90deg, rgba(255, 178, 94, 0.16), rgba(255, 178, 94, 0.05));
+  border-bottom: 1px solid var(--accent-line);
+}
+
+.resume-banner[hidden] {
+  display: none;
+}
+
+.resume-banner-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--accent);
+  box-shadow: 0 0 0 3px rgba(255, 178, 94, 0.14);
+  flex: none;
+}
+
+.resume-banner-text {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.resume-banner-dismiss {
+  margin-left: auto;
+  flex: none;
+  width: 22px;
+  height: 22px;
+  border: 1px solid transparent;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--accent-strong);
+  font-size: 14px;
+  line-height: 1;
+  cursor: pointer;
+  display: grid;
+  place-items: center;
+}
+
+.resume-banner-dismiss:hover {
+  background: var(--accent-soft);
+  border-color: var(--accent-line);
+}
+
+.resume-banner-dismiss:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 1px;
+}
+
+.persistence-block {
+  flex: none;
+}
+
+.persist-grid {
+  display: grid;
+  grid-template-columns: minmax(0, 1.5fr) minmax(0, 1.1fr) minmax(0, 0.9fr);
+  gap: 4px;
+}
+
+.persist-cell {
+  min-width: 0;
+  padding: 4px 6px;
+  background: var(--panel-2);
+  border: 1px solid var(--line-soft);
+  border-radius: 7px;
+}
+
+.persist-k {
+  display: block;
+  font-family: var(--font-mono);
+  font-size: 7.5px;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  color: var(--faint);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.persist-v {
+  display: block;
+  margin-top: 1px;
+  font-size: 10px;
+  line-height: 1.45;
+  color: var(--text-2);
+  overflow-wrap: anywhere;
+}
+
+.persist-v.mono {
+  font-family: var(--font-mono);
+  font-size: 9.5px;
+}
+
+.persist-note {
+  font-size: 9.5px;
+  line-height: 1.55;
+  color: var(--faint);
+  overflow-wrap: anywhere;
+}
+
+.persist-resume {
+  display: flex;
+  align-items: flex-start;
+  gap: 6px;
+  margin: 0;
+  padding: 5px 7px;
+  border-radius: 7px;
+  font-size: 10px;
+  line-height: 1.55;
+  color: #ffe2b5;
+  background: var(--accent-soft);
+  border: 1px solid var(--accent-line);
+  overflow-wrap: anywhere;
+}
+
+.persist-resume-dot {
+  width: 5px;
+  height: 5px;
+  margin-top: 5px;
+  border-radius: 50%;
+  background: var(--accent);
+  flex: none;
+}
+
+.site-footer {
+  flex: 0 0 auto;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+  padding: 5px 16px;
+  border-top: 1px solid var(--line);
+  background: rgba(11, 13, 16, 0.72);
+}
+
+.site-footer-note {
+  font-size: 9.5px;
+  color: var(--faint);
+  letter-spacing: 0.02em;
+  white-space: nowrap;
+}
+
+.site-footer-links {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+.footer-link {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  padding: 2px 8px;
+  border-radius: 999px;
+  border: 1px solid var(--line);
+  background: var(--panel-2);
+  color: var(--text-2);
+  font-size: 10px;
+  line-height: 1.6;
+  text-decoration: none;
+  white-space: nowrap;
+  transition:
+    color 0.15s ease,
+    border-color 0.15s ease,
+    background 0.15s ease;
+}
+
+.footer-link:hover {
+  color: var(--accent-strong);
+  border-color: var(--accent-line);
+  background: var(--accent-soft);
+}
+
+.footer-link:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 1px;
+}
+
+.footer-link .footer-ext {
+  color: var(--accent);
+  font-size: 10px;
+  line-height: 1;
+}
+
+@media (max-width: 760px) {
+  .resume-banner {
+    padding: 6px 12px;
+  }
+
+  .persist-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+
+  .persist-cell:first-child {
+    grid-column: 1 / -1;
+  }
+
+  .site-footer {
+    padding: 6px 12px;
+  }
+}
+
+@media (max-width: 480px) {
+  .site-footer-note {
+    display: none;
+  }
+
+  .site-footer {
+    justify-content: flex-start;
+  }
+
+  .persist-v {
+    font-size: 9.5px;
+  }
+}

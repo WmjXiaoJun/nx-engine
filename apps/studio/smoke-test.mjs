@@ -126,6 +126,10 @@ async function main() {
     check('state history flags false at start', state.can_undo === false && state.can_redo === false && state.undo_depth === 0, `undo=${state.undo_depth} redo=${state.redo_depth}`);
     check('state server declares mock + studio-v2 contract', state.server?.mode === 'mock' && state.server?.contract === 'studio-v2', `${state.server?.mode}/${state.server?.contract}`);
     check('state exposes v2 parity fields: usage + checkpoints', state.usage?.requests === 0 && state.usage?.attempts === 0 && Array.isArray(state.checkpoints) && state.checkpoints.length === 0, `usage=${JSON.stringify(state.usage)} cps=${state.checkpoints?.length}`);
+    const persistence = state.persistence;
+    const persistenceSavedAt = typeof persistence?.saved_at === 'string' ? Date.parse(persistence.saved_at) : NaN;
+    check('state.persistence exposes P2-1 auto-save shape (mock)', persistence?.enabled === true && persistence?.path === 'out/studio/project_state.json' && persistence?.resumed_on_start === false && Number.isFinite(persistenceSavedAt) && typeof persistence?.note === 'string' && persistence.note.length > 0, `path=${persistence?.path} saved_at=${persistence?.saved_at}`);
+    check('state.persistence.saved_at is a fresh ISO timestamp', Number.isFinite(persistenceSavedAt) && Math.abs(Date.now() - persistenceSavedAt) < 60000, `saved_at=${persistence?.saved_at}`);
     const logCount0 = state.log.length;
 
     let scene = await getJson('/api/scene');
@@ -503,6 +507,8 @@ async function main() {
     check('final: models.current matches state.model provider/model', models.current.provider === state.model.provider && models.current.model === state.model.model && models.current.id === 'mock', `${models.current.provider}/${models.current.model}`);
     check('final: usage has requests=2 attempts=2 and numeric token counters', usage.requests === 2 && usage.attempts === 2 && ['prompt_tokens', 'completion_tokens', 'reasoning_tokens', 'cached_tokens'].every((k) => usage[k] === 0), JSON.stringify(usage));
     check('final: audit log recorded apply/undo/redo/checkpoint/restore/model events', ['apply', 'undo', 'redo', 'checkpoint', 'restore', 'model'].every((event) => state.log.some((entry) => entry.event === event)), `events=${[...new Set(state.log.map((e) => e.event))].join(',')}`);
+    const finalPersistence = state.persistence;
+    check('final: state.persistence still enabled / not resumed on mock', finalPersistence?.enabled === true && finalPersistence?.path === 'out/studio/project_state.json' && finalPersistence?.resumed_on_start === false && Number.isFinite(Date.parse(finalPersistence?.saved_at ?? '')), `enabled=${finalPersistence?.enabled} resumed=${finalPersistence?.resumed_on_start}`);
   } finally {
     if (!exited) {
       child.kill();
