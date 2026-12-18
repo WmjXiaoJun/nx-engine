@@ -11,6 +11,18 @@ Two entry points:
 | `render_scene_to_png(&Scene, out_path) -> Result<u32, String>` | Static render of the **authored** scene (the P0 render/verify slice; unchanged). |
 | `render_scene_sequence(&Scene, out_dir) -> Result<Vec<PathBuf>, String>` | **Baked runtime preview**: one `frame-NNN.png` per `Scene::preview_times()` sample, rendered with the transforms from `Scene::entity_transform_at(id, t)`, all inside a **single** headless Bevy app. |
 
+Additional public helpers for the P2-2 presentation layer (CPU-testable, no GPU needed):
+
+| API | Purpose |
+|---|---|
+| `pattern_rgba(&Pattern, resolution: u32) -> Vec<u8>` | Pure RGBA8 generator for a procedural pattern (`resolution² × 4` bytes). |
+| `PATTERN_TEXTURE_RESOLUTION: u32` | Side length (`256`) of the pattern textures generated for materials. |
+
+P2-2 adds four primitives (`cylinder`, `cone`, `torus`, `capsule`), procedural
+`Material.pattern` textures (`checker` / `stripes` / `grid` / `dots`) and `Material.unlit` —
+see [Primitives](#primitives-p2-2), [Procedural patterns](#procedural-patterns-p2-2) and
+[Unlit materials](#unlit-materials-p2-2).
+
 ## CLI
 
 ```text
@@ -96,6 +108,80 @@ stderr, including the failing frame index and sample time).
 The app, render world, materials, meshes, pipeline caches and render target are reused for all
 samples (never one `App` per frame; no window is created).
 
+## Primitives (P2-2)
+
+`spawn_nx_scene` creates each mesh once in `Assets<Mesh>` (shared by all entities using it) and
+matches `nx_scene::Primitive` to it. The four P2-2 primitives are normalized to **about 1 unit**
+as documented on `nx_scene::Primitive`; the entity `transform.scale` is the only size control.
+All of them carry positions, normals and **UVs**; `cube` / `sphere` / `plane` keep their exact
+pre-P2-2 constructors, so old scenes render identically (verified pixel-for-pixel below).
+
+| `Primitive` (JSON) | Bevy 0.20 mesh | Size before entity scale | UV layout |
+|---|---|---|---|
+| `cube` | `Cuboid::new(1, 1, 1)` (unchanged) | 1 × 1 × 1 | 0..1 per face |
+| `sphere` | `Sphere::new(0.5).mesh().uv(32, 18)` (unchanged) | Ø 1 | spherical, 32 × 18 |
+| `plane` | `Cuboid::new(1.0, 0.02, 1.0)` (unchanged) | 1 × 0.02 × 1 | planar 0..1 |
+| `cylinder` | `Cylinder::new(0.5, 1.0).mesh().resolution(32)` | Ø 1, height 1, upright Y | U wraps the circumference, V runs along the height; caps use planar UVs |
+| `cone` | `Cone::new(0.5, 1.0).mesh().resolution(32)` | base Ø 1, height 1, upright Y | Bevy's **polar** UVs (projected from above) → a grid shows concentric rings + radial spokes |
+| `torus` | `Torus::new(0.25, 0.5).mesh().minor_resolution(24).major_resolution(48)` | outer Ø 1, tube Ø 0.25, lying in the XZ plane | U goes around the ring (48), V around the tube (24) |
+| `capsule` | `Capsule3d::new(0.25, 0.5).mesh().longitudes(32).latitudes(24)` | Ø 0.5, **total** height 1 including caps (`2·0.25 + 0.5`), along Y | U around, V along the height; poles pinch (Bevy capsule UVs) |
+
+Both the static render and the sequence path spawn through this same function, so the mesh set is
+identical for `render_scene_to_png` and `render_scene_sequence`.
+
+## Procedural patterns (P2-2)
+
+An optional `materials.<id>.pattern` (`kind`, `color_a`, `color_b`, `scale`) is generated **in
+memory** — no image files, no asset loading, no changes to `nx_scene`. For every patterned material
+`nx_material_to_bevy(material, &mut Assets<Image>)` adds an `Image` and sets
+`StandardMaterial.base_color_texture`; the sampled texture is multiplied by `base_color` as usual
+in Bevy PBR (both interpreted as sRGB). Use `base_color: [1, 1, 1, 1]`
+for exact pattern colours (as the gallery does); any other `base_color` tints the pattern.
+
+### Texture contract
+
+- **Resolution**: `PATTERN_TEXTURE_RESOLUTION = 256` → 256 × 256 px, 256 KiB raw RGBA8 per
+  patterned material (one texture per material; no cross-material dedup).
+- **Format**: `TextureFormat::Rgba8UnormSrgb`, `TextureDimension::D2`, single mip level,
+  `RenderAssetUsages::default()` (main world + render world).
+- **Sampler**: explicit **linear** (`ImageSampler::linear()`, bilinear min/mag) for every kind.
+  Grid/dots are anti-aliased in the generated pixels; linear filtering keeps those edges smooth
+  when magnified. No mipmaps → strongly minified checkerboards can shimmer at grazing angles.
+- **Colours**: each `color_a` / `color_b` component is clamped to `0..=1` and written as
+  `round(c * 255)` (8-bit sRGB bytes). Alpha is preserved and blended for anti-aliased patterns;
+  the alpha channel is stored in the texture but the material keeps Bevy's default alpha mode
+  (`Opaque`), so this is not a transparency/blending feature.
+- **`pattern.scale`** (validated `2..=64`) is the number of pattern **cells per UV axis** (not
+  pixels). `pattern_rgba(pattern, resolution)` uses the same rule for any resolution.
+
+### `pattern_rgba` pixel rules
+
+`pub fn pattern_rgba(pattern: &Pattern, resolution: u32) -> Vec<u8>` returns
+`resolution × resolution × 4` bytes, row-major, first row at the top of the image (`v ≈ 0`),
+columns along `u`. Pixel `(x, y)` is evaluated at the UV centre
+`((x + 0.5) / resolution, (y + 0.5) / resolution)`:
+
+| `kind` | Rule |
+|---|---|
+| `checker` | `color_a` if `floor(u·scale) + floor(v·scale)` is even, else `color_b`; the top-left cell `(0,0)` is `color_a`. |
+| `stripes` | Vertical bands along U: `color_a` if `floor(u·scale)` is even, else `color_b`; constant along V. |
+| `grid` | `color_a` field with thin `color_b` lines on the cell boundaries of **both** axes. Line half-width = max(4 % of a cell, 0.7 px); 1-pixel anti-aliased transition. |
+| `dots` | `color_a` field with a `color_b` disc of radius 0.30 cell centred in every cell (≈ 28 % area); 1-pixel anti-aliased edge. |
+
+`resolution == 0` returns an empty vector; `scale` is clamped to at least 1 defensively (validated
+scenes are 2..=64). Checker is hard-edged (no AA); stripes are also hard-edged. **UV caveats:**
+patterns follow the mesh UVs — on the cone the grid becomes a polar grid; on wrapping surfaces a
+checker with an **odd** `scale` has a parity seam (even scale, as in the gallery, wraps cleanly);
+capsule poles pinch dots/stripes; torus V wraps around the tube.
+
+## Unlit materials (P2-2)
+
+`materials.<id>.unlit: true` maps directly to `StandardMaterial::unlit = true`: lighting
+(directional/point lights, shadows, PBR shading) is skipped and `base_color × pattern` is emitted
+as-is. `base_color` / `pattern` still apply. There is no bloom / HDR post-processing, and
+`emissive` keeps its existing meaning for lit materials. `neon_sign` in the gallery is an unlit
+striped cube (pink/cyan, visibly unshaded next to the lit, shaded objects).
+
 ## Bevy 0.20.1 workaround: light extraction and retained shadow views
 
 This is important when touching the sequence path or upgrading Bevy.
@@ -142,17 +228,31 @@ cargo test -q -p nx_bevy_render
 cargo test -q -p nx_bevy_render --test sequence_gpu -- --ignored --nocapture
 ```
 
-- Default run (no GPU needed): 4 lib unit tests + 1 bin test = **5 passed**, 1 ignored. They cover
-  three-digit/ordered frame names vs `preview_times().len()`, the strict `frame-NNN.png` filter,
-  old-frame cleanup leaving unrelated files/nested dirs alone, `t = 0` equals the authored transform
-  (and the sequence bridge agrees with the spawner's conversion), and the CLI JSON shape.
-- `tests/sequence_gpu.rs` is `#[ignore]`d because it needs a wgpu adapter. It bakes
-  `demos/scenes/orbit-showcase.json` into `out/runtime_preview_test/` and checks: 16 frames,
-  ordered `frame-000..015.png`, 640×360, stale `frame-099.png` removed while `keep.txt` survives,
-  frame 000 == static render (0 changed pixels at threshold 8), sampled frames 0/4/8/15 differ,
-  and a second bake reproduces frame 000. It also prints the `nx_image_diff`-style numbers.
+- Default run (no GPU needed): **11 lib unit tests + 1 bin test = 12 passed**, 2 ignored.
+  The original 5 cover three-digit/ordered frame names vs `preview_times().len()`, the strict
+  `frame-NNN.png` filter, old-frame cleanup leaving unrelated files/nested dirs alone, `t = 0`
+  equals the authored transform (and the sequence bridge agrees with the spawner's conversion),
+  and the CLI JSON shape.
+  The 7 new P2-2 CPU tests cover: `pattern_rgba` byte size / RGBA values / alpha preservation;
+  checker 2-colour alternation + scale changing cell size; stripes vertical bands + scale;
+  grid field + thin anti-aliased lines; dots centred discs + anti-aliased edges + scale period;
+  the generated `Image` being 256² `Rgba8UnormSrgb` with an explicit (linear) sampler and
+  `nx_material_to_bevy` wiring `pattern` → `base_color_texture` and `unlit` → `unlit` (plain
+  materials allocate no texture); and `pattern-gallery.json` covering all four new primitives, all
+  four pattern kinds, `unlit`, and every patterned material producing a non-solid-colour texture.
+- `tests/sequence_gpu.rs` is `#[ignore]`d because it needs a wgpu adapter; it now has **2** tests:
+  - `orbit_showcase_sequence_is_complete_moving_and_matches_static_at_frame_zero` bakes
+    `demos/scenes/orbit-showcase.json` into `out/runtime_preview_test/` and checks: 16 frames,
+    ordered `frame-000..015.png`, 640×360, stale `frame-099.png` removed while `keep.txt` survives,
+    frame 000 == static render (0 changed pixels at threshold 8), sampled frames 0/4/8/15 differ,
+    and a second bake reproduces frame 000. It also prints the `nx_image_diff`-style numbers.
+  - `pattern_gallery_renders_new_primitives_patterns_and_unlit` renders
+    `demos/scenes/pattern-gallery.json` to `out/visual_check/pattern-gallery-gpu-test.png` and
+    asserts 960×540, 27 pumped frames, > 200 unique colours, mean brightness > 10, dominant colour
+    share in 20–80 % (not solid / not mostly empty), and > 1.5 % saturated ("colourful") pixels
+    from the patterned/unlit objects.
 
-## Verification record
+## Verification record — P2-1 runtime preview (2026-12-17)
 
 Environment: Windows, debug build, Rust 1.97.1, Bevy 0.20.1 / wgpu 30, `nx_image_diff` threshold 8.
 Date: 2026-12-17. Artifacts kept under `engine/out/runtime_preview_check/` (`frame-000.png` …
@@ -173,7 +273,7 @@ the camera aimed at the stage for the whole orbit):
 
 | Check | Result |
 |---|---|
-| `cargo test -q -p nx_bevy_render` | **5 passed**, 0 failed, 1 ignored (GPU integration test) |
+| `cargo test -q -p nx_bevy_render` | **5 passed**, 0 failed, 1 ignored at P2-1 (P2-2 adds 7 CPU tests: now 12 passed / 2 ignored) |
 | ignored GPU test | **1 passed** in 14.3 s (bakes the sequence twice + one static render) |
 | `nx_render_sequence` | exit 0; stdout `{"duration_s":2.0,"fps":8,"frames":16,"loop":true,"out_dir":"out/runtime_preview_check"}` |
 | frames | 16 files `frame-000.png` … `frame-015.png`; every one **640×360** (100–104 KB each) |
@@ -196,6 +296,48 @@ The same numbers are asserted by the ignored GPU test (frames 0/4/8/15 pairs and
 static). Visual spot-check: frame-004 and frame-008 both show the cube, sphere, ice cube and lantern
 (the scene stays in view for the whole orbit after the Lead's camera-spin fix).
 
+## Verification record — P2-2 primitives / patterns / unlit (2026-12-18)
+
+Environment: same Windows machine, debug build, Rust 1.97.1, Bevy 0.20.1 / wgpu 30,
+`nx_image_diff` threshold 8. Artifacts kept under `engine/out/visual_check/`:
+`pattern-gallery.png`, `pattern-gallery-gpu-test.png`, `before-*` / `after-*` old-scene renders,
+`before-orbit/`, `after-orbit/` sequences, and close-up crops in `crops/`.
+
+Commands actually run from `engine/`:
+
+```text
+cargo test -q -p nx_bevy_render
+cargo run -q -p nx_bevy_render --bin nx_render_scene -- demos/scenes/pattern-gallery.json out/visual_check/pattern-gallery.png
+cargo check -p nx_studio_server -p nx_demo
+cargo test -q -p nx_bevy_render --test sequence_gpu -- --ignored --nocapture
+```
+
+| Check | Result |
+|---|---|
+| `cargo test -q -p nx_bevy_render` | **12 passed** (11 lib + 1 bin), 0 failed, **2 ignored** (GPU tests) |
+| ignored GPU tests | **2 passed** in 14.5 s (orbit sequence baked twice + static; pattern-gallery static) |
+| `cargo check -p nx_studio_server -p nx_demo` | **exit 0** (both dependent crates compile with the new material fields) |
+| pattern-gallery render | `rendered 960x540 scene in 27 frames`, 257,697-byte PNG; sha256 `729086c1…9784d3` reproduced identically on a second run and by the GPU test |
+| pattern-gallery pixel stats | 960×540 = 518,400 px; **9,237 unique RGB colours**; mean brightness **45.16 / 255**; dominant colour share **51.7 %** (the dark clear-colour background); saturated (channel spread ≥ 60) share **6.8 %** → not all black, not a solid colour |
+| visual inspection | checker floor; coral/cream striped torus; teal polar-grid cone; violet/gold dotted capsule; striped cylinder; pink/cyan **unlit** neon cube; chrome orb; charcoal plinth — all visible, no obvious UV/stretch bugs (`out/visual_check/crops/*.png`) |
+
+Old-scene regression (the **pre-P2-2 binary** rendered `before-*` first, then the new binary rendered
+`after-*`; `nx_image_diff` between them):
+
+| Scene | Size | changed_pixels | mean_abs_error | max_abs_error |
+|---|---|---:|---:|---:|
+| `demos/scenes/amber-atelier.json` | 960×540 | **0** | 0.0 | 0 |
+| `demos/scenes/daylight-study.json` | 960×540 | **0** | 0.0 | 0 |
+| `examples/nx/minimal_scene.json` | 640×360 | **0** | 0.0 | 0 |
+
+So cube / sphere / plane and the material mapping are pixel-identical to P2-1; the new primitives /
+pattern / unlit code paths are additive. Runtime preview still works: `orbit-showcase` re-baked
+after the changes gave 16/16 frames whose SHA-256 is byte-identical to the pre-change 16 frames
+(same stdout JSON, 0 panics).
+
+The ignored GPU test printed for the gallery:
+`pattern-gallery: 960x540, unique_colours=9237 mean_brightness=45.16 dominant_colour_share=0.517 colourful_share=0.068`.
+
 ## Limitations
 
 - **Baked preview, not real-time.** 16 frames take ~4.5 s on this machine in a debug build (≈3–4
@@ -217,3 +359,16 @@ static). Visual spot-check: frame-004 and frame-008 both show the cube, sphere, 
 - **Bevy 0.20.1 workaround:** `keep_lights_in_extract_query` is a minimal engine-bug workaround kept
   on the sequence app only; review it when upgrading Bevy (see above).
 - The scene JSON is never edited by the renderer; transforms are evaluated per sample in memory.
+- **Pattern textures:** 256² RGBA8 sRGB, generated per material (256 KiB raw each, no dedup), single
+  mip level with a linear sampler — no mipmaps, so strongly minified checkerboards can shimmer at
+  grazing angles. There is no texture transform / UV offset, no normal/roughness/emissive pattern
+  maps, and the texture alpha is stored but the material stays `alpha_mode: Opaque` (no
+  transparency). Patterns follow Bevy's mesh UVs: cone = polar projection (grid → rings + spokes),
+  torus V wraps the tube, capsule poles pinch, and a checker with odd `scale` has a parity seam on
+  wrapping surfaces. `pattern.scale` is cells per UV axis (2..=64), not pixels.
+- **New primitives:** fixed tessellation (32-segment cylinder/cone, 48×24 torus, 32×24 capsule), no
+  LOD/custom mesh; sizes are normalized to ≈1 unit before `transform.scale` as documented on
+  `nx_scene::Primitive` (torus outer Ø 1, capsule total height 1 incl. caps).
+- **`MeshRenderer.cast_shadow` is still not mapped** by this renderer (pre-existing behaviour: all
+  meshes can cast, lights have shadows enabled). Changing that would alter existing scenes'
+  output, so it was left untouched here.

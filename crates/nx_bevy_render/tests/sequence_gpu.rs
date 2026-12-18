@@ -12,6 +12,10 @@
 //! and checks: 16 frames at 640x360, strict 3-digit names, stale `frame-*.png`
 //! cleanup, frame 000 ≈ the static render of the authored scene, and frames
 //! 0/4/8/15 differ from each other.
+//!
+//! It also renders `demos/scenes/pattern-gallery.json` (P2-2: new primitives,
+//! procedural patterns, unlit) to `out/visual_check/pattern-gallery-gpu-test.png`
+//! and checks 960x540 plus non-black / non-solid / multi-colour pixel stats.
 
 use std::path::{Path, PathBuf};
 
@@ -27,6 +31,13 @@ fn orbit_showcase() -> Scene {
     let text = std::fs::read_to_string(&path)
         .unwrap_or_else(|e| panic!("failed to read {}: {e}", path.display()));
     Scene::from_json_str(&text).expect("orbit-showcase demo validates")
+}
+
+fn pattern_gallery() -> Scene {
+    let path = engine_root().join("demos/scenes/pattern-gallery.json");
+    let text = std::fs::read_to_string(&path)
+        .unwrap_or_else(|e| panic!("failed to read {}: {e}", path.display()));
+    Scene::from_json_str(&text).expect("pattern-gallery demo validates")
 }
 
 /// Reads width/height straight from the PNG IHDR chunk (no image dependency).
@@ -151,5 +162,75 @@ fn orbit_showcase_sequence_is_complete_moving_and_matches_static_at_frame_zero()
     assert_eq!(
         repeat_diff.changed_pixels, 0,
         "frame-000.png should be reproducible across runs: {repeat_diff:?}"
+    );
+}
+
+/// P2-2: the pattern gallery must actually render content (not black / not a
+/// solid colour) with the new primitives, patterned materials and the unlit
+/// neon sign. Exact pixels are device dependent; the assertions use robust
+/// whole-image statistics.
+#[test]
+#[ignore = "requires a GPU / wgpu adapter; run manually with --ignored --nocapture"]
+fn pattern_gallery_renders_new_primitives_patterns_and_unlit() {
+    let out_dir = engine_root().join("out/visual_check");
+    std::fs::create_dir_all(&out_dir).unwrap();
+    let out = out_dir.join("pattern-gallery-gpu-test.png");
+
+    let scene = pattern_gallery();
+    let frames = render_scene_to_png(&scene, &out).expect("pattern-gallery renders");
+    eprintln!(
+        "pattern-gallery static render pumped {frames} frames -> {}",
+        out.display()
+    );
+    assert!(
+        frames >= 25,
+        "24 warm-up frames plus at least one screenshot pump, got {frames}"
+    );
+    assert_eq!(png_dimensions(&out), (960, 540), "scene output size");
+
+    let image = image::open(&out).expect("rendered PNG decodes").to_rgb8();
+    assert_eq!(image.dimensions(), (960, 540));
+
+    let total = image.pixels().count() as u64;
+    let mut unique = std::collections::HashSet::new();
+    let mut counts = std::collections::HashMap::new();
+    let mut brightness_sum = 0u64;
+    let mut colourful = 0u64;
+    for pixel in image.pixels() {
+        let [r, g, b] = pixel.0;
+        unique.insert([r, g, b]);
+        *counts.entry([r, g, b]).or_insert(0u64) += 1;
+        brightness_sum += r as u64 + g as u64 + b as u64;
+        if r.max(g).max(b).saturating_sub(r.min(g).min(b)) >= 60 {
+            colourful += 1;
+        }
+    }
+    let mean_brightness = brightness_sum as f64 / (total as f64 * 3.0);
+    let dominant_share = counts.values().copied().max().unwrap_or(0) as f64 / total as f64;
+    let colourful_share = colourful as f64 / total as f64;
+    eprintln!(
+        "pattern-gallery: 960x540, unique_colours={} mean_brightness={mean_brightness:.2} \
+         dominant_colour_share={dominant_share:.3} colourful_share={colourful_share:.3}",
+        unique.len()
+    );
+
+    assert!(
+        unique.len() > 200,
+        "pattern gallery should have many colours, got {}",
+        unique.len()
+    );
+    assert!(
+        mean_brightness > 10.0,
+        "pattern gallery should not be all black (mean brightness {mean_brightness:.2})"
+    );
+    assert!(
+        (0.2..0.8).contains(&dominant_share),
+        "pattern gallery should be neither solid nor mostly empty background \
+         (dominant colour share {dominant_share:.3})"
+    );
+    assert!(
+        colourful_share > 0.015,
+        "patterned / unlit objects should contribute saturated colours \
+         (colourful share {colourful_share:.3})"
     );
 }

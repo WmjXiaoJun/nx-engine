@@ -10,6 +10,13 @@
 //!   headless Bevy app renders the whole sequence (it is never rebuilt per
 //!   frame).
 //!
+//! P2-2 presentation features live here too: the `cylinder`, `cone`, `torus`
+//! and `capsule` primitives are built in-engine with UVs; `Material.pattern`
+//! becomes an in-memory procedural texture (checker / stripes / grid / dots —
+//! see [`pattern_rgba`]); and `Material.unlit` maps to
+//! `StandardMaterial::unlit`. Existing cube / sphere / plane geometry and
+//! plain material output are unchanged.
+//!
 //! Both drive the app manually via [`SubApps`] so they can be embedded in
 //! CLI/tooling without a window or winit event loop.
 //!
@@ -31,10 +38,10 @@ use bevy::{
     asset::RenderAssetUsages,
     camera::RenderTarget,
     core_pipeline::tonemapping::Tonemapping,
-    image::Image,
+    image::{Image, ImageSampler},
     prelude::*,
     render::{
-        render_resource::{PollType, TextureFormat},
+        render_resource::{Extent3d, PollType, TextureDimension, TextureFormat},
         renderer::RenderDevice,
         view::screenshot::{save_to_disk, Screenshot, ScreenshotCaptured},
         RenderPlugin,
@@ -42,8 +49,8 @@ use bevy::{
     window::{ExitCondition, WindowPlugin},
 };
 use nx_scene::{
-    Entity as NxEntity, Light as NxLight, Material as NxMaterial, Primitive, Scene,
-    Transform as NxTransform,
+    Entity as NxEntity, Light as NxLight, Material as NxMaterial, Pattern, PatternKind, Primitive,
+    Scene, Transform as NxTransform,
 };
 
 /// Number of frames pumped before the first screenshot to let asset upload,
@@ -581,6 +588,7 @@ fn spawn_nx_scene(
     mut commands: Commands,
     mut meshes: ResMut<Assets<Mesh>>,
     mut materials: ResMut<Assets<StandardMaterial>>,
+    mut images: ResMut<Assets<Image>>,
     scene: Res<NxScene>,
     bounds: Res<NxBounds>,
     camera_id: Res<NxCameraId>,
@@ -601,14 +609,38 @@ fn spawn_nx_scene(
 
     let mut material_handles: HashMap<String, Handle<StandardMaterial>> = HashMap::new();
     for (id, material) in &scene.materials {
-        material_handles.insert(id.clone(), materials.add(nx_material_to_standard(material)));
+        material_handles.insert(
+            id.clone(),
+            materials.add(nx_material_to_bevy(material, &mut images)),
+        );
     }
     let default_material = materials.add(Color::WHITE);
 
-    // Unit-sized primitives; entity transforms scale them.
+    // Unit-sized primitives; entity transforms scale them. Cube / sphere /
+    // plane are unchanged from P0/P1; the P2-2 primitives are normalized to
+    // about 1 unit as documented on `nx_scene::Primitive` and all carry UVs so
+    // procedural patterns map onto them.
     let cube = meshes.add(Cuboid::new(1.0, 1.0, 1.0));
     let sphere = meshes.add(Sphere::new(0.5).mesh().uv(32, 18));
     let plane = meshes.add(Cuboid::new(1.0, 0.02, 1.0));
+    // Upright cylinder: diameter 1, height 1 (the Bevy default).
+    let cylinder = meshes.add(Cylinder::new(0.5, 1.0).mesh().resolution(32));
+    // Upright cone: base diameter 1, height 1 (the Bevy default).
+    let cone = meshes.add(Cone::new(0.5, 1.0).mesh().resolution(32));
+    // Ring torus in the XZ plane: outer diameter 1, tube diameter 0.25.
+    let torus = meshes.add(
+        Torus::new(0.25, 0.5)
+            .mesh()
+            .minor_resolution(24)
+            .major_resolution(48),
+    );
+    // Capsule along Y, 1 unit tall including the caps: 2 * 0.25 + 0.5 = 1.0.
+    let capsule = meshes.add(
+        Capsule3d::new(0.25, 0.5)
+            .mesh()
+            .longitudes(32)
+            .latitudes(24),
+    );
 
     for (id, nx_entity) in &scene.entities {
         if nx_entity.hidden {
@@ -622,6 +654,10 @@ fn spawn_nx_scene(
                 Primitive::Cube => cube.clone(),
                 Primitive::Sphere => sphere.clone(),
                 Primitive::Plane => plane.clone(),
+                Primitive::Cylinder => cylinder.clone(),
+                Primitive::Cone => cone.clone(),
+                Primitive::Torus => torus.clone(),
+                Primitive::Capsule => capsule.clone(),
             };
             let material = material_handles
                 .get(&mesh.material)
@@ -702,6 +738,158 @@ fn bevy_transform_from(transform: &NxTransform) -> Transform {
     }
 }
 
+/// Side length, in pixels, of the procedural pattern textures generated for
+/// `StandardMaterial::base_color_texture`.
+///
+/// 256 keeps even the maximum `pattern.scale` (64) at 4 px per cell; textures
+/// are generated in memory as `Rgba8UnormSrgb` images (no external assets).
+pub const PATTERN_TEXTURE_RESOLUTION: u32 = 256;
+
+/// Minimum half-width (in pattern-cell units) of a grid line: 4 % of a cell on
+/// each side, i.e. an ~8 % wide line. High scales widen it to at least ~1.4 px
+/// so the lines stay visible.
+const GRID_LINE_HALF_WIDTH: f32 = 0.04;
+
+/// Radius of a dot, in pattern-cell units (0.3 → a disc 60 % as wide as a
+/// cell).
+const DOT_RADIUS: f32 = 0.30;
+
+/// Generates the RGBA8 pixel data for a procedural [`Pattern`].
+///
+/// Returns `resolution * resolution * 4` bytes in row-major order, first row
+/// at the top of the image (`v` near 0) and columns along `u`. Pixel `(x, y)`
+/// is evaluated at the UV centre `((x + 0.5) / resolution,
+/// (y + 0.5) / resolution)` in `0..1`. `pattern.scale` is the number of pattern
+/// cells across each UV axis:
+///
+/// * [`PatternKind::Checker`] — alternating `color_a` / `color_b` squares; the
+///   cell at `(u, v) ≈ (0, 0)` is `color_a`. (With an odd `scale`, a checker
+///   has a parity seam on UV-wrapping surfaces such as cylinders and tori.)
+/// * [`PatternKind::Stripes`] — vertical bands along U, `color_a` first,
+///   constant along V.
+/// * [`PatternKind::Grid`] — `color_a` field with thin `color_b` lines on the
+///   cell boundaries of both axes; anti-aliased over the pixel footprint.
+/// * [`PatternKind::Dots`] — `color_a` field with a `color_b` disc centred in
+///   every cell; anti-aliased over the pixel footprint.
+///
+/// Components are written as 8-bit sRGB bytes (`round(clamp(c) * 255)`); alpha
+/// is preserved (`color_a[3]` / `color_b[3]`, blended for anti-aliased
+/// patterns). The material uses the texture as an `Rgba8UnormSrgb` base-colour
+/// texture, matching `StandardMaterial::base_color`'s sRGB interpretation, and
+/// Bevy multiplies it by `base_color`. Inputs are expected to have passed
+/// [`nx_scene::Scene::validate`] (`0..=1` colours, `scale` 2..=64); this
+/// function clamps defensively and treats `resolution == 0` as an empty image.
+pub fn pattern_rgba(pattern: &Pattern, resolution: u32) -> Vec<u8> {
+    if resolution == 0 {
+        return Vec::new();
+    }
+    let res = resolution as f32;
+    let scale = pattern.scale.max(1) as f32;
+    let cells_per_pixel = scale / res;
+    let mut pixels = Vec::with_capacity(resolution as usize * resolution as usize * 4);
+    for y in 0..resolution {
+        let v = (y as f32 + 0.5) / res;
+        for x in 0..resolution {
+            let u = (x as f32 + 0.5) / res;
+            let color = match pattern.kind {
+                PatternKind::Checker => {
+                    let cell = (u * scale).floor() as i64 + (v * scale).floor() as i64;
+                    if cell % 2 == 0 {
+                        pattern.color_a
+                    } else {
+                        pattern.color_b
+                    }
+                }
+                PatternKind::Stripes => {
+                    if (u * scale).floor() as i64 % 2 == 0 {
+                        pattern.color_a
+                    } else {
+                        pattern.color_b
+                    }
+                }
+                PatternKind::Grid => {
+                    let half_width = GRID_LINE_HALF_WIDTH.max(0.7 * cells_per_pixel);
+                    let du = distance_to_cell_boundary(u * scale);
+                    let dv = distance_to_cell_boundary(v * scale);
+                    let coverage_u = line_coverage(du, half_width, cells_per_pixel);
+                    let coverage_v = line_coverage(dv, half_width, cells_per_pixel);
+                    blend_rgba(pattern.color_a, pattern.color_b, coverage_u.max(coverage_v))
+                }
+                PatternKind::Dots => {
+                    let fu = (u * scale).fract() - 0.5;
+                    let fv = (v * scale).fract() - 0.5;
+                    let distance = (fu * fu + fv * fv).sqrt();
+                    let coverage =
+                        ((DOT_RADIUS - distance) / cells_per_pixel + 0.5).clamp(0.0, 1.0);
+                    blend_rgba(pattern.color_a, pattern.color_b, coverage)
+                }
+            };
+            pixels.extend_from_slice(&rgba8(color));
+        }
+    }
+    pixels
+}
+
+/// Distance (in cell units) from fractional cell coordinate `coord` to the
+/// nearest cell boundary (an integer).
+fn distance_to_cell_boundary(coord: f32) -> f32 {
+    (coord - coord.round()).abs()
+}
+
+/// Anti-aliased coverage of a line with half-width `half_width` (cell units) at
+/// distance `distance` from its centre, with a one-pixel transition of `pixel`
+/// cell units.
+fn line_coverage(distance: f32, half_width: f32, pixel: f32) -> f32 {
+    ((half_width + 0.5 * pixel - distance) / pixel).clamp(0.0, 1.0)
+}
+
+/// Linear blend of two RGBA colours (`t = 0` → `a`, `t = 1` → `b`).
+fn blend_rgba(a: [f32; 4], b: [f32; 4], t: f32) -> [f32; 4] {
+    let t = t.clamp(0.0, 1.0);
+    let mut out = [0.0; 4];
+    for (index, channel) in out.iter_mut().enumerate() {
+        *channel = a[index] + (b[index] - a[index]) * t;
+    }
+    out
+}
+
+/// Converts an RGBA colour in `0..=1` to 8-bit sRGB bytes.
+fn rgba8(color: [f32; 4]) -> [u8; 4] {
+    [
+        (color[0].clamp(0.0, 1.0) * 255.0).round() as u8,
+        (color[1].clamp(0.0, 1.0) * 255.0).round() as u8,
+        (color[2].clamp(0.0, 1.0) * 255.0).round() as u8,
+        (color[3].clamp(0.0, 1.0) * 255.0).round() as u8,
+    ]
+}
+
+/// Builds the in-memory `Image` asset for a pattern: `Rgba8UnormSrgb`,
+/// [`PATTERN_TEXTURE_RESOLUTION`]² pixels, with a bilinear (`linear`) sampler.
+///
+/// Linear filtering keeps the anti-aliased grid/dot edges smooth when the
+/// texture is magnified; the pattern is generated crisply enough at 256 px that
+/// checker/stripe edges stay sharp. No mipmaps are generated (single mip
+/// level) — a limitation for strongly minified checkerboards.
+fn pattern_texture(pattern: &Pattern) -> Image {
+    let resolution = PATTERN_TEXTURE_RESOLUTION;
+    let data = pattern_rgba(pattern, resolution);
+    let mut image = Image::new(
+        Extent3d {
+            width: resolution,
+            height: resolution,
+            depth_or_array_layers: 1,
+        },
+        TextureDimension::D2,
+        data,
+        TextureFormat::Rgba8UnormSrgb,
+        RenderAssetUsages::default(),
+    );
+    image.sampler = ImageSampler::linear();
+    image
+}
+
+/// Converts an nx material to a Bevy `StandardMaterial` without any pattern
+/// texture (pure mapping of colour / metallic / roughness / emissive / unlit).
 fn nx_material_to_standard(material: &NxMaterial) -> StandardMaterial {
     let [r, g, b, a] = material.base_color;
     StandardMaterial {
@@ -713,8 +901,21 @@ fn nx_material_to_standard(material: &NxMaterial) -> StandardMaterial {
             material.emissive[1],
             material.emissive[2],
         ),
+        unlit: material.unlit,
         ..default()
     }
+}
+
+/// Builds the Bevy `StandardMaterial` for an nx material, generating and
+/// registering the procedural pattern texture when the material has a
+/// `pattern`. The texture becomes `base_color_texture` (Bevy multiplies it by
+/// `base_color`); `unlit` maps directly to `StandardMaterial::unlit`.
+fn nx_material_to_bevy(material: &NxMaterial, images: &mut Assets<Image>) -> StandardMaterial {
+    let mut standard = nx_material_to_standard(material);
+    if let Some(pattern) = &material.pattern {
+        standard.base_color_texture = Some(images.add(pattern_texture(pattern)));
+    }
+    standard
 }
 
 #[cfg(test)]
@@ -727,6 +928,56 @@ mod tests {
         let text = std::fs::read_to_string(&path)
             .unwrap_or_else(|e| panic!("failed to read {}: {e}", path.display()));
         Scene::from_json_str(&text).expect("orbit-showcase demo validates")
+    }
+
+    fn gallery_scene() -> Scene {
+        let path =
+            Path::new(env!("CARGO_MANIFEST_DIR")).join("../../demos/scenes/pattern-gallery.json");
+        let text = std::fs::read_to_string(&path)
+            .unwrap_or_else(|e| panic!("failed to read {}: {e}", path.display()));
+        Scene::from_json_str(&text).expect("pattern-gallery demo validates")
+    }
+
+    fn test_pattern(
+        kind: PatternKind,
+        color_a: [f32; 4],
+        color_b: [f32; 4],
+        scale: u32,
+    ) -> Pattern {
+        Pattern {
+            kind,
+            color_a,
+            color_b,
+            scale,
+        }
+    }
+
+    /// RGBA of pixel `(x, y)` in row-major `pattern_rgba` output.
+    fn pixel(data: &[u8], resolution: u32, x: u32, y: u32) -> [u8; 4] {
+        let index = ((y * resolution + x) * 4) as usize;
+        [
+            data[index],
+            data[index + 1],
+            data[index + 2],
+            data[index + 3],
+        ]
+    }
+
+    const RED: [f32; 4] = [1.0, 0.0, 0.0, 1.0];
+    const BLUE: [f32; 4] = [0.0, 0.0, 1.0, 1.0];
+    const RED8: [u8; 4] = [255, 0, 0, 255];
+    const BLUE8: [u8; 4] = [0, 0, 255, 255];
+
+    /// Number of pixels in `pattern_rgba` output that are exactly `expected`.
+    fn count_rgba(data: &[u8], expected: [u8; 4]) -> usize {
+        data.chunks_exact(4).filter(|p| **p == expected).count()
+    }
+
+    /// True when the texture has at least one pixel that is neither `a` nor `b`
+    /// (i.e. an anti-aliased transition pixel).
+    fn has_blended_pixels(data: &[u8], a: [u8; 4], b: [u8; 4]) -> bool {
+        data.chunks_exact(4)
+            .any(|p| p != a.as_slice() && p != b.as_slice())
     }
 
     #[test]
@@ -826,5 +1077,291 @@ mod tests {
             bevy_transform_from(&later) != nx_transform(&scene.entities[id])
         });
         assert!(moved, "orbit-showcase has motion after t = 0");
+    }
+
+    // ---- P2-2: procedural pattern texture (pure CPU, no GPU needed) ----
+
+    #[test]
+    fn pattern_rgba_writes_rgba8_pixels_and_preserves_alpha() {
+        // Binary-exact components so the byte expectations are unambiguous.
+        let color_a = [0.25, 0.5, 0.75, 0.5];
+        let color_b = [1.0, 0.0, 0.25, 0.25];
+        let pattern = test_pattern(PatternKind::Checker, color_a, color_b, 2);
+        let resolution = 8;
+        let data = pattern_rgba(&pattern, resolution);
+        assert_eq!(
+            data.len(),
+            resolution as usize * resolution as usize * 4,
+            "resolution^2 * 4 bytes"
+        );
+
+        let expected_a = [64, 128, 191, 128];
+        let expected_b = [255, 0, 64, 64];
+        let mut seen = std::collections::BTreeSet::new();
+        for chunk in data.chunks_exact(4) {
+            seen.insert(chunk.to_vec());
+        }
+        assert_eq!(
+            seen.len(),
+            2,
+            "a 2-colour checker has exactly two RGBA values"
+        );
+        assert!(
+            seen.contains(&expected_a.to_vec()),
+            "color_a bytes incl. alpha"
+        );
+        assert!(
+            seen.contains(&expected_b.to_vec()),
+            "color_b bytes incl. alpha"
+        );
+
+        assert_eq!(pixel(&data, resolution, 0, 0), expected_a);
+        assert_eq!(pixel(&data, resolution, 4, 0), expected_b);
+        assert_eq!(pixel(&data, resolution, 0, 4), expected_b);
+        assert_eq!(pixel(&data, resolution, 4, 4), expected_a);
+
+        assert_eq!(pattern_rgba(&pattern, 0), Vec::<u8>::new());
+        assert_eq!(pattern_rgba(&pattern, 1).len(), 4);
+    }
+
+    #[test]
+    fn checker_alternates_per_cell_and_scale_changes_cell_size() {
+        // 8 px resolution, scale 2 → 4 px cells.
+        let pattern = test_pattern(PatternKind::Checker, RED, BLUE, 2);
+        let resolution = 8;
+        let data = pattern_rgba(&pattern, resolution);
+        assert_eq!(pixel(&data, resolution, 0, 0), RED8);
+        assert_eq!(pixel(&data, resolution, 3, 3), RED8);
+        assert_eq!(pixel(&data, resolution, 4, 0), BLUE8);
+        assert_eq!(pixel(&data, resolution, 0, 4), BLUE8);
+        assert_eq!(pixel(&data, resolution, 4, 4), RED8);
+        assert_eq!(pixel(&data, resolution, 7, 7), RED8);
+        assert_eq!(
+            count_rgba(&data, RED8),
+            32,
+            "half the pixels are color_a and half color_b"
+        );
+
+        // Doubling scale doubles the number of cells: pixel (2, 0) is still in
+        // cell 0 at scale 2 but in cell 1 at scale 4.
+        let coarse = pattern_rgba(&test_pattern(PatternKind::Checker, RED, BLUE, 2), 8);
+        let fine = pattern_rgba(&test_pattern(PatternKind::Checker, RED, BLUE, 4), 8);
+        assert_eq!(pixel(&coarse, 8, 2, 0), RED8);
+        assert_eq!(pixel(&fine, 8, 2, 0), BLUE8);
+        assert_eq!(pixel(&fine, 8, 4, 0), RED8);
+    }
+
+    #[test]
+    fn stripes_are_vertical_bands_along_u() {
+        let pattern = test_pattern(PatternKind::Stripes, RED, BLUE, 4);
+        let resolution = 16; // 4 px wide bands
+        let data = pattern_rgba(&pattern, resolution);
+        for x in 0..resolution {
+            let expected = if (x / 4) % 2 == 0 { RED8 } else { BLUE8 };
+            for y in 0..resolution {
+                assert_eq!(
+                    pixel(&data, resolution, x, y),
+                    expected,
+                    "stripes are constant along v at x={x}, y={y}"
+                );
+            }
+        }
+        assert_eq!(pixel(&data, resolution, 0, 0), RED8);
+        assert_eq!(pixel(&data, resolution, 4, 0), BLUE8);
+        assert_eq!(pixel(&data, resolution, 8, 0), RED8);
+        assert_eq!(pixel(&data, resolution, 12, 0), BLUE8);
+        let row_bytes = resolution as usize * 4;
+        assert_eq!(
+            &data[..row_bytes],
+            &data[(resolution as usize - 1) * row_bytes..]
+        );
+
+        // Scale changes the band width too.
+        let coarse = pattern_rgba(&test_pattern(PatternKind::Stripes, RED, BLUE, 2), 8);
+        let fine = pattern_rgba(&test_pattern(PatternKind::Stripes, RED, BLUE, 4), 8);
+        assert_eq!(pixel(&coarse, 8, 2, 0), RED8);
+        assert_eq!(pixel(&fine, 8, 2, 0), BLUE8);
+    }
+
+    #[test]
+    fn grid_is_a_color_a_field_with_thin_antialiased_lines() {
+        let pattern = test_pattern(PatternKind::Grid, RED, BLUE, 4);
+        let resolution = PATTERN_TEXTURE_RESOLUTION; // 256 px → 64 px cells
+        let data = pattern_rgba(&pattern, resolution);
+
+        // Cell interior / centre is the color_a field.
+        assert_eq!(pixel(&data, resolution, 32, 32), RED8);
+        assert_eq!(pixel(&data, resolution, 92, 92), RED8);
+        // Vertical lines at u = 0 and u = 1/4, horizontal lines at v = 0.
+        assert_eq!(pixel(&data, resolution, 0, 32), BLUE8);
+        assert_eq!(pixel(&data, resolution, 64, 32), BLUE8);
+        assert_eq!(pixel(&data, resolution, 32, 0), BLUE8);
+
+        let total = (resolution * resolution) as usize;
+        let pure_blue = count_rgba(&data, BLUE8);
+        let not_red = data.chunks_exact(4).filter(|p| **p != RED8).count();
+        assert!(
+            pure_blue > 100,
+            "line pixels reach full color_b ({pure_blue})"
+        );
+        assert!(
+            not_red * 100 > total * 3 && not_red * 100 < total * 35,
+            "lines cover a thin, non-zero share of the texture ({not_red}/{total})"
+        );
+        assert!(
+            has_blended_pixels(&data, RED8, BLUE8),
+            "anti-aliased pixels exist between field and line"
+        );
+    }
+
+    #[test]
+    fn dots_are_centered_discs_and_scale_changes_period() {
+        let pattern = test_pattern(PatternKind::Dots, RED, BLUE, 4);
+        let resolution = PATTERN_TEXTURE_RESOLUTION; // 64 px cells
+        let data = pattern_rgba(&pattern, resolution);
+
+        // Disc centre → color_b; cell corner and edge midpoint → color_a.
+        assert_eq!(pixel(&data, resolution, 32, 32), BLUE8);
+        assert_eq!(pixel(&data, resolution, 16, 16), RED8);
+        assert_eq!(pixel(&data, resolution, 32, 0), RED8);
+        assert_eq!(pixel(&data, resolution, 96, 96), BLUE8);
+
+        let total = (resolution * resolution) as usize;
+        let pure_blue = count_rgba(&data, BLUE8);
+        let pure_red = count_rgba(&data, RED8);
+        let share = pure_blue as f64 / total as f64;
+        assert!(
+            (0.15..0.40).contains(&share),
+            "dots cover about π * 0.3² ≈ 28 % of each cell (got {share:.3})"
+        );
+        assert!(pure_red > 0 && pure_blue > 0);
+        assert!(
+            has_blended_pixels(&data, RED8, BLUE8),
+            "dots have anti-aliased edges"
+        );
+
+        // scale 8 halves the cell size: the old centre pixel (8, 8) is a disc
+        // centre at scale 4 but a corner between dots at scale 8.
+        let coarse = pattern_rgba(&test_pattern(PatternKind::Dots, RED, BLUE, 4), 64);
+        let fine = pattern_rgba(&test_pattern(PatternKind::Dots, RED, BLUE, 8), 64);
+        assert_eq!(pixel(&coarse, 64, 8, 8), BLUE8);
+        assert_eq!(pixel(&fine, 64, 8, 8), RED8);
+        assert_eq!(pixel(&fine, 64, 4, 4), BLUE8);
+    }
+
+    #[test]
+    fn pattern_textures_are_srgb_rgba_and_materials_wire_pattern_and_unlit() {
+        let scene = gallery_scene();
+
+        // `unlit` maps straight through; old / plain materials keep no texture.
+        let neon = nx_material_to_standard(&scene.materials["neon_sign"]);
+        assert!(neon.unlit, "neon_sign is unlit");
+        assert!(neon.base_color_texture.is_none());
+        let chrome = nx_material_to_standard(&scene.materials["chrome"]);
+        assert!(!chrome.unlit);
+        assert!(chrome.base_color_texture.is_none());
+
+        // A patterned material gets a generated image and a linear sampler.
+        let stripes = &scene.materials["stripes_coral"];
+        let mut images = Assets::<Image>::default();
+        let material = nx_material_to_bevy(stripes, &mut images);
+        assert!(!material.unlit);
+        let handle = material
+            .base_color_texture
+            .expect("patterned material has a base_color_texture");
+        let image = images.get(&handle).expect("pattern image is registered");
+        assert_eq!(
+            image.texture_descriptor.size.width,
+            PATTERN_TEXTURE_RESOLUTION
+        );
+        assert_eq!(
+            image.texture_descriptor.size.height,
+            PATTERN_TEXTURE_RESOLUTION
+        );
+        assert_eq!(image.texture_descriptor.size.depth_or_array_layers, 1);
+        assert_eq!(image.texture_descriptor.dimension, TextureDimension::D2);
+        assert_eq!(
+            image.texture_descriptor.format,
+            TextureFormat::Rgba8UnormSrgb
+        );
+        assert!(
+            matches!(image.sampler, ImageSampler::Descriptor(_)),
+            "pattern textures use an explicit (linear) sampler"
+        );
+        let data = image
+            .data
+            .as_ref()
+            .expect("pattern image is CPU-initialised");
+        assert_eq!(
+            data.len(),
+            (PATTERN_TEXTURE_RESOLUTION * PATTERN_TEXTURE_RESOLUTION * 4) as usize
+        );
+
+        // A plain material does not allocate any texture.
+        let mut plain_images = Assets::<Image>::default();
+        let plain = nx_material_to_bevy(&scene.materials["chrome"], &mut plain_images);
+        assert!(plain.base_color_texture.is_none());
+    }
+
+    #[test]
+    fn pattern_gallery_covers_new_primitives_patterns_and_unlit() {
+        let scene = gallery_scene();
+        assert!(scene.validate().is_empty());
+
+        let primitives: Vec<Primitive> = scene
+            .entities
+            .values()
+            .filter_map(|entity| entity.mesh.as_ref().map(|mesh| mesh.primitive))
+            .collect();
+        for expected in [
+            Primitive::Cube,
+            Primitive::Sphere,
+            Primitive::Plane,
+            Primitive::Cylinder,
+            Primitive::Cone,
+            Primitive::Torus,
+            Primitive::Capsule,
+        ] {
+            assert!(
+                primitives.contains(&expected),
+                "pattern-gallery exercises {expected:?}"
+            );
+        }
+
+        let patterned: Vec<(&String, &Pattern)> = scene
+            .materials
+            .iter()
+            .filter_map(|(id, material)| material.pattern.as_ref().map(|pattern| (id, pattern)))
+            .collect();
+        assert_eq!(
+            patterned.len(),
+            5,
+            "five patterned materials in the gallery"
+        );
+        for kind in [
+            PatternKind::Checker,
+            PatternKind::Stripes,
+            PatternKind::Grid,
+            PatternKind::Dots,
+        ] {
+            assert!(
+                patterned.iter().any(|(_, pattern)| pattern.kind == kind),
+                "gallery covers {kind:?}"
+            );
+        }
+        assert!(scene.materials["neon_sign"].unlit);
+        assert!(scene.materials["neon_sign"].pattern.is_some());
+        assert!(scene.materials["chrome"].pattern.is_none());
+
+        // Every patterned material yields a non-uniform texture (no solid colour).
+        for (id, pattern) in &patterned {
+            assert!((2..=64).contains(&pattern.scale), "{id}: scale in range");
+            let pixels = pattern_rgba(pattern, 64);
+            let mut unique = std::collections::BTreeSet::new();
+            for chunk in pixels.chunks_exact(4) {
+                unique.insert(chunk.to_vec());
+            }
+            assert!(unique.len() > 1, "pattern `{id}` is not a solid colour");
+        }
     }
 }

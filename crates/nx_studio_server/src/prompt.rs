@@ -38,7 +38,7 @@ const SYSTEM_PROMPT_TEMPLATE: &str = r##"You are the scene-editing agent inside 
 
 ## Available ops (each op object needs `"op"`)
 - `spawn` — create a new entity (fails if the id already exists):
-  `{"op":"spawn","id":"<new_entity_id>","entity":{"name":"...","description":"...","tags":["..."],"transform":{"translation":[x,y,z],"rotation_euler_deg":[x,y,z],"scale":[x,y,z]},"mesh":{"primitive":"cube|sphere|plane","material":"<existing material id>","cast_shadow":true},"light":{"type":"directional|point","color":[r,g,b],"intensity":10000.0},"camera":{"fov_deg":50.0,"near":0.1,"far":200.0,"active":true}}}`
+  `{"op":"spawn","id":"<new_entity_id>","entity":{"name":"...","description":"...","tags":["..."],"transform":{"translation":[x,y,z],"rotation_euler_deg":[x,y,z],"scale":[x,y,z]},"mesh":{"primitive":"cube|sphere|plane|cylinder|cone|torus|capsule","material":"<existing material id>","cast_shadow":true},"light":{"type":"directional|point","color":[r,g,b],"intensity":10000.0},"camera":{"fov_deg":50.0,"near":0.1,"far":200.0,"active":true}}}`
 - `delete` — remove an existing entity: `{"op":"delete","id":"<entity_id>"}`
 - `set` — replace an existing JSON value at a dot path (the path must already exist; array indices are numbers):
   `{"op":"set","path":"entities.hero_cube.transform.translation.1","value":1.25}`
@@ -46,8 +46,8 @@ const SYSTEM_PROMPT_TEMPLATE: &str = r##"You are the scene-editing agent inside 
   `{"op":"set_transform","id":"hero_cube","translation":[0.0,0.75,0.0],"rotation_euler_deg":[0.0,35.0,0.0],"scale":[1.2,1.2,1.2]}`
 - `set_light` — update color and/or intensity of an existing light entity (at least one field):
   `{"op":"set_light","id":"sun","color":[1.0,0.62,0.3],"intensity":12000.0}`
-- `set_material` — update base_color, metallic, roughness and/or emissive of an existing material (at least one field):
-  `{"op":"set_material","material":"ground","base_color":[0.3,0.22,0.12,1.0]}`
+- `set_material` — update base_color, metallic, roughness, emissive, `pattern` and/or `unlit` of an existing material (at least one field). `pattern` is `{kind: checker|stripes|grid|dots, color_a:[r,g,b,a], color_b:[r,g,b,a], scale: 2..64}`; `unlit` is a boolean; use `set` with `materials.<id>.pattern` = null to remove a pattern:
+  `{"op":"set_material","material":"ground","base_color":[0.3,0.22,0.12,1.0],"pattern":{"kind":"checker","color_a":[0.9,0.8,0.6,1.0],"color_b":[0.1,0.1,0.12,1.0],"scale":8}}`
 - `rename` — set the human-readable name of an existing entity: `{"op":"rename","id":"hero_cube","name":"Ember Cube"}`
 
 ## `apply` arguments
@@ -183,6 +183,8 @@ pub fn describe_op(command: &Command) -> String {
             metallic,
             roughness,
             emissive,
+            pattern,
+            unlit,
         } => {
             let mut parts = Vec::new();
             if let Some(base_color) = base_color {
@@ -196,6 +198,12 @@ pub fn describe_op(command: &Command) -> String {
             }
             if let Some(emissive) = emissive {
                 parts.push(format!("emissive {}", format_vec(emissive)));
+            }
+            if let Some(pattern) = pattern {
+                parts.push(format!("pattern {:?}", pattern.kind).to_lowercase());
+            }
+            if let Some(unlit) = unlit {
+                parts.push(format!("unlit {unlit}"));
             }
             format!("{material} · {}", parts.join(" · "))
         }
