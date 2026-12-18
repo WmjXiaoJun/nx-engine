@@ -3,6 +3,7 @@
 - 日期：2026-12-17
 - 状态：**P2 起点设计基线**。§1 是"现在到底有什么"的唯一口径；`engine/docs/rfcs/0004-studio-operable-api.md`、`0005-local-llm-interface.md` 与 `0006-runtime-preview.md` 是本文的契约附件。
 - **P2-1 进展（2026-12-17 晚）**：持久化/诊断（`P2_1_REPORT.md`）与**烘焙运行时预览**（`RFC-0006` / `P2_1_RUNTIME_REPORT.md`：`runtime` + `motion` 数据、单 App 序列帧烘焙、Studio Play/Pause/Step、Motion/Runtime 编辑）已落地；§3.1 的“运行时循环”当前为 baked frames，**不是**实时固定步长模拟/60fps；其余 planned 项不变。
+- **P2-2 起步（2026-12-18）**：严格场景 JSON（拒绝数组式 struct / 重复 key；`RFC-0002`/P2_2_REPORT）；§3.2 渲染新增 4 primitives（cylinder/cone/torus/capsule）、**程序化 Pattern 纹理**（checker/stripes/grid/dots）、unlit（`RFC-0007`）；Studio 可编辑；图片/glTF 资产管线、动画 clip、音频、运行时 UI、2D/VFX 仍 planned。
 - 继承：`DESIGN_V3.md`（产品定位：LLM 就是编辑器）、`DESIGN_V2.md` §4（完整运行时能力愿景）、`MODEL_LAYER.md`（模型接入层）、`DECISIONS.md`、`engine/docs/rfcs/0001..0003`。
 - 证据来源：`engine/docs/nx/P0_REPORT.md`、`P1_REPORT.md`、`KNOWN_ISSUES.md`、`crates/nx_*`、`apps/studio` 的实际代码与测试；测试数字取自 P1 报告与本轮代码基线，**本轮未在文档写作中重跑全部测试**（以 P2 报告的复跑结果为准）。
 - 用户最新要求（2026-12-17）："**本地的先不用测试，接口留好了就行；我需要的是全部的功能、我能操作看效果的功能；设计如果不完善请完善。**"

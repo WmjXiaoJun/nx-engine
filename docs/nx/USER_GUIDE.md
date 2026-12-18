@@ -36,6 +36,7 @@ cd D:\BaiduSyncdisk\wmj_work\XJ\Wgpu\engine
 | `-Fresh` | 忽略并覆盖已保存的项目状态，回到初始场景（或 `-Scene` 指定场景） |
 | `-Scene demos\scenes\neon-tidal.json` | 用某个 demo 场景全新启动（隐含 `-Fresh`）；可玩 `demos/scenes/` 里的原创场景 |
 | `-Scene demos\scenes\orbit-showcase.json` | **运行时预览 demo**（16 帧 orbit 相机/自转/绕场，带 runtime + motion）——进去点「播放」 |
+| `-Scene demos\scenes\pattern-gallery.json` | **表现层 demo**：4 种新 primitive（圆柱/圆锥/圆环/胶囊）+ 程序化图案（checker/stripes/grid/dots）+ unlit 霓虹方块 + chrome 球（960×540） |
 | `-NoPersist` | 本次不读也不写项目状态文件（纯内存，`autosave=关`） |
 
 > 安全：服务固定绑定 `127.0.0.1`，无鉴权/无 CORS，**不要暴露到公网**。屏幕共享/录屏时注意 `模型下拉` 不会显示 key（key 只在服务端环境变量里）。
@@ -117,9 +118,17 @@ cd D:\BaiduSyncdisk\wmj_work\XJ\Wgpu\engine
 5. 应用会让旧预览失效（`dirty`，视口提示「重新烘焙」）；再点播放/单步会重新渲染并播放新运动。动画只是确定性的 Transform（spin 自转 + 绕 Y 轴的 orbit），没有物理/输入/动画 clip；这是**烘焙帧预览**，不是实时 60fps 的 3D 运行时。
 6. 也可不开 Studio 单独烘焙帧：`cargo run -q -p nx_bevy_render --bin nx_render_sequence -- demos\scenes\orbit-showcase.json out\runtime_preview_check`（输出 `frame-000.png`…）；忽略 `--render-sequence-only` 等内部参数。
 
+### E. 新几何 / 程序化图案 / unlit（P2-2 起步）
+
+1. 打开 demo：`.\start-studio.ps1 -Scene demos\scenes\pattern-gallery.json`（960×540，12 实体/7 材质）：棋盘格地面、条纹 torus/cylinder、网格 cone、圆点 capsule、粉青 unlit 霓虹方块、chrome 球。
+2. 在 **SCENE → 实体** 里，顶部添加按钮有 `+ 立方体 / + 球 / + 平面 / + 圆柱 / + 圆锥 / + 圆环 / + 胶囊 / + 方向光 / + 点光 / + 相机`；实体 mesh 的 primitive 下拉也可在 7 种几何间切换；复制/删除保留完整 mesh。
+3. 在 **SCENE → 材质** 选中材质 → 下方 **PATTERN / UNLIT**：启用/移除图案；`kind` = checker（棋盘）/ stripes（竖条）/ grid（网格线）/ dots（圆点）；`color_a`、`color_b` 各 RGBA 四个 0–1 数值；`scale` 2–64（每 UV 轴单元数）；`unlit` 复选框（不受光照的霓虹/平面效果）。改完点 **应用更改** → 真实重渲染；After/Diff 可见变化。新建材质表单也支持 pattern/unlit。
+4. 后端 `/api/apply` 走标准 ops：`set_material`（base_color/metallic/roughness/emissive/pattern/unlit）与 `set materials.<id>.pattern`（整体对象或 null）/`.unlit`；`E008` 校验错误（如 `pattern.scale must be in 2..=64, got 99 at materials.checker_floor.pattern.scale`）会显示并整体回滚，不改变 revision。LLM prompt 也列出了新 primitive 和 pattern/unlit 字段。
+5. 图案纹理是**引擎内程序化生成**的 256×256 贴图（无需图片文件）；颜色会与 `base_color` 相乘（想精确呈现图案色时把 base_color 设为白色）。限制：单 mip、每材质一张，无图片文件/glTF 资产管线；图案在球/柱等 UV 上可能随 UV 拉伸；`cast_shadow` 仍未生效。严格 JSON：现在数组不能用来“位置填充”对象字段（如 `set settings []` 会被拒绝），重复对象 key 也会报 E000——见 KNOWN_ISSUES。
+
 ## 4. 现在能做到 / 还不能做到
 
-**能（已实测）**：场景 JSON 实体/材质/灯光/相机/分辨率直接编辑；Before/After/Diff PNG 渲染与像素差异；prompt → 审核 → apply 闭环（真实 DeepSeek / 离线 mock / DeepSeek V4 Pro）；undo/redo；检查点创建/恢复；模型列表与切换（local 仅占位不可选）；usage 统计；409 冲突处理；完整四区响应式页面（桌面 + 移动窄屏）；**状态自动保存并在重启后恢复（场景/revision/检查点/日志/usage/选中模型）**，顶部有恢复提示；诊断端点 `/api/diagnostics`；在线 demo 画廊；**烘焙运行时预览（有 runtime/motion 的场景：Play/Pause/Step/Reset，16 帧 demo ~4.5s 烘焙；可编辑 motion 与 runtime）**。
+**能（已实测）**：场景 JSON 实体/材质/灯光/相机/分辨率直接编辑；Before/After/Diff PNG 渲染与像素差异；prompt → 审核 → apply 闭环（真实 DeepSeek / 离线 mock / DeepSeek V4 Pro）；undo/redo；检查点创建/恢复；模型列表与切换（local 仅占位不可选）；usage 统计；409 冲突处理；完整四区响应式页面（桌面 + 移动窄屏）；**状态自动保存并在重启后恢复（场景/revision/检查点/日志/usage/选中模型）**，顶部有恢复提示；诊断端点 `/api/diagnostics`；在线 demo 画廊；**烘焙运行时预览（有 runtime/motion 的场景：Play/Pause/Step/Reset，16 帧 demo ~4.5s 烘焙；可编辑 motion 与 runtime）**；**新 primitive（圆柱/圆锥/圆环/胶囊）、程序化材质图案（checker/stripes/grid/dots）与 unlit，可编辑并实时看渲染变化；严格场景 JSON（拒绝数组式 struct 与重复 key）**。
 
 **不能（下一步 P2-1 起，见 `DESIGN_V4.md`）**：
 
@@ -143,6 +152,7 @@ cd D:\BaiduSyncdisk\wmj_work\XJ\Wgpu\engine
 
 - 本阶段报告：`P2_1_REPORT.md`（持久化/诊断/demo/发布）、`P2_REPORT.md`（Studio v2）
 - 运行时预览：`P2_1_RUNTIME_REPORT.md`、`../rfcs/0006-runtime-preview.md`
+- 表现层（P2-2 起步）：`P2_2_REPORT.md`、`../rfcs/0007-materials-and-primitives.md`
 - Demo 画廊：`../demos/README.md`（在线：<https://wmjxiaojun.github.io/nx-engine/>）
 - 设计基线：`../design/DESIGN_V4.md`（仓库内副本；工作区根也有同一份）
 - 契约：`../rfcs/0004-studio-operable-api.md`、`../rfcs/0005-local-llm-interface.md`

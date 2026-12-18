@@ -62,7 +62,7 @@ cargo run -p nx_studio_server --bin nx-studio-server -- --port 4180
 - `nx_gguf` — zero-dependency GGUF v2/v3 reader: metadata, tensor directory, on-demand dequantization (F32/F16/Q4_0/Q8_0) and architecture/tokenizer metadata helpers.
 - `nx_llm_local` — **interface-only** local LLM provider placeholder (`LocalProvider` + planned model catalogue; `chat_stream` returns structured `UnsupportedCapability`; no runtime/tests in this phase).
 
-See `docs/nx/KNOWN_ISSUES.md` for the known-issues list, `docs/nx/P0_REPORT.md` / `P1_REPORT.md` / `P2_REPORT.md` / `P2_1_REPORT.md` / `P2_1_RUNTIME_REPORT.md` for phase reports, and **`docs/nx/USER_GUIDE.md`** for the hands-on Studio v2 walkthrough. Online demo gallery: <https://wmjxiaojun.github.io/nx-engine/> (source: `demos/`, documented in `demos/README.md`). The current full design baseline is **`docs/design/DESIGN_V4.md`** (a copy of the workspace-root `DESIGN_V4.md`; with RFC-0004 Studio API, RFC-0005 local-LLM interface and RFC-0006 runtime preview).
+See `docs/nx/KNOWN_ISSUES.md` for the known-issues list, `docs/nx/P0_REPORT.md` / `P1_REPORT.md` / `P2_REPORT.md` / `P2_1_REPORT.md` / `P2_1_RUNTIME_REPORT.md` / `P2_2_REPORT.md` for phase reports, and **`docs/nx/USER_GUIDE.md`** for the hands-on Studio v2 walkthrough. Online demo gallery: <https://wmjxiaojun.github.io/nx-engine/> (source: `demos/`, documented in `demos/README.md`). The current full design baseline is **`docs/design/DESIGN_V4.md`** (a copy of the workspace-root `DESIGN_V4.md`; with RFC-0004 Studio API, RFC-0005 local-LLM interface, RFC-0006 runtime preview and RFC-0007 materials/primitives).
 
 ## Fork discipline
 
@@ -73,7 +73,7 @@ See `docs/nx/KNOWN_ISSUES.md` for the known-issues list, `docs/nx/P0_REPORT.md` 
 ## Next (P2 → P3, see DESIGN_V4.md)
 
 - P2-1 (partly done): baked runtime preview Play/Pause/Step + motion/runtime editing + persistence/diagnostics are in; remaining: a live fixed-step/real-time loop, camera/render improvements, animation clips, live playback progress/cancel.
-- P2-2: asset pipeline (glTF/textures/audio/fonts), animation, audio, runtime UI, 2D/VFX.
+- P2-2 (started): **new primitives + procedural material patterns + unlit + Studio editors** are in (RFC-0007 / P2_2_REPORT); remaining: image-file/glTF asset pipeline, animation clips, audio, runtime UI, 2D/VFX.
 - P2-3: scripting VM, physics, navigation/classic AI, native build, replay; model catalog/roles/router/Gateway/cost ledger.
 - P3: wasm build + browser verification, CI on GitHub, record/replay + agent evals.
 - Local LLM (optional, per user: interface only this phase): see RFC-0005 — Q8_0 Qwen2.5-0.5B on the shared RenderDevice first, then Q4_K etc.
