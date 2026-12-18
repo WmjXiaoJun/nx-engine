@@ -85,7 +85,7 @@
 - 新 demo 渲染：`out/visual_check/pattern-gallery.png` 960×540；旧场景 pixel-identical 回归（见 §2.2）。
 - 真实后端 UI 26/26 与 GPU ignored 2 passed 由 teammate 执行（证据 `out/studio/verify/p22-*`、`out/visual_check/`）。
 
-**GitHub Actions**：本轮推送后（`main`）`nx-ci` 应再次运行；结果见 §5/最新 README（如通过后更新）。
+**GitHub Actions**：本轮推送后 `nx-ci`（run `50238610610`）在 GitHub 上 **5/5 success** —— nx core tests（Ubuntu + Windows；含 strict/visual suites）、nx Bevy integration crates（含 `nx_bevy_render` 12 CPU tests）、Studio web smoke（172）、wasm32 check；Pages 已同步 pattern-gallery。
 
 ## 4. 已知限制 / 后续
 
