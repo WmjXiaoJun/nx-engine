@@ -25,6 +25,15 @@
 > （或 `null`）提交。Node mock 提供 `/api/runtime`（available:false 形状）与 `/api/runtime/preview`（422 `E_NO_RUNTIME`），
 > 并支持 motion/runtime 的 set（但无帧渲染器，不烘焙）。详见 §3.1、§3.2、§5、§7.6。
 >
+> **P2-2 表现层编辑（2026-12-18）**：Scene 面板「添加」新增 **`+ 圆柱 / + 圆锥 / + 圆环 / + 胶囊`**（原 6 个保留），
+> `mesh.primitive` 下拉扩为 cube/sphere/plane/**cylinder/cone/torus/capsule**；新 primitive 走标准 `spawn`，按场景优先选材质
+> （pattern-gallery 命中 stripes_coral / grid_teal / dots_violet，否则首个材质），复制/删除照旧。材质 tab 新增
+> **PATTERN / UNLIT**：启用/移除 pattern、kind（checker/stripes/grid/dots）、color_a/color_b RGBA、scale 2..64、unlit 开关；
+> 基础材质字段仍 `set_material`，pattern 以 **整体** `set materials.<id>.pattern`（对象 / `null`）提交、unlit 以
+> `set materials.<id>.unlit`（bool）提交；**新建材质**表单也带 pattern kind/colors/scale + unlit（整块进 `set materials` 映射）；
+> 输入任一 pattern 字段自动勾选启用。Node mock 同步支持新 primitive、pattern/unlit 整体与子路径/null、`set_material` 可选字段、
+> E008 校验回滚。真实后端验证见 §7.8。
+>
 > 本轮已用真实 `nx-studio-server` 做集成走查：**studio-backend 自带的 v2 browser E2E（58 条断言）对
 > 「本前端 + 真实后端」全部通过**；另外对 Scene 直接编辑（含 800×450 分辨率修改后的真实重渲染、CAS 冲突）
 > 做了 23 条断言的一次性浏览器走查，全部通过（见 §7.3）。
@@ -105,6 +114,22 @@ cd engine
 
 > Node mock 没有帧渲染器：它不对 orbit-showcase 提供运行时预览（默认场景 `available:false`；即使场景里 set 了
 > runtime/motion，mock 仍 `available:false`，preview 永远 422 `E_NO_RUNTIME`）。真实预览请用上面的真实后端。
+
+**表现层 demo（`demos/scenes/pattern-gallery.json`：12 实体 / 7 材质 / 960×540；checker 地面、stripes torus+cylinder、
+dots capsule、grid cone、unlit 霓虹 cube、chrome orb）**：
+
+```powershell
+cd engine
+.\target\debug\nx-studio-server.exe --port 4189 --fresh `
+  --state-file out\studio\verify\web-p22-state.json `
+  --out-dir out\studio\verify\web-p22-out `
+  --scene demos\scenes\pattern-gallery.json
+# 打开 http://127.0.0.1:4189/  → 材质 tab 点 checker_floor/dots_violet/neon_sign 改 pattern/unlit；
+# 实体 tab 用 + 圆柱/+ 圆锥/+ 圆环/+ 胶囊 或 mesh.primitive 下拉切换 → 应用更改 → After 重渲染
+```
+
+`pattern-gallery.json` 需要含 P2-2 schema 的真实后端二进制（≥ 2026-12-18 重建）；Node mock 默认场景没有 pattern 材质，
+可在材质 tab 给 steel/ground 手动启用 pattern 或新建材质验证 UI（mock 不重渲染）。
 
 - CLI：`--port` / `PORT`、`--scene`、`--static-dir`、`--out-dir`、`--model`；`DEEPSEEK_API_KEY` 非空 → live 模式
   （默认 deepseek/deepseek-flash），否则 mock provider（默认）。详见其 README §2。
@@ -190,14 +215,19 @@ mock 与真实后端都提供。`/api/scene` 缺失（P1 后端）时面板显�
 **实体（entities）**
 - 工具栏：搜索（name / id / tags，`#entity-search`，即时过滤）+ 类型筛选（全部 / mesh / light / camera）；列表展示类型徽标、
   名称、id、tags（`hero` 高亮）。
-- 添加（6 种，spawn 标准 op）：`+ 立方体` / `+ 球` / `+ 平面` / `+ 方向光` / `+ 点光` / `+ 相机`。
-  自动生成合法唯一 id（`cube`、`sphere`、`plane`、`directional_light`、`point_light`、`camera_1`…）、默认 transform/组件；
-  mesh 自动引用 `red_metal`/`steel`/`ground`（不存在则用首个材质，材质表为空则先 `set materials` 建 `default_material`）；
+- 添加（10 种，spawn 标准 op）：原 6 种 `+ 立方体` / `+ 球` / `+ 平面` / `+ 方向光` / `+ 点光` / `+ 相机` + **P2-2 新增
+  `+ 圆柱` / `+ 圆锥` / `+ 圆环` / `+ 胶囊`**（`data-add-kind=cylinder|cone|torus|capsule`，按钮文案与旧 6 个同样在 `.add-grid`）。
+  自动生成合法唯一 id（`cube`、`sphere`、`plane`、`cylinder`、`cone`、`torus`、`capsule`、`directional_light`、`point_light`、`camera_1`…）、
+  默认 transform/组件（圆柱/圆锥/胶囊 cast_shadow=true；圆环默认位于 XZ 平面）；mesh 自动引用优先材质
+  （cube→red_metal；sphere→steel；plane→ground；cylinder→stripes_coral→chrome→steel；cone→grid_teal→stripes_coral→steel；
+  torus→stripes_coral→dots_violet→red_metal；capsule→dots_violet→chrome→steel；都没有则首个材质，材质表为空则先 `set materials`
+  建 `default_material`）；
   新增相机会同时 `set settings.active_camera` 指向它。
 - 选中实体 → 编辑器（非受控输入，输入时只标记脏并启用按钮，不重建表单）：
   - 名称（`rename`）；transform 平移/旋转/缩放 3×3（`set_transform`，只带有变化的向量）；
   - 灯光：颜色 rgb + 强度（`set_light`，只带变化字段）；
-  - mesh：primitive（cube/sphere/plane）与 material 引用（`set entities.<id>.mesh.primitive|material`，字段缺失时整块 `set` mesh）；
+  - mesh：primitive 下拉 7 值（cube/sphere/plane/**cylinder/cone/torus/capsule**）与 material 引用
+    （`set entities.<id>.mesh.primitive|material`，字段缺失时整块 `set` mesh）；切到新 primitive 后应用即由真实后端重渲染；
   - camera：fov / near / far（`set entities.<id>.camera.<field>`）+ 激活勾选（改的是 `set settings.active_camera`：
     勾选 → 该 id；取消当前活动相机 → 另一台相机或 `null`）；`active` 字段本身仅随生成默认带 `true`；
   - **Motion（P2-1，所有实体都有）**：`启用 motion` 勾选 + `spin_deg_per_s` xyz（±3600 deg/s）+ `orbit` 勾选 +
@@ -208,7 +238,7 @@ mock 与真实后端都提供。`/api/scene` 缺失（P1 后端）时面板显�
     修改后应用 → runtime `dirty` → 播放/单步按新场景烘焙；
   - 操作：**应用更改 (N)**（按钮实时显示将提交的 ops 数）、重置、复制、删除（两次点击确认，4 秒自动取消；
     删除活动相机时同时清理/切换 `settings.active_camera`）。复制：spawn 新 id `<id>_copy`，名称加 ` Copy`，
-    tags 去 `hero` 加 `copy`，相机 `active=false`。
+    tags 去 `hero` 加 `copy`，相机 `active=false`；复制保留新 primitive 的完整 `mesh`（复制后可再切 primitive / 删除）。
 - 客户端校验（不合法时不发请求，内联 `.prop-error`）：名称非空；向量/数值有限；灯光颜色 ≥0、intensity ≥0；
   camera `fov ∈ (0,180)`、`near > 0`、`far > near`；scale 任意有限。
 - **成功**：`POST /api/apply`（`{ops, expected_revision, expected_generation}`，来自 `/api/scene` 的当前值）→
@@ -218,10 +248,24 @@ mock 与真实后端都提供。`/api/scene` 缺失（P1 后端）时面板显�
   用户核对后重试。**有待审核批次、请求中或离线时**添加/编辑/复制/删除按钮全部禁用，面板顶部 `#scene-lock-note` 说明原因。
 
 **材质（materials）**
-- 材质列表（色块 + id + 被引用实体数）；新建：`#new-material-name`（留空自动 `material_N`，可自定义 id，需匹配
-  `[A-Za-z_][A-Za-z0-9_-]{0,63}` 且不重复）→ `set` **整个 `materials` 映射**追加默认材质（`base_color=[0.5,0.55,0.6,1]` 等）；
-- 选中材质 → 编辑 `base_color` RGBA（各 0–1）、`metallic` [0,1]、`roughness` (0,1]、`emissive` rgb（≥0）→ `set_material`（只带有变化字段）；
-  校验失败内联提示；相关实体的渲染由后端按变化材质的 `set_material` 重渲染（mock 不重渲染，见下）。
+- 材质列表（色块 + id + 被引用实体数 + `pattern:<kind>` / `unlit` 标记；有 pattern 时色块显示 color_a→color_b 渐变）；
+  新建：`#new-material-name`（留空自动 `material_N`，可自定义 id，需匹配 `[A-Za-z_][A-Za-z0-9_-]{0,63}` 且不重复）
+  → `set` **整个 `materials` 映射**追加材质。**P2-2 新建材质选项**（`#new-material-options`）：`pattern` kind（none / checker /
+  stripes / grid / dots；选非 none 时带 `pattern:{kind,color_a,color_b,scale}`）、`color_a`/`color_b` RGBA（`[name="new-mat-pattern-color-a-*"]`）、
+  `scale` 2..64（`[name="new-mat-pattern-scale"]`）、`unlit`（`#new-material-unlit`）；客户端校验错误内联在 `#new-material-error`；
+- 选中材质 → 编辑器：
+  - **MATERIAL**：`base_color` RGBA（各 0–1）、`metallic` [0,1]、`roughness` (0,1]、`emissive` rgb（≥0）→ `set_material`（只带有变化字段）；
+  - **PATTERN / UNLIT（P2-2，`#material-pattern-section`）**：`启用 pattern`（`mat-pattern-enabled`）+ `kind` 下拉
+    （`mat-pattern-kind`：checker / stripes / grid / dots）+ `color_a` RGBA ×4（`mat-pattern-color-a-*`）+ `color_b` RGBA ×4
+    （`mat-pattern-color-b-*`）+ `scale` 2..64 整数（`mat-pattern-scale`）+ `unlit`（`mat-unlit`）；
+    应用时：pattern 变化 → `{op:"set", path:"materials.<id>.pattern", value:{kind,color_a,color_b,scale}}`（完整对象）或取消启用/
+    移除 → `value:null`；unlit 变化 → `{op:"set", path:"materials.<id>.unlit", value:bool}`；base 字段变化仍合并为 `set_material`。
+    输入任一 pattern 字段/kind/颜色/scale 会自动勾选「启用 pattern」（无需先点开关）；默认 pattern（无 pattern 时）为
+    checker / color_a [0.92,0.9,0.82,1] / color_b [0.08,0.09,0.12,1] / scale 8；勾选启用但未改任何值后应用不会发空 op（若原无 pattern 且仍为默认值则不发）。
+  - 客户端校验：`color_a/b` 4 个 [0,1] 有限数；`scale` 2..64 整数；错误内联 `#material-form-error`（不请求、不改状态）。
+    服务端校验错误（如 `C_VALIDATION` + details `[E008] materials.<id>.pattern.scale`）会显示在 `#material-form-error` +
+    `#scene-error` + 系统行，草稿保留、场景/revision 回滚不变（按 E008 path 定位）；成功后 `changed_materials` 计数、真实后端重渲染。
+  - mock 不重渲染（见下）；真实后端由 `set`/`set_material` 触发重渲染。
 
 **设置（settings）**
 - `width` / `height`（1..8192 整数）→ `set settings.width` / `set settings.height`；
@@ -255,7 +299,10 @@ mock 与真实后端都提供。`/api/scene` 缺失（P1 后端）时面板显�
 | 复制 | `{op:"spawn", id:<copy>, entity}`（tags/名称/相机 active 调整） |
 | 删除 | `{op:"delete", id}`（活动相机附 `set settings.active_camera`） |
 | 材质字段 | `{op:"set_material", material, base_color?, metallic?, roughness?, emissive?}` |
-| 新建材质 | `{op:"set", path:"materials", value:{…全部材质, [新id]: 默认材质}}` |
+| 材质 Pattern（启用/修改） | `{op:"set", path:"materials.<id>.pattern", value:{kind, color_a:[…], color_b:[…], scale}}`（整体对象） |
+| 材质 Pattern（移除） | `{op:"set", path:"materials.<id>.pattern", value:null}` |
+| 材质 unlit（开/关） | `{op:"set", path:"materials.<id>.unlit", value:true|false}` |
+| 新建材质 | `{op:"set", path:"materials", value:{…全部材质, [新id]: {base_color, metallic, roughness, emissive, pattern?, unlit?}}}` |
 | 实体 Motion（启用/修改） | `{op:"set", path:"entities.<id>.motion", value:{spin_deg_per_s:[…], orbit?:{center:[…], speed_deg_per_s}}}` |
 | 实体 Motion（取消启用） | `{op:"set", path:"entities.<id>.motion", value:null}` |
 | 设置 Runtime（启用/修改） | `{op:"set", path:"runtime", value:{fps, duration_s, loop}}` |
@@ -338,9 +385,9 @@ mock 与真实后端都提供。`/api/scene` 缺失（P1 后端）时面板显�
 | --- | --- |
 | `index.html` | 静态骨架：顶栏 + 恢复横幅 + 四区 + Viewport 内的 Scene 面板（tabs / 搜索 / 列表 / 编辑器 / 设置）+ 页脚外链，无内联脚本/样式 |
 | `style.css` | 深色视觉、四区网格、Scene 面板、历史/检查点、模型目录、usage、持久化块、恢复横幅、页脚外链、响应式（≤1180 / ≤760）与 reduced-motion |
-| `app.js` | 全部客户端逻辑：fetch、Scene 表单 → ops（含 motion/runtime）、审阅/历史/检查点、模型切换、usage、持久化展示/恢复提示、**运行时预览播放/单步/重置 + 帧预加载/竞态/错误**、分步回放、离线/错误处理（vanilla JS，无框架） |
-| `server.mjs` | v2 mock server（Node 内置模块）：静态/媒体/API；内存场景 + revision/generation + undo/redo/checkpoint/restore + 模型目录 + usage + `persistence` 模拟 + `/api/runtime`（available:false 形状）与 preview 422；`set runtime` / `set entities.<id>.motion` |
-| `smoke-test.mjs` | 零依赖冒烟测试（随机端口自起临时 server，跑完停止；**158 条断言**，v2 全量契约 + persistence + runtime/motion） |
+| `app.js` | 全部客户端逻辑：fetch、Scene 表单 → ops（新 primitive / motion / runtime / 材质 pattern+unlit / 新建材质）、审阅/历史/检查点、模型切换、usage、持久化展示/恢复提示、**运行时预览播放/单步/重置 + 帧预加载/竞态/错误**、分步回放、离线/错误处理（vanilla JS，无框架） |
+| `server.mjs` | v2 mock server（Node 内置模块）：静态/媒体/API；内存场景 + revision/generation + undo/redo/checkpoint/restore + 模型目录 + usage + `persistence` 模拟 + `/api/runtime`（available:false 形状）与 preview 422；`set runtime` / `set entities.<id>.motion`；**P2-2** 新 primitive、`set materials.<id>.pattern`（整体/子路径/null）与 `.unlit`、`set_material` 可选 pattern/unlit、E008 校验 |
+| `smoke-test.mjs` | 零依赖冒烟测试（随机端口自起临时 server，跑完停止；**172 条断言**，v2 全量契约 + persistence + runtime/motion + P2-2 primitive/pattern/unlit） |
 | `README.md` | 本文档 |
 
 **不修改** `engine/apps/studio/` 之外的任何文件。`server.mjs` 只读 `engine/examples/nx/{minimal_scene,warm_light_batch}.json`
@@ -358,6 +405,7 @@ mock 与真实后端都提供。`/api/scene` 缺失（P1 后端）时面板显�
 | 模型目录 | 内嵌 `MODEL_CATALOG` | mock ready；deepseek×2 `not_configured`；local×2 `interface_only`（Node mock 无 provider） |
 | `persistence`（P2-1） | `server.mjs` 的 `mockPersistence()` | `{enabled:true, path:"out/studio/project_state.json", resumed_on_start:false, saved_at:<当前 ISO>, note}`；**仅状态模拟，不写盘**；每次读取 `saved_at` 为当前 ISO |
 | runtime / motion（P2-1） | `server.mjs` 校验 + 存储 | 场景的 `runtime{fps,duration_s,loop}` 与实体 `motion{spin_deg_per_s,orbit{center,speed_deg_per_s}}` 可用整体 `set …` / `null` 编辑并校验（fps 1..12、duration 1..4、spin/orbit speed ≤±3600、未知字段拒绝）；**Node mock 不烘焙帧**：`/api/runtime` 恒 `available:false`，preview 恒 422 `E_NO_RUNTIME` |
+| primitive / pattern / unlit（P2-2） | `server.mjs` 校验 + 存储（默认场景无 pattern 材质） | 新 primitive `cylinder/cone/torus/capsule` 可用于 spawn / set；`materials.<id>.pattern` 整体对象 / null / 子路径（`kind`、`color_a/b` 整体或元素、`scale`）与 `.unlit`；`set_material` 可选 `pattern`/`unlit`；E008 `C_VALIDATION` details + 原子回滚；**mock 不重渲染 pattern/新 primitive**（仍是演示图，见 §8） |
 
 **mock 语义（v2，已由 smoke-test 覆盖）**
 
@@ -380,6 +428,12 @@ mock 与真实后端都提供。`/api/scene` 缺失（P1 后端）时面板显�
   `runtime_changed`（实体 motion 变化计入 `changed_entities`）。**mock 无渲染器**：`/api/runtime` 永远 `available:false`
   （即使场景有 runtime/motion；`fps/duration_s/loop/frame_count` 仍按场景或默认值给出，`frames=[]`、`rendered:false`、
   `dirty:false`、`preview_ms:null`）；`POST /api/runtime/preview` 恒 422 `E_NO_RUNTIME`；不产生 `/files/preview/*`（404）。
+- **P2-2 mock**：`mesh.primitive` 仅接受 `cube/sphere/plane/cylinder/cone/torus/capsule`（非法 → 422 `C_VALIDATION` path
+  `entities.<id>.mesh.primitive`）；`materials.<id>.pattern` 允许整体 `{kind,color_a,color_b,scale}` / `null` / 子路径
+  （缺失 pattern 时子路径自动物化默认 checker/8/默认颜色；`pattern.kind ∈ checker|stripes|grid|dots`，color_a/b 4×[0,1] 有限，
+  scale 2..64 整数，未知字段拒绝）；`materials.<id>.unlit` bool（缺省 false，写 false 会显式存为 false，真实 nx_scene 序列化会省略 false）；
+  `set_material` 可带 `pattern`（对象；`null` 移除）与 `unlit`（bool）；`set_material` 至少一项（含 pattern/unlit），空 → `C_NO_CHANGES`；
+  非法 pattern/unlit → 422 `C_VALIDATION` + `details` 含 `E008` 与精确 path，原子回滚；`changed_materials` 计入 pattern/unlit 变化。
 
 **mock 与真实后端（nx-studio-server v2）差异**
 
@@ -394,6 +448,7 @@ mock 与真实后端都提供。`/api/scene` 缺失（P1 后端）时面板显�
 | 检查点 HTTP 状态 | 200 | 201（前端 2xx 均视为成功） |
 | 持久化 `state.persistence` | 模拟值：`enabled:true` / `path:"out/studio/project_state.json"` / `resumed_on_start:false` / `saved_at` 当前 ISO；不写盘 | 真实 `--state-file` 路径（绝对路径 → 前端短路径显示）、`saved_at`、`resumed_on_start`；真实 server 已复核 fresh（false）与重启恢复（true，generation=0/undo 清空，§7.7） |
 | 运行时预览 `/api/runtime` | 恒 `available:false`（无帧渲染器）；preview 422 `E_NO_RUNTIME`；不烘焙、不写帧 | `available = scene.supports_runtime_preview()`；`POST /api/runtime/preview` 烘焙 `frame-NNN.png`；`/files/preview/*` 提供帧；场景改动 `/api/runtime` dirty、frames=[] |
+| 新 primitive / pattern / unlit 渲染 | 只存场景数据（校验/落 JSON）；**不重渲染**，After 仍是演示图 | 新 primitive 几何 + 程序化 pattern 纹理 + `unlit` 真实渲染；apply 后 After/diff 更新并给出 `image_diff`；变更 pattern/unlit 通常 `changed_pixels>0`（重叠复制/删除等像素等价变更可为 0） |
 
 ---
 
@@ -590,7 +645,7 @@ mock 的 `image_diff: null`。`diff`：`revision_before/after, settings_changed,
 | 422 | `E_NO_RUNTIME` | `POST /api/runtime/preview` 时当前场景没有 runtime 也没有 motion（Node mock 恒返回 422） |
 | 500 | `E_RUNTIME_RENDER` | 运行时预览序列帧渲染失败（带 `detail` 摘要；旧预览失效为 dirty；可重试） |
 | 413 | `E_BODY_TOO_LARGE` | 请求体 > 64 KiB |
-| 422 | `C_MISSING` / `C_EXISTS` / `C_ID` / `C_NO_CHANGES` / `C_NO_COMPONENT` / `C_FORBIDDEN_PATH` / `C_PATH_NOT_FOUND` / `C_VALIDATION` | 命令执行/场景校验失败；带 `path`/`op_index`/`details`（`C_VALIDATION` 的 `details` 为 `[{code,message,path?,hint?}]`） |
+| 422 | `C_MISSING` / `C_EXISTS` / `C_ID` / `C_NO_CHANGES` / `C_NO_COMPONENT` / `C_FORBIDDEN_PATH` / `C_PATH_NOT_FOUND` / `C_VALIDATION` | 命令执行/场景校验失败；带 `path`/`op_index`/`details`（`C_VALIDATION` 的 `details` 为 `[{code,message,path?,hint?}]`；P2-2 材质 pattern 非法如 scale/colors/kind → `E008` + `materials.<id>.pattern.*`，前端在 `#material-form-error` / `#scene-error` / 系统行显示 `[E008] path — message`；`unlit` 非 bool → 真实后端 C_DESERIALIZE / mock E008，均回滚） |
 | 500 | `E_ASSET_MISSING` / `E_INTERNAL` | 静态资源缺失 / 未预期异常（正常不触发） |
 
 ### 5.11 op 列表与校验（mock 镜像 `nx_commands` 子集；Scene 面板只用这些）
@@ -599,18 +654,21 @@ mock 的 `image_diff: null`。`diff`：`revision_before/after, settings_changed,
 | --- | --- | --- |
 | `spawn` | `id`, `entity` | id `[A-Za-z_][A-Za-z0-9_-]{0,63}`；已存在 `C_EXISTS`；结果场景须校验通过（如材质引用存在） |
 | `delete` | `id` | 不存在 `C_MISSING` |
-| `set` | `path`, `value` | 只能改**已存在**字段（点路径可进数组下标）；例外（P2-1）：`runtime` 与 `entities.<id>.motion` 可**整体创建/替换**（对象）或 **`null` 移除**；`revision`/`version` 根路径 → `C_FORBIDDEN_PATH`；赋值后须通过校验（runtime/motion 规则见下） |
+| `set` | `path`, `value` | 只能改**已存在**字段（点路径可进数组下标）；例外：P2-1 `runtime`、`entities.<id>.motion` 可**整体创建/替换**（对象）或 **`null` 移除**；P2-2 `materials.<id>.pattern` 可整体对象或 `null` 移除/重建，子路径 `pattern.kind`、`pattern.color_a`（整体或 `.0..3`）、`pattern.color_b`、`pattern.scale` 在缺失 pattern 时自动物化默认 Pattern；`materials.<id>.unlit` 可设 bool（缺失也可直接设）；`revision`/`version` 根路径 → `C_FORBIDDEN_PATH`；赋值后须通过校验（规则见下） |
 | `set_transform` | `id`, `translation?`, `rotation_euler_deg?`, `scale?` | 至少一项（否则 422 `C_NO_CHANGES`）；向量 3 个有限数；实体不存在 `C_MISSING` |
 | `set_light` | `id`, `color?`, `intensity?` | 至少一项；目标须有 light；intensity 有限 ≥0；color 3 个有限非负 |
-| `set_material` | `material`, `base_color?`, `metallic?`, `roughness?`, `emissive?` | 至少一项；材质存在；base_color 4×[0,1]、metallic [0,1]、roughness (0,1]、emissive 3 个有限 ≥0 |
+| `set_material` | `material`, `base_color?`, `metallic?`, `roughness?`, `emissive?`, `pattern?`, `unlit?` | 至少一项（含 pattern/unlit；P2-2）；材质存在；base_color 4×[0,1]、metallic [0,1]、roughness (0,1]、emissive 3 个有限 ≥0；`pattern` 为对象（完整/部分字段，serde 默认补齐）或 `null` 移除；省略 pattern 表示不变（移除用 `set …pattern:null`）；`unlit` bool。非法 pattern → E008 `C_VALIDATION` + path；`unlit` 类型错 → 真实后端 C_DESERIALIZE，mock 视路径为 400 `C_PARSE`（set_material）或 422 `C_VALIDATION` E008（set …unlit） |
 | `rename` | `id`, `name` | 实体存在；name 非空 |
 
 场景校验（mock 子集）：`version=1`；revision 非负整数；`settings.width/height ∈ 1..=8192`；active_camera 存在且有 camera；
-实体 id 合法、name 非空、tags 非空字符串；transform 向量 3 个有限数；mesh.material 引用存在；camera fov∈(0,180)、near>0、far>near；
+实体 id 合法、name 非空、tags 非空字符串；transform 向量 3 个有限数；**P2-2** `mesh.primitive ∈ {cube,sphere,plane,cylinder,cone,torus,capsule}`
+（非法 → `C_VALIDATION` path `entities.<id>.mesh.primitive`）；mesh.material 引用存在；camera fov∈(0,180)、near>0、far>near；
 light type∈{directional,point}、color 3 有限、intensity≥0；material 规则如上。**P2-1**：`runtime` 若存在须为对象，仅
 `fps`（1..12 整数）、`duration_s`（1..4 有限数）、`loop`（布尔），无未知字段；`entity.motion` 若存在须为对象，仅
 `spin_deg_per_s`（3 个有限数，|v| ≤ 3600）与 `orbit`（对象或 null：`center` 3 个有限数、`speed_deg_per_s` |v| ≤ 3600），
-无未知字段。非法 → 422 `C_VALIDATION`（details 含 `E010` runtime / `E011` motion 路径）+ 原子回滚。**不是**完整 nx_scene
+无未知字段。**P2-2 材质**：`unlit` 若存在须为 bool；`pattern` 若存在且非 null 须为对象，键仅 `kind/color_a/color_b/scale`，
+`kind ∈ checker|stripes|grid|dots`（必填）、`color_a/color_b` 4 个 [0,1] 有限数（缺省用默认色）、`scale` 2..64 整数（缺省 8），
+非法 → `C_VALIDATION` details `E008` + `materials.<id>.pattern.*`。非法 → 422 `C_VALIDATION`（details 含 `E008`/`E010`/`E011` 路径）+ 原子回滚。**不是**完整 nx_scene
 （真实后端负责完整 schema）。
 
 **前端降级（P1 后端 / 缺端点）**：`/api/scene` 缺失 → Scene 面板提示不可用、直接编辑/检查点禁用，其余照常；
@@ -650,24 +708,34 @@ light type∈{directional,point}、color 3 有限、intensity≥0；material 规
 > 同 `--state-file` 重启（不带 `--fresh`）→ `resumed_on_start:true`、`revision`/场景保留、`generation=0`、undo/redo 清空 →
 > UI 顶部 `#resume-banner` + 状态区通知 + 控制台恰 1 条系统行（真实 server 7/7 断言，§7.7）。
 > 运行时预览：真实 server + `demos/scenes/orbit-showcase.json` 的完整 UI 走查 **35/35**（§7.3/§7.7）；16 帧烘焙约 4–10 s。
+>
+> **P2-2 表现层（2026-12-18）联调结果**：Lead 重建 `nx-studio-server.exe`（2026-12-18 13:59:10，含 nx_scene 新
+> primitive/pattern/unlit、nx_commands `set`、renderer、prompt 修复）后，隔离 4189 + `demos/scenes/pattern-gallery.json`
+> （12 实体 / 7 材质 / 960×540）做真实 headless 走查 **26/26**（§7.8）：初始渲染；材质 `checker_floor` checker→dots +
+> colors/scale → apply（`changed_materials=[checker_floor]`，`image_diff.changed_pixels=126592 ≈24.4%`，After PNG 变化）；
+> `neon_sign` unlit off→on（`changed_pixels=12113`）；`+ 胶囊` spawn `capsule_1` + primitive 切换 capsule→torus；复制/删除；
+> 服务端 E008 校验失败（`scale=99`）→ `#material-form-error` + `#scene-error` 显示 `[E008] materials.checker_floor.pattern.scale`，
+> rev/gen 不动、页面回滚；无 JS 异常。另在最新二进制 + 当前前端重跑 studio-backend `browser-e2e.mjs`（minimal_scene，
+> 隔离 4191）→ **`RESULT E2E pass=58 fail=0`**（旧流程不回归；4190 因 Node fetch 的 bad-port 名单不可用，改用 4191）。
 
 ---
 
 ## 7. 验证
 
 环境：Windows 11 / PowerShell / Node **v24.15.0** / Chrome headless（`C:\Program Files\Google\Chrome\Application\chrome.exe`）。
-本轮**只改** `engine/apps/studio/`；临时脚本、临时输出目录、截图在收尾时删除（不随包交付），相关后台进程已停止。
+本轮**只改** `engine/apps/studio/`（及允许的 `out/studio/verify/` 证据）；临时脚本/临时输出目录在收尾时删除；
+P2-2 走查截图与证据保留在 `out/studio/verify/p22-*`（见 §7.8），相关后台进程已停止。
 
 ### 7.1 自动化冒烟（随包交付）
 
 ```powershell
 cd engine/apps/studio
 node smoke-test.mjs
-# ... RESULT pass=158 fail=0
+# ... RESULT pass=172 fail=0
 # Server stopped. (started on http://127.0.0.1:<随机空闲端口>)
 ```
 
-`smoke-test.mjs` 自起随机端口 mock server（跑完停止），**158 条断言全过**。覆盖：静态/媒体/回退、state/scene v2 字段、
+`smoke-test.mjs` 自起随机端口 mock server（跑完停止），**172 条断言全过**。覆盖：静态/媒体/回退、state/scene v2 字段、
 模型目录（ready / not_configured / interface_only / 未知 / 切换隔离 / 日志）、usage（prompt 计数、失败 attempts、state 对账）、
 prompt 不改状态（batch 含 expected_revision+expected_generation、plan 双守卫、usage 累加）、apply（batch/direct、CAS rev→gen、
 stale 409、空 ops、dry_run、原子回滚、嵌套 set、set_transform/set_light/set_material、整块 materials）、
@@ -676,7 +744,9 @@ restore（前进 revision/递增 generation/内容回滚/可 undo/清 redo/未�
 `/api/usage` 与 `/api/state.usage` 一致、**persistence mock 形状（enabled:true / path / resumed_on_start:false / saved_at 当前 ISO /
 note；编辑后仍 enabled 且未 resumed）**、**runtime（GET 形状 available:false / dirty:false / frames:[] / preview 422 E_NO_RUNTIME
 且不改 state；`set runtime` + `set entities.<id>.motion` 整体对象 / null / 校验错误回滚 / diff.runtime_changed；mock 端点恒
-available:false）**、405/404/路径穿越、最终一致性（rev 0 / 场景复原）。
+available:false）**、**P2-2（spawn 4 新 primitive / set mesh.primitive 切换 / 非法 primitive 422；set pattern 整体对象 / 子路径 /
+null / 缺失 materialize 默认；set unlit；set_material 可选 pattern+unlit / pattern:null；E008 校验 7 例 + 回滚 + 原子混合批；
+changed_materials）**、405/404/路径穿越、最终一致性（rev 0 / 场景复原）。
 
 ### 7.2 mock 浏览器走查（headless Chrome + CDP；一次性脚本，未随包交付）
 
@@ -717,9 +787,11 @@ runtime 不可用时旧 before/after 静态播放、提示/审核/检查点/恢�
 
 ### 7.4 端口 / 清理
 
-- 4173 为无关 openmotion 服务（未触碰）；本轮 mock 用 4175、fake-runtime proxy 用 4176、真实 runtime 走查用 4187（orbit-showcase）、
-  v2 E2E 回归用 4188（minimal_scene）——均为隔离实例，验证后已停止；临时 `--out-dir`/state-file/E2E 输出目录（`out/studio/verify/web-*`）、
-  一次性 CDP 脚本与截图均已删除；
+- 4173 为无关 openmotion 服务（未触碰）；P2-1 轮 mock 用 4175、fake-runtime proxy 用 4176、真实 runtime 走查 4187（orbit-showcase）、
+  v2 E2E 回归 4188；P2-2 轮 mock 用 4175、真实 pattern-gallery 走查 **4189**、旧 E2E 回归 **4191**（minimal_scene）——均为隔离实例，
+  验证后已停止；临时 `--out-dir`/state-file/E2E 输出目录（`out/studio/verify/web-*`）、一次性 CDP 脚本与 mock 截图/日志均已删除；
+  P2-2 验收截图与证据保留 `out/studio/verify/p22-*.png`、`p22-walkthrough-result.json`、`p22-e2e-regression.log`；
+  注意 Node `fetch`（undici）把 4190 视为 bad port（`TypeError: fetch failed / bad port`），E2E 改用 4191（非前端/后端缺陷）；
 - smoke-test 自起随机端口并自停；无残留监听/进程（仅 4173 无关服务）。
 
 ### 7.5 P2-1 配套 UI 走查（persistence / 恢复通知 / 外链；一次性 CDP 脚本，未随包交付）
@@ -815,6 +887,59 @@ mock 真正校验/存储）。**44 条断言全过**，无意外 JS 异常/conso
 > dirty/旧帧 404、checkpoint 保持有效、undo/redo/restore 失效、重启后 available/dirty/frames 空、minimal available=false/422）。
 > runtime-renderer 提醒：orbit-showcase 的相机 spin 方向可能使中段帧多为地面/背景（demo 数据问题，已报给 Lead；帧数/hash/API 正常）。
 
+### 7.8 P2-2 真实后端 pattern-gallery + Node mock 走查（2026-12-18；一次性 CDP 脚本，未随包交付）
+
+**A. 真实后端（26/26，无意外 JS 异常/console error）**——`nx-studio-server.exe` **2026-12-18 13:59:10** 重建（Lead 构建；
+含新 nx_scene primitive/pattern/unlit、nx_commands `set`、renderer、prompt 修复）；隔离 `:4189`：
+`nx-studio-server.exe --port 4189 --fresh --state-file out\studio\verify\web-p22-state.json --out-dir out\studio\verify\web-p22-out
+--scene demos\scenes\pattern-gallery.json`（mock provider，未用 key）。证据：`out/studio/verify/p22-walkthrough-result.json`；
+截图：`p22-01-initial-pattern-gallery.png`、`p22-02-pattern-dots-after.png`、`p22-03-new-primitive-after.png`、`p22-04-e008-error.png`。
+
+- **初始**：`/api/state` rev0/gen0、title `Pattern Gallery`、960×540、12 实体 / 7 材质；`/api/scene` 含 torus/cone/capsule/cylinder、
+  `checker_floor.pattern = checker/12`、`neon_sign.unlit=true` + stripes/5；`/api/runtime available=false`（无 motion/runtime）→
+  静态回退：bar/step 隐藏、transport「静态图对」；Play/Pause 旧静态切换正常、无 runtime bar；Before/After PNG 960×540；
+  材质列表 7 行，副标题含 `pattern:checker`、`pattern:stripes · unlit`；添加按钮 10 个；ring 的 mesh.primitive 下拉 7 值（torus）。
+- **材质 pattern 改色/kind/scale**：`checker_floor` inspector 初值（pattern on / checker / 12 / color_a[0]=0.17 / color_b[0]=0.085 / unlit off）；
+  改 **checker→dots**、color_a `[0.32,0.16,0.42,1]`、color_b `[0.05,0.09,0.14,1]`、scale **6** → 1 op（`应用更改 (1)`）apply → **rev1/gen1**；
+  `POST /api/apply` 响应 `diff.changed_materials=['checker_floor']`、`image_diff {width:960,height:540,changed_pixels:126592,
+  changed_ratio:0.2442,mean_abs_error:6.675}`；Before/After PNG 均 960×540，After sha `729086c1…→a771a5f4…`（字节 257697→261657）；
+  UI `AFTER` / `files/after.png` 重新加载、editor 保留 dots/6、行副标题 `pattern:dots`；截图 `p22-02`。
+- **unlit 开关（neon_sign）**：初值 unlit checked / stripes / 5；取消 unlit → apply rev2/gen2：`materials.neon_sign.unlit` 在 JSON 中
+  省略（false；skip_serializing_if），pattern stripes 保留；`changed_materials=['neon_sign']`、`image_diff.changed_pixels=12113`；
+  After sha `25bb4ba5…`（与 rev1 不同），行副标题去 `unlit`；再勾选 → rev3/gen3：unlit true、`changed_pixels=12113`、After sha 回到
+  `a771a5f4…`（与 rev1 相同，确定性渲染）；`unlit=false` 的省略语义已由 UI 正确处理（material.unlit !== true）。
+- **新 primitive 添加/切换 → 真实渲染**：`+ 胶囊` → spawn **`capsule_1`**（原 id `capsule` 已存在；primitive capsule、优先材质
+  `dots_violet`；`added_entities=[capsule_1]`、`changed_pixels=5622`、After sha `762db966…`）；`mesh.primitive` 下拉 capsule→**torus**
+  → apply rev5：`capsule_1.mesh.primitive='torus'`、材质保留、`changed_entities=[capsule_1]`、`changed_pixels=7171`、After
+  `164d29fa…`；`复制` → rev6 `capsule_1_copy`（primitive torus、tags 含 copy）；`删除`（两次确认）→ rev7 移除、`removed_entities=
+  [capsule_1_copy]`；因复制与原件完全重叠（像素等价），删除后 `image_diff.changed_pixels=0` 且 After sha 精确回到 rev5 的
+  `164d29fa…`（确定性渲染；capsule_1 保留）。
+- **服务端 E008 校验 + 回滚**：对 `checker_floor` 改 scale 7，并在页面 fetch 中把提交的 pattern.scale 注入为 99（客户端校验通过、
+  服务端拒绝）→ `422 C_VALIDATION`，`#material-form-error` 与 `#scene-error` 均显示
+  `[E008] pattern.scale must be in 2..=64, got 99 at materials.checker_floor.pattern.scale`（+ details）；state rev/gen 仍 **7/7**、
+  scene `pattern.scale` 仍 6、After PNG hash 未变（回滚）；Reset 后表单回 6 / 错误隐藏；仅 1 条注入的 422 resource error，无 JS 异常。
+- 另检查 `set_material`/pattern 整体/子路径由 smoke 172 覆盖（mock 与真实 nx_commands 语义一致）；真实后端 `set` 子路径 API 由
+  nx_commands 测试 `visual_set.rs` 覆盖（core-fixes）。
+
+**B. Node mock UI 走查（28/28，1440×900 + 390×844）**（mock + 一次性 CDP；无意外 JS/console 错误，仅注入 1 次 422）：
+
+- 10 个添加按钮（旧 6 + 新 4 文案 `+ 圆柱/+ 圆锥/+ 圆环/+ 胶囊`）、`mesh.primitive` 7 值；`+ 圆柱`/`+ 圆锥`/`+ 圆环`/`+ 胶囊`
+  spawn（默认 mock 材质按优先表：圆柱→steel、圆锥→steel、圆环→red_metal、胶囊→steel；缺 prefs 则首个材质）；
+- 复制新 primitive 实体保留 mesh（`capsule_copy`）→ 下拉切 `torus` → apply → 删除，全部接受；
+- 材质 `steel`：初始 pattern 关/默认 checker、8、默认色；改 kind 自动勾选启用 pattern；dots + colors + scale 5 → apply（1 op，
+  `set materials.steel.pattern` 整体对象）；unlit 开 → apply（`set …unlit` true，pattern 保留）；kind+color+scale+unlit off 同时改 →
+  `应用更改 (2)`（pattern + unlit 两个 op）；取消启用 → `pattern:null`（属性移除）；缺失 pattern 时改 kind 自动启用并物化默认
+  `grid/8/默认色`；行副标题 `pattern:dots` / `unlit` 同步；
+- 新建材质 `wave_metal`：pattern kind stripes + color_a[0]=0.3 + color_b[2]=0.8 + scale 6 + unlit → 整块 `set materials` 创建成功
+  （默认 MATERIAL + pattern + unlit）；cell 校验：scale 1 → `#new-material-error`、`pattern.scale 必须是 2..64 的整数`、不请求；
+- 已有材质：scale 70 → `#material-form-error`（不请求、rev 不变）；注入服务端 scale 99 → `E008` + `materials.wave_metal.pattern.scale`
+  + `#scene-error`、rev/场景不变、reset 还原；移动 390×844 materials + pattern 控件无横向溢出（inputs=12）。
+
+**C. 旧流程回归**：最新二进制 + minimal_scene（隔离 `:4191`，`E2E_OUT_DIR` 隔离）重跑 studio-backend `browser-e2e.mjs` →
+**`RESULT E2E pass=58 fail=0`**（提示→审核→接受→undo/redo→checkpoint→restore→刷新/HTTP 对账；timings initial≈0.89s、apply≈3.36s）；
+日志保留 `out/studio/verify/p22-e2e-regression.log`。首次在 `:4190` 尝试时 E2E 在 checkpoint 后 Node fetch 报 `TypeError: fetch failed`
+——诊断为 Node undici 的 bad-port 名单（4190 ManageSieve），换 4191 后 58/58；与前端/后端无关。
+
 ---
 
 ## 8. 已知限制与缺口
@@ -824,6 +949,8 @@ mock 真正校验/存储）。**44 条断言全过**，无意外 JS 异常/conso
    **运行时预览同理**：Node mock 恒 `available:false`、preview 422；motion/runtime 只能保存场景数据，不能烘焙帧。真实预览需
    `nx-studio-server` + 有 runtime/motion 的场景（如 `demos/scenes/orbit-showcase.json`）；烘焙是离线序列帧（非实时 60fps），
    帧不持久化，场景改动/重启后需重新 preview（单次 16 帧在 debug/Bevy 下可能需数十秒）。
+   **P2-2 同理**：Node mock 可编辑/校验新 primitive、pattern、unlit 并保存场景 JSON，但**不重渲染**（After 仍是演示对）；
+   pattern 纹理/新 primitive 几何的真实渲染需 ≥2026-12-18 13:59 的真实后端 + `demos/scenes/pattern-gallery.json`。
 2. **Node mock 无真实 LLM**：仅 `mock` ready（固定 warm_light 批），无 live provider、无 token 计数（全 0）、无工具错误回喂/重试、
    无 streaming（客户端 ~150ms 分步回放）；DeepSeek live 需真实后端 + `DEEPSEEK_API_KEY`（本轮未由前端走查使用）；
    local ×2 为 `interface_only` 占位（不可切换）。
@@ -843,6 +970,14 @@ mock 真正校验/存储）。**44 条断言全过**，无意外 JS 异常/conso
    **generation 归 0、undo/redo 清空**（UI 只在 `resumed_on_start=true` 时提示）；runtime 帧不持久化（重启后 available 可能仍
    true 但 dirty、frames=[]、需重新烘焙）；`orbit-showcase` 相机 spin 方向可能使中段帧多为地面/背景（demo 数据，已报 Lead）。
    Node mock 的 persistence 只是模拟（不写盘，重启不恢复，`resumed_on_start` 恒 false），runtime 恒不可用。
+10. **P2-2 表现层边界（已复核，§7.8）**：pattern 仅 4 种程序化 kind（checker/stripes/grid/dots），scale 整数 2..64（UV 每轴单元数），
+    color_a/b RGBA 0–1；纹理与 `base_color` 相乘（精确 pattern 色需 base_color=[1,1,1,1]）；pattern UV 依赖 mesh UV（新 primitive 的
+    圆柱/圆锥/圆环/胶囊按 renderer 的 UV 映射）。`unlit=false` 在真实 nx_scene JSON 中省略（`skip_serializing_if`），UI 以
+    `material.unlit === true` 判断；pattern/unlit 变更走 `set` 子路径/整体对象（`set_material` 的 pattern 省略=不变，移除用 `null`）。
+    真实后端渲染有随机/确定性差异边界：匹配“像素等价”的变更（完全重叠的复制/删除）`image_diff.changed_pixels` 可为 0；以
+    `diff`（removed/added/changed）与 After hash 对照判断。新 primitive 的默认材质按 §3.2 优先表；pattern-gallery 是 960×540 宽屏，
+    复杂纹理渲染耗时以本机 GPU 为准（本轮 apply 约 3.0–3.3 s）。`set_material`/pattern 子路径等 nx_commands 语义由 core-fixes 的
+    `visual_set.rs` 覆盖；本轮只改 apps/studio，未改 server/crates/demos，也未运行 cargo。
 
 ---
 
@@ -897,7 +1032,7 @@ mock 真正校验/存储）。**44 条断言全过**，无意外 JS 异常/conso
 - P1 四区 / 既有选择器（`#conn-label`、`#scene-name`、`#viewport-rev-chip`、`#viewport-media-chip`、
   `#viewport-source-label`、`#scene-meta`、`#review-body`、`#accept-btn`、`#undo-btn`、`#status-body`、`.plan-item`、`.tool-call`、
   `#review-body .shot`、`#review-status-chip` 等）；P1 的提示/审核/undo 语义；静态白名单 4 文件；P1 后端缺 v2 端点时优雅降级。
-- `smoke-test.mjs` 由 56 条 → **141 条**（v2 全量）→ **144 条**（P2-1 persistence）→ **158 条**（P2-1 runtime/motion）。
+- `smoke-test.mjs` 由 56 条 → **141 条**（v2 全量）→ **144 条**（P2-1 persistence）→ **158 条**（P2-1 runtime/motion）→ **172 条**（P2-2 primitive/pattern/unlit）。
 
 **验证记录（v2 轮，P2-1 之前）**
 - `node smoke-test.mjs` → 141 pass / 0 fail；
@@ -931,6 +1066,22 @@ mock 真正校验/存储）。**44 条断言全过**，无意外 JS 异常/conso
   播放/暂停/单步/重置/loop/once/apply dirty→重新烘焙/motion+runtime 编辑→apply→播放/移除全部 motion→不可用）；
   真实持久化恢复 **7/7**；新二进制 + minimal_scene 重跑 `browser-e2e.mjs` → **58 pass / 0 fail**（旧 E2E 回归）。
 
+**P2-2 表现层 UI（第四轮，2026-12-18）**
+- 新 primitive：Scene 「添加」旧 6 + 新 4（`+ 圆柱/+ 圆锥/+ 圆环/+ 胶囊`，`data-add-kind=cylinder|cone|torus|capsule`）；spawn 默认
+  transform / cast_shadow / 材质优先表（pattern-gallery 命中 stripes_coral/grid_teal/dots_violet，否则首个材质）；`mesh.primitive`
+  下拉 7 值（cube/sphere/plane/cylinder/cone/torus/capsule）；复制保留完整 mesh、删除/切换照旧。
+- 材质 Pattern/Unlit：材质编辑器 `PATTERN / UNLIT`（启用/移除、kind 4 值、color_a/b RGBA×4、scale 2..64、unlit）；输入自动
+  勾选启用；应用时 pattern 整体 `set materials.<id>.pattern` 对象 / null，unlit `set materials.<id>.unlit` bool（base 字段仍
+  `set_material`）；新建材质表单带 pattern kind/colors/scale + unlit 并整块进 `set materials`；行副标题 pattern:kind/unlit +
+  渐变 swatch；客户端校验 + 服务端 `C_VALIDATION` details `[E008] path — message` 双处显示（`#material-form-error` + `#scene-error`）
+  与回滚；apply 成功消息按实际 op 类型显示（`pattern` / `unlit` / `set_material`）。
+- Node mock：新 primitive 校验；`set materials.<id>.pattern` 整体/子路径（kind/color_a/b 整体或元素/scale）/null/缺失物化默认；
+  `.unlit`；`set_material` 可选 pattern/unlit（含 pattern:null）；`changed_materials`；E008 校验 + 原子回滚；默认场景无 pattern 材质
+  （可手动启用或新建）。smoke `158 → 172`（+14 P2-2 断言）。
+- 验证：mock CDP 走查 **28/28**；真实后端（13:59:10 重建）+ `demos/scenes/pattern-gallery.json`（隔离 4189）CDP 走查 **26/26**
+  （图案 dots 改色/scale → After 真实变化、unlit off/on、`+ 胶囊`/primitive 切换、复制/删除、E008 回滚）；旧 `browser-e2e.mjs`
+  → **58/58**（隔离 4191）。截图/证据保留 `out/studio/verify/p22-*`（§7.8）。
+
 ---
 
-*文档随 `engine/apps/studio` v2 实现同步更新（2026-12-17）；真实后端细节以 `engine/crates/nx_studio_server/README.md` 为准。*
+*文档随 `engine/apps/studio` v2 实现同步更新（2026-12-18）；真实后端细节以 `engine/crates/nx_studio_server/README.md` 为准。*

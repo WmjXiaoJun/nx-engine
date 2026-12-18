@@ -654,6 +654,200 @@ async function main() {
       `status=${r.status} rev=${rev} gen=${gen} reason=${runtime.reason}`,
     );
 
+    // ── M. P2-2: new primitives + material pattern / unlit ───────────────────
+    const newPrims = ['cylinder', 'cone', 'torus', 'capsule'];
+    r = await applyOk(
+      newPrims.map((prim, index) => ({
+        op: 'spawn',
+        id: `p2_${prim}`,
+        entity: {
+          name: `P2 ${prim}`,
+          tags: ['studio', prim],
+          mesh: { primitive: prim, material: 'steel', cast_shadow: true },
+          transform: { translation: [2.2 + index * 0.6, 0.6, 0.2] },
+        },
+      })),
+    );
+    check(
+      'P2-2 spawn cylinder/cone/torus/capsule accepted by mock (added_entities)',
+      r.status === 200 && newPrims.every((prim) => r.json?.outcome?.diff?.added_entities?.includes(`p2_${prim}`)),
+      `status=${r.status} added=${r.json?.outcome?.diff?.added_entities?.join(',')}`,
+    );
+    scene = await getJson('/api/scene');
+    check(
+      'P2-2 new primitive values stored in scene JSON',
+      newPrims.every((prim) => scene.scene.entities[`p2_${prim}`]?.mesh?.primitive === prim && scene.scene.entities[`p2_${prim}`]?.mesh?.material === 'steel'),
+      newPrims.map((prim) => scene.scene.entities[`p2_${prim}`]?.mesh?.primitive).join(','),
+    );
+    r = await applyOk([
+      { op: 'set', path: 'entities.p2_capsule.mesh.primitive', value: 'torus' },
+      { op: 'set', path: 'entities.p2_cone.mesh.primitive', value: 'cylinder' },
+    ]);
+    scene = await getJson('/api/scene');
+    check(
+      'P2-2 mesh.primitive switch via set accepted (capsule→torus, cone→cylinder)',
+      r.status === 200 &&
+        scene.scene.entities.p2_capsule.mesh.primitive === 'torus' &&
+        scene.scene.entities.p2_cone.mesh.primitive === 'cylinder' &&
+        r.json.outcome.diff.changed_entities.includes('p2_capsule'),
+      `capsule=${scene.scene.entities.p2_capsule.mesh.primitive}`,
+    );
+    r = await request('POST', '/api/apply', {
+      expected_revision: rev,
+      expected_generation: gen,
+      ops: [{ op: 'set', path: 'entities.p2_torus.mesh.primitive', value: 'pyramid' }],
+    });
+    check(
+      'P2-2 invalid mesh.primitive "pyramid" -> 422 C_VALIDATION with path',
+      r.status === 422 && r.json?.code === 'C_VALIDATION' && r.json.details?.some((d) => d.path === 'entities.p2_torus.mesh.primitive'),
+      `status=${r.status} code=${r.json?.code}`,
+    );
+    r = await applyOk([
+      {
+        op: 'set',
+        path: 'materials.steel.pattern',
+        value: { kind: 'dots', color_a: [0.2, 0.3, 0.4, 1], color_b: [0.9, 0.8, 0.2, 1], scale: 6 },
+      },
+    ]);
+    scene = await getJson('/api/scene');
+    check(
+      'P2-2 set materials.<id>.pattern whole object accepted (dots; changed_materials steel)',
+      r.status === 200 &&
+        deepEq(scene.scene.materials.steel.pattern, {
+          kind: 'dots',
+          color_a: [0.2, 0.3, 0.4, 1],
+          color_b: [0.9, 0.8, 0.2, 1],
+          scale: 6,
+        }) &&
+        r.json.outcome.diff.changed_materials.includes('steel'),
+      JSON.stringify(scene.scene.materials.steel.pattern),
+    );
+    r = await applyOk([
+      { op: 'set', path: 'materials.steel.pattern.kind', value: 'stripes' },
+      { op: 'set', path: 'materials.steel.pattern.scale', value: 7 },
+      { op: 'set', path: 'materials.steel.pattern.color_a.0', value: 0.25 },
+    ]);
+    scene = await getJson('/api/scene');
+    check(
+      'P2-2 pattern sub-paths (kind/scale/color_a.0) accepted',
+      r.status === 200 &&
+        scene.scene.materials.steel.pattern.kind === 'stripes' &&
+        scene.scene.materials.steel.pattern.scale === 7 &&
+        scene.scene.materials.steel.pattern.color_a[0] === 0.25 &&
+        scene.scene.materials.steel.pattern.color_b[1] === 0.8,
+      JSON.stringify(scene.scene.materials.steel.pattern),
+    );
+    r = await applyOk([
+      {
+        op: 'set_material',
+        material: 'ground',
+        base_color: [0.2, 0.22, 0.25, 1],
+        pattern: { kind: 'grid', color_a: [0.1, 0.3, 0.32, 1], color_b: [0.7, 0.9, 0.8, 1], scale: 4 },
+        unlit: true,
+      },
+    ]);
+    scene = await getJson('/api/scene');
+    check(
+      'P2-2 set_material optional pattern + unlit accepted',
+      r.status === 200 &&
+        scene.scene.materials.ground.unlit === true &&
+        deepEq(scene.scene.materials.ground.pattern, {
+          kind: 'grid',
+          color_a: [0.1, 0.3, 0.32, 1],
+          color_b: [0.7, 0.9, 0.8, 1],
+          scale: 4,
+        }) &&
+        scene.scene.materials.ground.base_color[0] === 0.2 &&
+        r.json.outcome.diff.changed_materials.includes('ground'),
+      JSON.stringify({ unlit: scene.scene.materials.ground.unlit, pattern: scene.scene.materials.ground.pattern }),
+    );
+    r = await applyOk([{ op: 'set', path: 'materials.ground.unlit', value: false }]);
+    scene = await getJson('/api/scene');
+    check(
+      'P2-2 set materials.<id>.unlit false accepted',
+      r.status === 200 && scene.scene.materials.ground.unlit === false && scene.scene.materials.ground.pattern?.kind === 'grid',
+      `unlit=${scene.scene.materials.ground.unlit}`,
+    );
+    r = await applyOk([{ op: 'set', path: 'materials.steel.pattern', value: null }]);
+    scene = await getJson('/api/scene');
+    check(
+      'P2-2 set materials.<id>.pattern null removes pattern',
+      r.status === 200 && !Object.hasOwn(scene.scene.materials.steel, 'pattern'),
+      JSON.stringify(scene.scene.materials.steel),
+    );
+    r = await applyOk([{ op: 'set', path: 'materials.steel.pattern.kind', value: 'checker' }]);
+    scene = await getJson('/api/scene');
+    check(
+      'P2-2 pattern sub-path on absent pattern materializes defaults (checker / 8 / default colors)',
+      r.status === 200 &&
+        deepEq(scene.scene.materials.steel.pattern, {
+          kind: 'checker',
+          color_a: [0.92, 0.9, 0.82, 1],
+          color_b: [0.08, 0.09, 0.12, 1],
+          scale: 8,
+        }),
+      JSON.stringify(scene.scene.materials.steel.pattern),
+    );
+    r = await applyOk([{ op: 'set_material', material: 'steel', unlit: true }]);
+    scene = await getJson('/api/scene');
+    const unlitOnOk = r.status === 200 && scene.scene.materials.steel.unlit === true && scene.scene.materials.steel.pattern?.kind === 'checker';
+    r = await applyOk([{ op: 'set_material', material: 'steel', pattern: null, unlit: false }]);
+    scene = await getJson('/api/scene');
+    check(
+      'P2-2 set_material unlit true then pattern:null/unlit:false',
+      unlitOnOk && r.status === 200 && !Object.hasOwn(scene.scene.materials.steel, 'pattern') && scene.scene.materials.steel.unlit === false,
+      `unlit=${scene.scene.materials.steel.unlit}`,
+    );
+
+    const beforeBadPattern = await getJson('/api/state');
+    const badPatternCases = [
+      ['scale 1', { op: 'set', path: 'materials.steel.pattern', value: { kind: 'checker', color_a: [0, 0, 0, 1], color_b: [1, 1, 1, 1], scale: 1 } }, 'materials.steel.pattern.scale'],
+      ['scale 65.5', { op: 'set', path: 'materials.steel.pattern', value: { kind: 'checker', color_a: [0, 0, 0, 1], color_b: [1, 1, 1, 1], scale: 65.5 } }, 'materials.steel.pattern.scale'],
+      ['kind zigzag', { op: 'set', path: 'materials.steel.pattern', value: { kind: 'zigzag', color_a: [0, 0, 0, 1], color_b: [1, 1, 1, 1], scale: 4 } }, 'materials.steel.pattern.kind'],
+      ['color_a out of range', { op: 'set', path: 'materials.steel.pattern', value: { kind: 'dots', color_a: [1.2, 0, 0, 1], color_b: [0, 0, 0, 1], scale: 4 } }, 'materials.steel.pattern.color_a'],
+      ['color_b short', { op: 'set', path: 'materials.steel.pattern', value: { kind: 'dots', color_a: [0, 0, 0, 1], color_b: [0, 0, 0], scale: 4 } }, 'materials.steel.pattern.color_b'],
+      ['unlit not bool', { op: 'set', path: 'materials.steel.unlit', value: 'yes' }, 'materials.steel.unlit'],
+      ['set_material pattern missing kind', { op: 'set_material', material: 'steel', pattern: { scale: 4 } }, 'materials.steel.pattern.kind'],
+    ];
+    let badPatternOk = true;
+    const badPatternInfo = [];
+    for (const [name, op, path] of badPatternCases) {
+      const br = await request('POST', '/api/apply', { expected_revision: rev, expected_generation: gen, ops: [op] });
+      const ok =
+        br.status === 422 &&
+        br.json?.code === 'C_VALIDATION' &&
+        Array.isArray(br.json?.details) &&
+        br.json.details.some((d) => d.code === 'E008' && d.path === path);
+      if (!ok) {
+        badPatternOk = false;
+        badPatternInfo.push(`${name}:${br.status}/${br.json?.code}/${JSON.stringify(br.json?.details?.map((d) => d.path))}`);
+      }
+    }
+    const afterBadPattern = await getJson('/api/state');
+    check('P2-2 invalid pattern/unlit cases -> 422 C_VALIDATION E008 with paths (scale/kind/colors/unlit)', badPatternOk, badPatternInfo.join(' | '));
+    check(
+      'P2-2 failed pattern/unlit validation leaves rev/gen/log/undo untouched',
+      afterBadPattern.revision === beforeBadPattern.revision &&
+        afterBadPattern.generation === beforeBadPattern.generation &&
+        afterBadPattern.log.length === beforeBadPattern.log.length &&
+        afterBadPattern.undo_depth === beforeBadPattern.undo_depth,
+      `rev=${afterBadPattern.revision} gen=${afterBadPattern.generation}`,
+    );
+    r = await request('POST', '/api/apply', {
+      expected_revision: rev,
+      expected_generation: gen,
+      ops: [
+        { op: 'set', path: 'materials.steel.unlit', value: true },
+        { op: 'set', path: 'materials.steel.pattern', value: { kind: 'dots', color_a: [0, 0, 0, 1], color_b: [1, 1, 1, 1], scale: 99 } },
+      ],
+    });
+    scene = await getJson('/api/scene');
+    check(
+      'P2-2 atomic rollback: valid unlit + invalid pattern batch → 422, no partial unlit change',
+      r.status === 422 && scene.scene.materials.steel.unlit === false && !Object.hasOwn(scene.scene.materials.steel, 'pattern'),
+      `unlit=${scene.scene.materials.steel.unlit} pattern=${JSON.stringify(scene.scene.materials.steel.pattern)}`,
+    );
+
     // final consistency: state <-> scene <-> models <-> usage
     state = await getJson('/api/state');
     scene = await getJson('/api/scene');

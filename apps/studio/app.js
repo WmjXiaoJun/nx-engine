@@ -14,7 +14,7 @@
   const VIEW_KEYS = ['before', 'after', 'diff'];
   const SCENE_TABS = ['entities', 'materials', 'settings'];
   const ENTITY_TYPES = ['mesh', 'light', 'camera'];
-  const PRIMITIVES = ['cube', 'sphere', 'plane'];
+  const PRIMITIVES = ['cube', 'sphere', 'plane', 'cylinder', 'cone', 'torus', 'capsule'];
   const ID_RE = /^[A-Za-z_][A-Za-z0-9_-]{0,63}$/;
   const MATERIAL_ID_RE = /^[A-Za-z_][A-Za-z0-9_-]{0,63}$/;
   const RESUME_NOTICE =
@@ -489,13 +489,29 @@
   // ── error / state transitions ──────────────────────────────────────────────
 
   function handleError(error, source) {
+    const payload = error instanceof ApiError ? error.payload : null;
+    const details = Array.isArray(payload?.details) ? payload.details : [];
+    let message = error instanceof ApiError ? error.message : String(error?.message ?? '未知错误');
+    if (details.length > 0) {
+      const detailText = details
+        .slice(0, 3)
+        .map((d) => {
+          const code = typeof d?.code === 'string' ? d.code : 'E';
+          const pathText = typeof d?.path === 'string' && d.path ? `${d.path} — ` : '';
+          const detailMessage = typeof d?.message === 'string' ? d.message : '';
+          return `[${code}] ${pathText}${detailMessage}`;
+        })
+        .join('；');
+      if (detailText) message = `${message}（${detailText}）`;
+    }
     const info = {
       source,
-      message: error instanceof ApiError ? error.message : String(error?.message ?? '未知错误'),
+      message,
       code: error instanceof ApiError ? error.code : 'E_UNKNOWN',
       hint: error instanceof ApiError ? error.hint : '',
       status: error instanceof ApiError ? error.status : 0,
       at: new Date().toISOString(),
+      details,
     };
     state.lastError = info;
     // Network failures mean we can no longer claim the mock server is reachable.
@@ -3387,6 +3403,7 @@
         message: info.message,
         code: info.code,
         hint: info.hint,
+        details: info.details,
       };
       const conflict = info.status === 409 || info.code === 'C_REVISION' || info.code === 'C_GENERATION';
       appendSystem(
@@ -3521,6 +3538,17 @@
     return { base_color: [0.5, 0.55, 0.6, 1], metallic: 0.0, roughness: 0.5, emissive: [0, 0, 0] };
   }
 
+  function materialSwatchStyle(material) {
+    const rgb = (c) => `rgb(${Math.round((c?.[0] ?? 0) * 255)}, ${Math.round((c?.[1] ?? 0) * 255)}, ${Math.round((c?.[2] ?? 0) * 255)})`;
+    const pattern = isPlainObject(material?.pattern) ? material.pattern : null;
+    if (pattern) {
+      const a = Array.isArray(pattern.color_a) ? pattern.color_a : [0.92, 0.9, 0.82, 1];
+      const b = Array.isArray(pattern.color_b) ? pattern.color_b : [0.08, 0.09, 0.12, 1];
+      return { background: `linear-gradient(135deg, ${rgb(a)} 0 42%, ${rgb(b)} 58% 100%)` };
+    }
+    return { background: rgb(Array.isArray(material?.base_color) ? material.base_color : [0.5, 0.55, 0.6, 1]) };
+  }
+
   /** Ensure a material exists before spawning a mesh that references it. */
   function ensureMaterialOps(name) {
     const scene = sceneData() ?? {};
@@ -3532,7 +3560,16 @@
   function preferredMaterial(kind) {
     const scene = sceneData() ?? {};
     const materials = Object.keys(scene.materials ?? {});
-    const prefs = { cube: ['red_metal', 'steel'], sphere: ['steel'], plane: ['ground'] }[kind] ?? [];
+    const prefs =
+      {
+        cube: ['red_metal', 'steel'],
+        sphere: ['steel'],
+        plane: ['ground'],
+        cylinder: ['stripes_coral', 'chrome', 'steel'],
+        cone: ['grid_teal', 'stripes_coral', 'steel'],
+        torus: ['stripes_coral', 'dots_violet', 'red_metal'],
+        capsule: ['dots_violet', 'chrome', 'steel'],
+      }[kind] ?? [];
     for (const name of prefs) {
       if (materials.includes(name)) return name;
     }
@@ -3718,8 +3755,60 @@
     if (metallic !== baseMetal) patch.metallic = metallic;
     if (roughness !== baseRough) patch.roughness = roughness;
     if (!numArrEqual(emissive, baseEmissive)) patch.emissive = emissive;
-    if (Object.keys(patch).length === 0) return { ops: [], error: null };
-    return { ops: [{ op: 'set_material', material: name, ...patch }], error: null };
+    const ops = [];
+    if (Object.keys(patch).length > 0) ops.push({ op: 'set_material', material: name, ...patch });
+
+    // P2-2 pattern: whole-object set on materials.<id>.pattern (or null to remove).
+    const patternEnabledNode = container.querySelector('[name="mat-pattern-enabled"]');
+    if (patternEnabledNode) {
+      const basePattern = isPlainObject(material.pattern) ? material.pattern : null;
+      if (!patternEnabledNode.checked) {
+        if (basePattern) ops.push({ op: 'set', path: `materials.${name}.pattern`, value: null });
+      } else {
+        const kindNode = container.querySelector('[name="mat-pattern-kind"]');
+        const kind = kindNode ? kindNode.value : 'checker';
+        if (!['checker', 'stripes', 'grid', 'dots'].includes(kind)) {
+          return { ops: [], error: 'pattern.kind 必须是 checker / stripes / grid / dots 之一。' };
+        }
+        const colorA = readVec(container, 'mat-pattern-color-a', 4);
+        if (!colorA) return { ops: [], error: 'pattern.color_a 必须是 4 个有限数字（RGBA，0–1）。' };
+        if (colorA.some((value) => value < 0 || value > 1)) return { ops: [], error: 'pattern.color_a 的每个分量必须在 [0, 1] 内。' };
+        const colorB = readVec(container, 'mat-pattern-color-b', 4);
+        if (!colorB) return { ops: [], error: 'pattern.color_b 必须是 4 个有限数字（RGBA，0–1）。' };
+        if (colorB.some((value) => value < 0 || value > 1)) return { ops: [], error: 'pattern.color_b 的每个分量必须在 [0, 1] 内。' };
+        const patternScale = readNumber(container, 'mat-pattern-scale');
+        if (!Number.isInteger(patternScale) || patternScale < 2 || patternScale > 64) {
+          return { ops: [], error: 'pattern.scale 必须是 2..64 的整数。' };
+        }
+        const baseKind = basePattern?.kind ?? 'checker';
+        const baseA = Array.isArray(basePattern?.color_a) ? basePattern.color_a : [0.92, 0.9, 0.82, 1];
+        const baseB = Array.isArray(basePattern?.color_b) ? basePattern.color_b : [0.08, 0.09, 0.12, 1];
+        const baseScale = basePattern?.scale ?? 8;
+        const same =
+          !!basePattern &&
+          baseKind === kind &&
+          numArrEqual(colorA, baseA) &&
+          numArrEqual(colorB, baseB) &&
+          baseScale === patternScale;
+        if (!same) {
+          ops.push({
+            op: 'set',
+            path: `materials.${name}.pattern`,
+            value: { kind, color_a: colorA, color_b: colorB, scale: patternScale },
+          });
+        }
+      }
+    }
+
+    // P2-2 unlit: set materials.<id>.unlit bool.
+    const unlitNode = container.querySelector('[name="mat-unlit"]');
+    if (unlitNode) {
+      const wantUnlit = Boolean(unlitNode.checked);
+      if (wantUnlit !== (material.unlit === true)) {
+        ops.push({ op: 'set', path: `materials.${name}.unlit`, value: wantUnlit });
+      }
+    }
+    return { ops, error: null };
   }
 
   function readSettingsForm() {
@@ -4104,6 +4193,10 @@
       ['cube', '+ 立方体', '添加立方体（mesh: cube）'],
       ['sphere', '+ 球', '添加球体（mesh: sphere）'],
       ['plane', '+ 平面', '添加平面（mesh: plane）'],
+      ['cylinder', '+ 圆柱', '添加圆柱（mesh: cylinder）'],
+      ['cone', '+ 圆锥', '添加圆锥（mesh: cone）'],
+      ['torus', '+ 圆环', '添加圆环（mesh: torus）'],
+      ['capsule', '+ 胶囊', '添加胶囊（mesh: capsule）'],
       ['directional', '+ 方向光', '添加方向光（directional light）'],
       ['point', '+ 点光', '添加点光（point light）'],
       ['camera', '+ 相机', '添加相机（并设为 active_camera）'],
@@ -4139,6 +4232,21 @@
     const color = Array.isArray(material.base_color) ? material.base_color : [1, 1, 1, 1];
     const emissive = Array.isArray(material.emissive) ? material.emissive : [0, 0, 0];
     const used = Object.values(scene.entities ?? {}).filter((entity) => entity?.mesh?.material === name).length;
+    const pattern = isPlainObject(material.pattern) ? material.pattern : null;
+    const patternBox = el('input', { type: 'checkbox', name: 'mat-pattern-enabled', id: 'mat-pattern-enabled' });
+    patternBox.checked = Boolean(pattern);
+    const patternKindNode = selectNode(
+      { name: 'mat-pattern-kind', 'aria-label': 'pattern kind' },
+      [
+        { value: 'checker', label: 'checker（棋盘）' },
+        { value: 'stripes', label: 'stripes（条纹）' },
+        { value: 'grid', label: 'grid（网格）' },
+        { value: 'dots', label: 'dots（圆点）' },
+      ],
+      pattern?.kind ?? 'checker',
+    );
+    const unlitBox = el('input', { type: 'checkbox', name: 'mat-unlit', id: 'mat-unlit' });
+    unlitBox.checked = material.unlit === true;
     return el(
       'div',
       { class: 'prop-editor', id: 'material-editor', 'data-material-id': name },
@@ -4148,7 +4256,7 @@
         el(
           'div',
           { class: 'prop-head-main' },
-          el('span', { class: 'mat-swatch', style: { background: `rgb(${Math.round(color[0] * 255)}, ${Math.round(color[1] * 255)}, ${Math.round(color[2] * 255)})` } }),
+          el('span', { class: 'mat-swatch', style: materialSwatchStyle(material) }),
           el('span', { class: 'prop-id', text: name }),
         ),
         el('span', { class: 'field-note', text: `${used} 个实体引用` }),
@@ -4171,6 +4279,41 @@
           inputNode({ type: 'number', step: '0.01', min: '0.01', max: '1', name: 'mat-roughness', 'aria-label': '材质 roughness' }, material.roughness ?? 0.5),
         ),
         vecField('emissive', 'mat-emissive', emissive, { step: '0.01', min: '0' }),
+      ),
+      el(
+        'div',
+        { class: 'prop-section', id: 'material-pattern-section' },
+        el('span', { class: 'prop-section-title', text: 'PATTERN / UNLIT' }),
+        el('label', { class: 'field-inline' }, patternBox, el('span', { text: '启用 pattern（程序化纹理 checker / stripes / grid / dots）' })),
+        el(
+          'div',
+          { class: 'field-row' },
+          el('span', { class: 'field-label', text: 'kind' }),
+          patternKindNode,
+        ),
+        vecField(
+          'color_a RGBA',
+          'mat-pattern-color-a',
+          Array.isArray(pattern?.color_a) ? pattern.color_a : [0.92, 0.9, 0.82, 1],
+          { step: '0.01', min: '0', max: '1', labels: ['R', 'G', 'B', 'A'] },
+        ),
+        vecField(
+          'color_b RGBA',
+          'mat-pattern-color-b',
+          Array.isArray(pattern?.color_b) ? pattern.color_b : [0.08, 0.09, 0.12, 1],
+          { step: '0.01', min: '0', max: '1', labels: ['R', 'G', 'B', 'A'] },
+        ),
+        el(
+          'div',
+          { class: 'field-row' },
+          el('span', { class: 'field-label', text: 'scale' }),
+          inputNode({ type: 'number', step: '1', min: '2', max: '64', name: 'mat-pattern-scale', 'aria-label': 'pattern scale 2..64' }, pattern?.scale ?? 8),
+        ),
+        el('label', { class: 'field-inline' }, unlitBox, el('span', { text: 'unlit（不受光照；霓虹 / 平涂图形质感）' })),
+        el('p', {
+          class: 'field-note',
+          text: 'pattern：color_a/b 为 RGBA 0–1；scale 2..64（UV 每轴单元数）；纹理与 base_color 相乘（精确 pattern 色请把 base_color 设为 [1,1,1,1]）。应用时整体 set materials.<id>.pattern 对象 / null 移除；unlit 用 set materials.<id>.unlit；base_color 等仍用 set_material。修改任一 pattern 字段会自动勾选「启用 pattern」。',
+        }),
       ),
       el('p', { class: 'field-note', text: 'base_color 分量 0–1；metallic ∈ [0,1]；roughness ∈ (0,1]；emissive ≥ 0。修改会通过 set_material 影响所有引用该材质的实体。' }),
       el('p', { class: 'prop-error', id: 'material-form-error', hidden: true }),
@@ -4199,8 +4342,10 @@
             { class: 'material-list', id: 'material-list' },
             names.map((name) => {
               const material = scene.materials[name] ?? {};
-              const color = Array.isArray(material.base_color) ? material.base_color : [0.5, 0.5, 0.5, 1];
               const used = Object.values(scene.entities ?? {}).filter((entity) => entity?.mesh?.material === name).length;
+              const tags = [];
+              if (isPlainObject(material.pattern)) tags.push(`pattern:${material.pattern.kind ?? '?'}`);
+              if (material.unlit === true) tags.push('unlit');
               return el(
                 'li',
                 {},
@@ -4216,15 +4361,13 @@
                   },
                   el('span', {
                     class: 'mat-swatch',
-                    style: {
-                      background: `rgb(${Math.round((color[0] ?? 0) * 255)}, ${Math.round((color[1] ?? 0) * 255)}, ${Math.round((color[2] ?? 0) * 255)})`,
-                    },
+                    style: materialSwatchStyle(material),
                   }),
                   el(
                     'span',
                     { class: 'entity-main' },
                     el('span', { class: 'entity-name', text: name }),
-                    el('span', { class: 'entity-id', text: `${used} 个实体引用` }),
+                    el('span', { class: 'entity-id', text: `${used} 个实体引用${tags.length > 0 ? ` · ${tags.join(' · ')}` : ''}` }),
                   ),
                 ),
               );
@@ -4260,13 +4403,62 @@
       ),
     );
 
+    const newPatternKind = selectNode(
+      { id: 'new-material-pattern-kind', name: 'new-material-pattern-kind', 'aria-label': '新材质 pattern kind' },
+      [
+        { value: 'none', label: '无 pattern' },
+        { value: 'checker', label: 'checker（棋盘）' },
+        { value: 'stripes', label: 'stripes（条纹）' },
+        { value: 'grid', label: 'grid（网格）' },
+        { value: 'dots', label: 'dots（圆点）' },
+      ],
+      'none',
+    );
+    const newUnlitBox = el('input', { type: 'checkbox', id: 'new-material-unlit', name: 'new-material-unlit' });
+    newUnlitBox.checked = false;
+    const newMaterialForm = el(
+      'div',
+      { id: 'new-material-form' },
+      newRow,
+      el(
+        'div',
+        { class: 'prop-section', id: 'new-material-options' },
+        el('span', { class: 'prop-section-title', text: 'NEW MATERIAL · PATTERN / UNLIT（可选）' }),
+        el('div', { class: 'field-row' }, el('span', { class: 'field-label', text: 'pattern' }), newPatternKind),
+        vecField(
+          'color_a RGBA',
+          'new-mat-pattern-color-a',
+          [0.92, 0.9, 0.82, 1],
+          { step: '0.01', min: '0', max: '1', labels: ['R', 'G', 'B', 'A'] },
+        ),
+        vecField(
+          'color_b RGBA',
+          'new-mat-pattern-color-b',
+          [0.08, 0.09, 0.12, 1],
+          { step: '0.01', min: '0', max: '1', labels: ['R', 'G', 'B', 'A'] },
+        ),
+        el(
+          'div',
+          { class: 'field-row' },
+          el('span', { class: 'field-label', text: 'scale' }),
+          inputNode({ type: 'number', step: '1', min: '2', max: '64', name: 'new-mat-pattern-scale', 'aria-label': '新材质 pattern scale 2..64' }, 8),
+        ),
+        el('label', { class: 'field-inline' }, newUnlitBox, el('span', { text: 'unlit（新建材质即不受光照）' })),
+        el('p', {
+          class: 'field-note',
+          text: '选择 pattern kind 后新建材质会带 pattern 对象（默认颜色；scale 2..64）；也可勾选 unlit。整块材质仍通过 set 整个 materials 映射创建。',
+        }),
+      ),
+      el('p', { class: 'prop-error', id: 'new-material-error', hidden: true }),
+    );
+
     return el(
       'div',
       { class: 'scene-tab-panel', id: 'scene-tab-materials' },
       rows,
-      newRow,
+      newMaterialForm,
       buildMaterialEditor(state.sceneSelection.materialId),
-      el('p', { class: 'field-note', text: '新建材质使用 set 整个 materials 映射；已有材质编辑使用 set_material。' }),
+      el('p', { class: 'field-note', text: '新建材质使用 set 整个 materials 映射（可带 pattern / unlit）；已有材质编辑：基础字段 set_material，pattern / unlit 用整体 set materials.<id>.pattern / .unlit。' }),
     );
   }
 
@@ -4548,7 +4740,17 @@
         const runtimeBox = settingsEditor.querySelector('[name="settings-runtime-enabled"]');
         if (runtimeBox && !runtimeBox.checked) runtimeBox.checked = true;
       }
-      if (target.id !== 'new-material-name') state.sceneFormDirty = true;
+      const materialEditor = target.closest('#material-editor');
+      if (
+        materialEditor &&
+        typeof target.name === 'string' &&
+        target.name.startsWith('mat-pattern-') &&
+        target.name !== 'mat-pattern-enabled'
+      ) {
+        const patternBox = materialEditor.querySelector('[name="mat-pattern-enabled"]');
+        if (patternBox && !patternBox.checked) patternBox.checked = true;
+      }
+      if (target.id !== 'new-material-name' && !target.closest('#new-material-form')) state.sceneFormDirty = true;
       updateSceneApplyButtons();
     }
   }
@@ -4640,6 +4842,46 @@
           transform: { translation: [0, 0, -1.5], scale: [5, 1, 5] },
         }),
       },
+      cylinder: {
+        base: 'cylinder',
+        label: '圆柱',
+        make: (material) => ({
+          name: 'Cylinder',
+          tags: ['studio'],
+          mesh: { primitive: 'cylinder', material, cast_shadow: true },
+          transform: { translation: [0.6, 0.6, 0.5], scale: [1, 1.2, 1] },
+        }),
+      },
+      cone: {
+        base: 'cone',
+        label: '圆锥',
+        make: (material) => ({
+          name: 'Cone',
+          tags: ['studio'],
+          mesh: { primitive: 'cone', material, cast_shadow: true },
+          transform: { translation: [1.2, 0.6, 0.5], scale: [1, 1.2, 1] },
+        }),
+      },
+      torus: {
+        base: 'torus',
+        label: '圆环',
+        make: (material) => ({
+          name: 'Torus',
+          tags: ['studio'],
+          mesh: { primitive: 'torus', material, cast_shadow: true },
+          transform: { translation: [0.6, 0.8, 0.3], scale: [1.2, 1.2, 1.2] },
+        }),
+      },
+      capsule: {
+        base: 'capsule',
+        label: '胶囊',
+        make: (material) => ({
+          name: 'Capsule',
+          tags: ['studio'],
+          mesh: { primitive: 'capsule', material, cast_shadow: true },
+          transform: { translation: [1.8, 0.7, 0.5], scale: [1, 1.4, 1] },
+        }),
+      },
       directional: {
         base: 'directional_light',
         label: '方向光',
@@ -4675,7 +4917,7 @@
     if (!spec) return;
     const scene = sceneData();
     const newId = uniqueEntityId(spec.base);
-    const isMesh = kind === 'cube' || kind === 'sphere' || kind === 'plane';
+    const isMesh = ['cube', 'sphere', 'plane', 'cylinder', 'cone', 'torus', 'capsule'].includes(kind);
     const material = isMesh ? preferredMaterial(kind) : undefined;
     const ops = [];
     if (isMesh) ops.push(...ensureMaterialOps(material));
@@ -4822,14 +5064,16 @@
     showFormError('#material-form-error', '');
     if (result.ops.length === 0) return;
     state.sceneError = null;
+    const opKinds = [...new Set(result.ops.map((op) => (op.op === 'set_material' ? 'set_material' : op.path?.endsWith('.pattern') ? 'pattern' : op.path?.endsWith('.unlit') ? 'unlit' : 'set')))].join(' / ');
     applySceneOps(result.ops, {
       source: 'edit',
       outcomeKind: 'edited',
       selectTab: 'materials',
       selectMaterialId: name,
-      successMessage: `已应用材质编辑：${name}（set_material）。`,
+      successMessage: `已应用材质编辑：${name}（${result.ops.length} 个操作：${opKinds}）。`,
     }).then((ok) => {
       if (ok) renderScenePanel(true);
+      else if (state.sceneError) showFormError('#material-form-error', state.sceneError.message);
     });
   }
 
@@ -4855,11 +5099,46 @@
       syncSceneControls();
       return;
     }
+    const form = document.querySelector('#new-material-form');
+    showFormError('#new-material-error', '');
+    const newMaterial = defaultMaterial(name);
+    const patternKind = form?.querySelector('#new-material-pattern-kind')?.value ?? 'none';
+    if (patternKind !== 'none') {
+      if (!['checker', 'stripes', 'grid', 'dots'].includes(patternKind)) {
+        showFormError('#new-material-error', 'pattern.kind 必须是 checker / stripes / grid / dots 之一。');
+        return;
+      }
+      const colorA = readVec(form, 'new-mat-pattern-color-a', 4);
+      if (!colorA) {
+        showFormError('#new-material-error', 'pattern.color_a 必须是 4 个有限数字（RGBA，0–1）。');
+        return;
+      }
+      if (colorA.some((value) => value < 0 || value > 1)) {
+        showFormError('#new-material-error', 'pattern.color_a 的每个分量必须在 [0, 1] 内。');
+        return;
+      }
+      const colorB = readVec(form, 'new-mat-pattern-color-b', 4);
+      if (!colorB) {
+        showFormError('#new-material-error', 'pattern.color_b 必须是 4 个有限数字（RGBA，0–1）。');
+        return;
+      }
+      if (colorB.some((value) => value < 0 || value > 1)) {
+        showFormError('#new-material-error', 'pattern.color_b 的每个分量必须在 [0, 1] 内。');
+        return;
+      }
+      const patternScale = readNumber(form, 'new-mat-pattern-scale');
+      if (!Number.isInteger(patternScale) || patternScale < 2 || patternScale > 64) {
+        showFormError('#new-material-error', 'pattern.scale 必须是 2..64 的整数。');
+        return;
+      }
+      newMaterial.pattern = { kind: patternKind, color_a: colorA, color_b: colorB, scale: patternScale };
+    }
+    if (form?.querySelector('#new-material-unlit')?.checked) newMaterial.unlit = true;
     const ops = [
       {
         op: 'set',
         path: 'materials',
-        value: { ...materials, [name]: defaultMaterial(name) },
+        value: { ...materials, [name]: newMaterial },
       },
     ];
     state.sceneError = null;
@@ -4868,7 +5147,7 @@
       outcomeKind: 'edited',
       selectTab: 'materials',
       selectMaterialId: name,
-      successMessage: `已新建材质 ${name}（set 整个 materials 映射）。`,
+      successMessage: `已新建材质 ${name}（set 整个 materials 映射${newMaterial.pattern ? `；pattern:${newMaterial.pattern.kind}` : ''}${newMaterial.unlit ? '；unlit' : ''}）。`,
     }).then((ok) => {
       if (ok) renderScenePanel(true);
     });

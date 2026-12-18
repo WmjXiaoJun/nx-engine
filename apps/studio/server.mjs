@@ -332,6 +332,17 @@ const SCENE_CODE = {
 };
 
 const ID_PATTERN = /^[A-Za-z_][A-Za-z0-9_-]{0,63}$/;
+const PRIMITIVE_VALUES = ['cube', 'sphere', 'plane', 'cylinder', 'cone', 'torus', 'capsule'];
+const PATTERN_KINDS = ['checker', 'stripes', 'grid', 'dots'];
+
+function defaultPattern() {
+  return {
+    kind: 'checker',
+    color_a: [0.92, 0.9, 0.82, 1.0],
+    color_b: [0.08, 0.09, 0.12, 1.0],
+    scale: 8,
+  };
+}
 
 function validateScene(scene) {
   const errors = [];
@@ -415,6 +426,48 @@ function validateScene(scene) {
       if (material.emissive !== undefined && !isVec(material.emissive, 3)) {
         push(SCENE_CODE.MATERIAL, 'emissive 必须是 3 个有限数字', `materials.${id}.emissive`);
       }
+      if (material.unlit !== undefined && typeof material.unlit !== 'boolean') {
+        push(SCENE_CODE.MATERIAL, 'unlit 必须是布尔值', `materials.${id}.unlit`);
+      }
+      if (material.pattern !== undefined && material.pattern !== null) {
+        if (!isPlainObject(material.pattern)) {
+          push(SCENE_CODE.MATERIAL, 'pattern 必须是 JSON 对象或 null', `materials.${id}.pattern`);
+        } else {
+          const pattern = material.pattern;
+          for (const key of Object.keys(pattern)) {
+            if (!['kind', 'color_a', 'color_b', 'scale'].includes(key)) {
+              push(SCENE_CODE.MATERIAL, `pattern 包含未知字段 '${key}'`, `materials.${id}.pattern.${key}`);
+            }
+          }
+          if (!PATTERN_KINDS.includes(pattern.kind)) {
+            push(
+              SCENE_CODE.MATERIAL,
+              `pattern.kind 必须是 checker/stripes/grid/dots 之一，实际为 ${JSON.stringify(pattern.kind)}`,
+              `materials.${id}.pattern.kind`,
+            );
+          }
+          for (const [name, color] of [
+            ['color_a', pattern.color_a],
+            ['color_b', pattern.color_b],
+          ]) {
+            if (color === undefined) continue; // serde default
+            if (!Array.isArray(color) || color.length !== 4 || !color.every((c) => isFiniteNumber(c) && c >= 0 && c <= 1)) {
+              push(
+                SCENE_CODE.MATERIAL,
+                `pattern.${name} 的 4 个分量必须是 [0, 1] 内的有限数字`,
+                `materials.${id}.pattern.${name}`,
+              );
+            }
+          }
+          if (pattern.scale !== undefined && (!Number.isInteger(pattern.scale) || pattern.scale < 2 || pattern.scale > 64)) {
+            push(
+              SCENE_CODE.MATERIAL,
+              `pattern.scale 必须是 2..=64 的整数，实际为 ${JSON.stringify(pattern.scale)}`,
+              `materials.${id}.pattern.scale`,
+            );
+          }
+        }
+      }
     }
   }
 
@@ -452,14 +505,23 @@ function validateScene(scene) {
     if (entity.mesh !== undefined) {
       if (!isPlainObject(entity.mesh)) {
         push(SCENE_CODE.ENTITY, 'mesh 必须是 JSON 对象', `entities.${id}.mesh`);
-      } else if (entity.mesh.material !== undefined && entity.mesh.material !== null) {
-        if (typeof entity.mesh.material !== 'string' || !isPlainObject(materials) || !Object.hasOwn(materials, entity.mesh.material)) {
+      } else {
+        if (entity.mesh.primitive !== undefined && !PRIMITIVE_VALUES.includes(entity.mesh.primitive)) {
           push(
-            SCENE_CODE.MATERIAL_REF,
-            `entity '${id}' 引用了不存在的材质 '${entity.mesh.material}'`,
-            `entities.${id}.mesh.material`,
-            '添加该材质或修正引用',
+            SCENE_CODE.VALUE,
+            `mesh.primitive 必须是 ${PRIMITIVE_VALUES.join('/')} 之一，实际为 ${JSON.stringify(entity.mesh.primitive)}`,
+            `entities.${id}.mesh.primitive`,
           );
+        }
+        if (entity.mesh.material !== undefined && entity.mesh.material !== null) {
+          if (typeof entity.mesh.material !== 'string' || !isPlainObject(materials) || !Object.hasOwn(materials, entity.mesh.material)) {
+            push(
+              SCENE_CODE.MATERIAL_REF,
+              `entity '${id}' 引用了不存在的材质 '${entity.mesh.material}'`,
+              `entities.${id}.mesh.material`,
+              '添加该材质或修正引用',
+            );
+          }
         }
       }
     }
@@ -606,7 +668,7 @@ const OP_SHAPES = {
   set: { required: ['path', 'value'], optional: [] },
   set_transform: { required: ['id'], optional: ['translation', 'rotation_euler_deg', 'scale'] },
   set_light: { required: ['id'], optional: ['color', 'intensity'] },
-  set_material: { required: ['material'], optional: ['base_color', 'metallic', 'roughness', 'emissive'] },
+  set_material: { required: ['material'], optional: ['base_color', 'metallic', 'roughness', 'emissive', 'pattern', 'unlit'] },
   rename: { required: ['id', 'name'], optional: [] },
 };
 
@@ -681,6 +743,12 @@ function normalizeOp(raw, index) {
       optionalNumber('metallic');
       optionalNumber('roughness');
       optionalVec('emissive', 3);
+      if (raw.pattern !== undefined && raw.pattern !== null && !isPlainObject(raw.pattern)) {
+        throw opParseError(index, `ops[${index}].pattern 必须是 JSON 对象或 null`);
+      }
+      if (raw.unlit !== undefined && typeof raw.unlit !== 'boolean') {
+        throw opParseError(index, `ops[${index}].unlit 必须是布尔值`);
+      }
       break;
     default:
       break;
@@ -778,6 +846,31 @@ function applySet(scene, pathValue, value) {
     else entity.motion = clone(value);
     return;
   }
+  // P2-2: optional material `pattern` / `unlit` fields (whole-object, null, or sub-path).
+  if (
+    segments.length >= 3 &&
+    segments[0] === 'materials' &&
+    isPlainObject(scene.materials) &&
+    Object.hasOwn(scene.materials, segments[1])
+  ) {
+    const material = scene.materials[segments[1]];
+    if (isPlainObject(material)) {
+      const rest = segments.slice(2);
+      if (rest.length === 1 && rest[0] === 'pattern') {
+        if (value === null) delete material.pattern;
+        else material.pattern = clone(value);
+        return;
+      }
+      if (rest.length === 1 && rest[0] === 'unlit') {
+        material.unlit = clone(value);
+        return;
+      }
+      if (rest[0] === 'pattern' && !isPlainObject(material.pattern)) {
+        material.pattern = defaultPattern();
+      }
+      // pattern sub-paths now exist; the generic traversal below checks them.
+    }
+  }
   let current = scene;
   for (let i = 0; i < segments.length - 1; i += 1) {
     const segment = segments[i];
@@ -862,8 +955,15 @@ function executeOp(scene, op) {
       return;
     }
     case 'set_material': {
-      if (op.base_color === undefined && op.metallic === undefined && op.roughness === undefined && op.emissive === undefined) {
-        throw new StudioError(422, 'C_NO_CHANGES', 'set_material 至少需要 base_color、metallic、roughness、emissive 之一', {
+      if (
+        op.base_color === undefined &&
+        op.metallic === undefined &&
+        op.roughness === undefined &&
+        op.emissive === undefined &&
+        op.pattern === undefined &&
+        op.unlit === undefined
+      ) {
+        throw new StudioError(422, 'C_NO_CHANGES', 'set_material 至少需要 base_color、metallic、roughness、emissive、pattern、unlit 之一', {
           path: `materials.${op.material}`,
         });
       }
@@ -875,6 +975,11 @@ function executeOp(scene, op) {
       if (op.metallic !== undefined) material.metallic = op.metallic;
       if (op.roughness !== undefined) material.roughness = op.roughness;
       if (op.emissive !== undefined) material.emissive = [...op.emissive];
+      if (op.pattern !== undefined) {
+        if (op.pattern === null) delete material.pattern;
+        else material.pattern = clone(op.pattern);
+      }
+      if (op.unlit !== undefined) material.unlit = op.unlit;
       return;
     }
     case 'rename': {
@@ -923,6 +1028,8 @@ function describeOp(op) {
       if (op.metallic !== undefined) parts.push(`metallic ${op.metallic}`);
       if (op.roughness !== undefined) parts.push(`roughness ${op.roughness}`);
       if (op.emissive !== undefined) parts.push(`emissive ${formatVec(op.emissive)}`);
+      if (op.pattern !== undefined) parts.push(op.pattern === null ? 'pattern null' : `pattern ${op.pattern.kind ?? '?'}`);
+      if (op.unlit !== undefined) parts.push(`unlit ${op.unlit}`);
       return `${op.material} · ${parts.join(' · ')}`;
     }
     case 'rename':
