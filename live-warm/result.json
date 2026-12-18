@@ -1,0 +1,48 @@
+{
+  "applied_revision": 1,
+  "artifacts": {
+    "after": "demos/live-warm\\after.png",
+    "before": "demos/live-warm\\before.png",
+    "diff": "demos/live-warm\\diff.png",
+    "scene_after": "demos/live-warm\\scene_after.json"
+  },
+  "assistant_text": "",
+  "attempts": 1,
+  "changed": {
+    "changed_entities": [
+      "hero_cube",
+      "sun"
+    ],
+    "changed_materials": [
+      "ground"
+    ],
+    "revision_after": 1,
+    "revision_before": 0,
+    "settings_changed": false,
+    "version_changed": false
+  },
+  "image_diff": {
+    "bbox": {
+      "height": 160,
+      "width": 640,
+      "x": 0,
+      "y": 200
+    },
+    "changed_pixels": 74263,
+    "changed_ratio": 0.32232204861111113,
+    "height": 360,
+    "max_abs_error": 108,
+    "mean_abs_error": 7.8702170138888885,
+    "threshold": 8,
+    "total_pixels": 230400,
+    "width": 640
+  },
+  "model": "deepseek-flash",
+  "ok": true,
+  "out_dir": "demos/live-warm",
+  "provider": "deepseek",
+  "request": "Make the scene feel warm: warm the sunlight, warm the ground, and rename the hero cube to Ember Cube.",
+  "scene": "examples/nx/minimal_scene.json",
+  "tool_call_id": "call_00_OXz2mBu2QRS2QFyagNLV4612",
+  "visual_change": true
+}

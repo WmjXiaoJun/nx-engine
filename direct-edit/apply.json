@@ -1,0 +1,29 @@
+{
+  "revision": 1,
+  "generation": 1,
+  "dry_run": false,
+  "applied_ops": 7,
+  "changed": {
+    "revision_before": 0,
+    "revision_after": 1,
+    "version_changed": false,
+    "settings_changed": false,
+    "added_entities": [
+      "lantern",
+      "tide_orb"
+    ],
+    "changed_entities": [
+      "hero_cube",
+      "steel_sphere",
+      "sun"
+    ],
+    "added_materials": [
+      "glacier"
+    ],
+    "changed_materials": [
+      "ground",
+      "red_metal",
+      "steel"
+    ]
+  }
+}

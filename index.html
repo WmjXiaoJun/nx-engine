@@ -1,0 +1,787 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>NX Demo Gallery · 场景，听得懂人话</title>
+  <meta name="description" content="NX LLM-native engine 的公开展示：真实 DeepSeek 改场景、手写 ops 直接编辑、原创离线场景与 Studio 历史故事。所有图片均由引擎实际渲染。">
+  <meta name="color-scheme" content="dark">
+  <meta name="theme-color" content="#0a0908">
+  <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Crect width='64' height='64' rx='14' fill='%23ffb25e'/%3E%3Ctext x='32' y='42' text-anchor='middle' font-family='Consolas,monospace' font-size='26' font-weight='700' fill='%231b1206'%3ENX%3C/text%3E%3C/svg%3E">
+  <link rel="stylesheet" href="style.css">
+</head>
+<body id="top">
+  <a class="skip" href="#main">跳到主要内容</a>
+
+  <header class="topbar">
+    <div class="topbar-inner">
+      <a class="brand" href="#top" aria-label="NX Demo Gallery，回到顶部">
+        <span class="brand-mark" aria-hidden="true">NX</span>
+        <span class="brand-text">
+          <span class="brand-name">NX Engine</span>
+          <span class="brand-sub">Demo gallery · 2026</span>
+        </span>
+      </a>
+      <nav class="topnav" aria-label="页面导航">
+        <a href="#live">Live edits</a>
+        <a href="#direct">Direct edit</a>
+        <a href="#scenes">Scenes</a>
+        <a href="#history">History</a>
+        <a href="#reproduce">Reproduce</a>
+      </nav>
+      <div class="topbar-actions">
+        <a class="gh-link" href="https://wmjxiaojun.github.io/nx-engine/" target="_blank" rel="noopener">Pages <span aria-hidden="true">↗</span></a>
+        <a class="gh-link" href="https://github.com/WmjXiaoJun/nx-engine" target="_blank" rel="noopener">GitHub <span aria-hidden="true">↗</span></a>
+      </div>
+    </div>
+  </header>
+
+  <main id="main">
+    <section class="hero" aria-labelledby="hero-title">
+      <div class="hero-inner">
+        <div class="hero-copy">
+          <p class="kicker">NX · LLM-native engine <span class="slash" aria-hidden="true">/</span> Public demo gallery</p>
+          <h1 id="hero-title">场景，<br>听得懂<span class="accent">人话</span>。</h1>
+          <p class="lede">一句话进，受校验的原子操作出。真渲染，像素级 diff，可撤销，可重放。</p>
+          <div class="hero-cta">
+            <a class="btn btn-primary" href="#live">看真实 LLM 改动 <span aria-hidden="true">↓</span></a>
+            <a class="btn btn-ghost" href="#scenes">浏览原创场景</a>
+          </div>
+        </div>
+
+        <div class="hero-visual" role="group" aria-label="三张由引擎实际渲染的画面">
+          <figure class="hero-shot hero-shot-main">
+            <img src="live-warm/after.png" width="640" height="360" alt="Warm Edit 之后的 minimal 场景：红色方块与金属球站在暖橙色地面和暖色阳光下。" fetchpriority="high">
+            <figcaption><span>01 / Warm Edit · deepseek-flash</span><span>32.23% px changed</span></figcaption>
+          </figure>
+          <figure class="hero-shot">
+            <img src="scenes/neon-tidal.png" width="960" height="540" alt="原创场景 Neon Tidal：深色巨石门框内，青色与品红自发光球体被霓虹光管围绕着。">
+            <figcaption><span>scene · neon-tidal</span><span>960×540</span></figcaption>
+          </figure>
+          <figure class="hero-shot">
+            <img src="scenes/daylight-study.png" width="960" height="540" alt="原创场景 Daylight Study：高调棚拍里，朱红球体落在浅色台座上，旁边是墨色高塔与钴蓝方块。">
+            <figcaption><span>scene · daylight-study</span><span>960×540</span></figcaption>
+          </figure>
+        </div>
+      </div>
+    </section>
+
+    <div class="ledger-wrap">
+      <div class="ledger" aria-label="数字一览">
+        <div class="ledger-item">
+          <p class="ledger-num">02</p>
+          <p class="ledger-label">真实 LLM 调用</p>
+          <p class="ledger-detail">deepseek-flash ×1 · deepseek-v4-pro ×1</p>
+        </div>
+        <div class="ledger-item">
+          <p class="ledger-num">13</p>
+          <p class="ledger-label">手写 ops</p>
+          <p class="ledger-detail">direct edit 7 · daylight → dusk 6</p>
+        </div>
+        <div class="ledger-item">
+          <p class="ledger-num">03</p>
+          <p class="ledger-label">原创场景</p>
+          <p class="ledger-detail">960×540 · cube / sphere / plane</p>
+        </div>
+        <div class="ledger-item">
+          <p class="ledger-num">05</p>
+          <p class="ledger-label">Studio 历史分镜</p>
+          <p class="ledger-detail">mock planner + 真实后端</p>
+        </div>
+      </div>
+      <p class="render-note">所有画面均为引擎实际渲染（nx_bevy_render / wgpu），没有手绘，没有 AI 生成占位。diff 图由 nx_image_diff 生成。</p>
+    </div>
+
+    <!-- 01 / 02 · LIVE EDITS -->
+    <section class="section" id="live" aria-labelledby="live-title">
+      <div class="section-inner">
+        <header class="section-head" data-reveal>
+          <p class="chapter"><span class="chapter-idx">01 + 02</span><span aria-hidden="true">/</span><span class="chapter-name">Live edits · 真实模型</span></p>
+          <h2 id="live-title">提示进，ops 出，画面变。</h2>
+          <p class="intro">两次真实的 DeepSeek 请求，各 1 次尝试。模型返回 <code>apply</code> 工具调用，经 <code>nx_scene</code> 校验后提交，再由 <code>nx_render_scene</code> 渲染 before / after、<code>nx_image_diff</code> 计算像素差异。下面的数字来自各自运行写下的 <code>result.json</code>。</p>
+        </header>
+
+        <article class="demo" id="demo-warm" aria-labelledby="warm-title" data-reveal>
+          <header class="demo-head">
+            <p class="demo-no" aria-hidden="true">01</p>
+            <div class="demo-titles">
+              <h3 id="warm-title">Warm Edit <span class="cn">暖光改造</span></h3>
+              <p class="tagline">太阳光、地面与方块名，三处一起变暖。</p>
+            </div>
+            <p class="stamp is-real">Real LLM · deepseek-flash · attempts 1</p>
+          </header>
+
+          <div class="demo-grid">
+            <figure class="viewer" data-viewer data-mode="split">
+              <div class="viewer-top">
+                <div class="seg" role="group" aria-label="Warm Edit 的对比模式">
+                  <button type="button" class="seg-btn" data-mode="before" aria-pressed="false">Before</button>
+                  <button type="button" class="seg-btn is-active" data-mode="split" aria-pressed="true">Split</button>
+                  <button type="button" class="seg-btn" data-mode="after" aria-pressed="false">After</button>
+                  <button type="button" class="seg-btn" data-mode="diff" aria-pressed="false">Diff</button>
+                </div>
+                <p class="viewer-readout" aria-hidden="true" data-readout>SPLIT · 50 / 50</p>
+              </div>
+              <div class="stage" data-stage style="--pos: 50">
+                <img class="layer layer-before" src="live-warm/before.png" width="640" height="360" alt="Warm Edit 之前：minimal 场景里的红色金属方块与钢球，灰绿色地面和偏白的日光。" loading="lazy" decoding="async">
+                <img class="layer layer-after" src="live-warm/after.png" width="640" height="360" alt="Warm Edit 之后：地面变成橙棕色，阳光转暖，方块与钢球仍在原处。" loading="lazy" decoding="async">
+                <img class="layer layer-diff" src="live-warm/diff.png" width="640" height="360" alt="Warm Edit 的像素差异图：橙色高亮集中在地面、方块和球体，y 200 以下。" loading="lazy" decoding="async">
+                <span class="seam" aria-hidden="true"></span>
+              </div>
+              <div class="viewer-controls">
+                <label class="sr-only" for="range-warm">Warm Edit 的 Before 与 After 分割位置</label>
+                <input class="range" id="range-warm" type="range" min="0" max="100" step="1" value="50" data-range style="--fill: 50%">
+                <span class="viewer-hint">拖动画面或滑块；聚焦后按 ← →</span>
+              </div>
+              <figcaption class="viewer-caption">Before / After：640 × 360 真实渲染 · Diff：nx_image_diff，阈值 8 · 素材：<span class="mono">demos/live-warm/</span></figcaption>
+            </figure>
+
+            <aside class="demo-side" aria-label="Warm Edit 数据">
+              <div class="prompt">
+                <p class="mini-label">Prompt · 2026-12-17</p>
+                <blockquote>“Make the scene feel warm: warm the sunlight, warm the ground, and rename the hero cube to Ember Cube.”</blockquote>
+              </div>
+
+              <dl class="stat-grid">
+                <div><dt>changed pixels</dt><dd>74,263 <small>/ 230,400</small></dd></div>
+                <div><dt>changed ratio</dt><dd>32.23%</dd></div>
+                <div><dt>mean abs error</dt><dd>7.87</dd></div>
+                <div><dt>max abs error</dt><dd>108</dd></div>
+                <div><dt>diff bbox</dt><dd>640 × 160 <small>@ y 200</small></dd></div>
+                <div><dt>threshold</dt><dd>8</dd></div>
+                <div><dt>attempts</dt><dd>1</dd></div>
+                <div><dt>revision</dt><dd>0 → 1</dd></div>
+              </dl>
+
+              <div class="changed">
+                <p class="mini-label">Changed</p>
+                <ul class="tags">
+                  <li class="tag">~ entity hero_cube</li>
+                  <li class="tag">~ entity sun</li>
+                  <li class="tag">~ material ground</li>
+                </ul>
+              </div>
+
+              <details class="fold">
+                <summary>场景字段变化与复现命令</summary>
+                <div class="fold-body">
+                  <ul class="deltas">
+                    <li><span class="k">sun.color</span><span class="v">[1.0, 0.93, 0.84] <span class="arrow">→</span> [1.0, 0.72, 0.45]</span></li>
+                    <li><span class="k">ground.base_color</span><span class="v">[0.22, 0.24, 0.22] <span class="arrow">→</span> [0.34, 0.27, 0.18]</span></li>
+                    <li><span class="k">hero_cube.name</span><span class="v">Hero Cube <span class="arrow">→</span> Ember Cube</span></li>
+                  </ul>
+                  <p class="fold-note">settings 与 version 未变；实际改动来自模型返回的 <code>apply</code> 批，字段值由 <code>scene_after.json</code> 对照 <code>minimal_scene.json</code> 得到。</p>
+                  <div class="code-wrap">
+                    <div class="code-head"><span class="code-label">PowerShell · 复现到 out\repro\warm</span><button class="copy-btn" type="button" data-copy>复制</button></div>
+                    <pre tabindex="0"><code>$env:DEEPSEEK_API_KEY = "&lt;your DeepSeek key&gt;"
+$env:NX_DEEPSEEK_MODEL = "deepseek-flash"
+.\target\debug\nx_llm_loop_demo.exe --scene examples\nx\minimal_scene.json `
+  --request "Make the scene feel warm: warm the sunlight, warm the ground, and rename the hero cube to Ember Cube." `
+  --out-dir out\repro\warm</code></pre>
+                  </div>
+                  <p class="links-row"><a class="text-link" href="live-warm/result.json">live-warm/result.json</a><a class="text-link" href="live-warm/scene_after.json">live-warm/scene_after.json</a></p>
+                </div>
+              </details>
+            </aside>
+          </div>
+        </article>
+
+        <article class="demo demo-flip" id="demo-cool" aria-labelledby="cool-title" data-reveal>
+          <header class="demo-head">
+            <p class="demo-no" aria-hidden="true">02</p>
+            <div class="demo-titles">
+              <h3 id="cool-title">Cool Makeover <span class="cn">冷色换装</span></h3>
+              <p class="tagline">冷蓝阳光，地面换成钢材质，方块改名 Frost Cube。</p>
+            </div>
+            <p class="stamp is-real">Real LLM · deepseek-v4-pro · attempts 1</p>
+          </header>
+
+          <div class="demo-grid">
+            <figure class="viewer" data-viewer data-mode="split">
+              <div class="viewer-top">
+                <div class="seg" role="group" aria-label="Cool Makeover 的对比模式">
+                  <button type="button" class="seg-btn" data-mode="before" aria-pressed="false">Before</button>
+                  <button type="button" class="seg-btn is-active" data-mode="split" aria-pressed="true">Split</button>
+                  <button type="button" class="seg-btn" data-mode="after" aria-pressed="false">After</button>
+                  <button type="button" class="seg-btn" data-mode="diff" aria-pressed="false">Diff</button>
+                </div>
+                <p class="viewer-readout" aria-hidden="true" data-readout>SPLIT · 50 / 50</p>
+              </div>
+              <div class="stage" data-stage style="--pos: 50">
+                <img class="layer layer-before" src="live-cool/before.png" width="640" height="360" alt="Cool Makeover 之前：与暖光改造相同的 minimal 起始场景。" loading="lazy" decoding="async">
+                <img class="layer layer-after" src="live-cool/after.png" width="640" height="360" alt="Cool Makeover 之后：冷蓝阳光照着蓝灰色钢面地面，方块仍是偏红的材质，球体带冷色高光。" loading="lazy" decoding="async">
+                <img class="layer layer-diff" src="live-cool/diff.png" width="640" height="360" alt="Cool Makeover 的像素差异图：橙色高亮覆盖地面、方块与球体所在的下半部区域。" loading="lazy" decoding="async">
+                <span class="seam" aria-hidden="true"></span>
+              </div>
+              <div class="viewer-controls">
+                <label class="sr-only" for="range-cool">Cool Makeover 的 Before 与 After 分割位置</label>
+                <input class="range" id="range-cool" type="range" min="0" max="100" step="1" value="50" data-range style="--fill: 50%">
+                <span class="viewer-hint">拖动画面或滑块；聚焦后按 ← →</span>
+              </div>
+              <figcaption class="viewer-caption">Before / After：640 × 360 真实渲染 · Diff：nx_image_diff，阈值 8 · 素材：<span class="mono">demos/live-cool/</span></figcaption>
+            </figure>
+
+            <aside class="demo-side" aria-label="Cool Makeover 数据">
+              <div class="prompt">
+                <p class="mini-label">Prompt · 2026-12-17</p>
+                <blockquote>“Give the scene a cool, frosty look: make the sunlight icy blue, make the ground cold steel, and rename the hero cube to Frost Cube.”</blockquote>
+              </div>
+
+              <dl class="stat-grid">
+                <div><dt>changed pixels</dt><dd>77,490 <small>/ 230,400</small></dd></div>
+                <div><dt>changed ratio</dt><dd>33.63%</dd></div>
+                <div><dt>mean abs error</dt><dd>7.75</dd></div>
+                <div><dt>max abs error</dt><dd>130</dd></div>
+                <div><dt>diff bbox</dt><dd>640 × 164 <small>@ y 196</small></dd></div>
+                <div><dt>threshold</dt><dd>8</dd></div>
+                <div><dt>attempts</dt><dd>1</dd></div>
+                <div><dt>revision</dt><dd>0 → 1</dd></div>
+              </dl>
+
+              <div class="changed">
+                <p class="mini-label">Changed</p>
+                <ul class="tags">
+                  <li class="tag">~ entity ground</li>
+                  <li class="tag">~ entity hero_cube</li>
+                  <li class="tag">~ entity sun</li>
+                </ul>
+              </div>
+
+              <details class="fold">
+                <summary>场景字段变化与复现命令</summary>
+                <div class="fold-body">
+                  <ul class="deltas">
+                    <li><span class="k">sun.color</span><span class="v">[1.0, 0.93, 0.84] <span class="arrow">→</span> [0.45, 0.7, 1.0]</span></li>
+                    <li><span class="k">ground.mesh.material</span><span class="v">ground <span class="arrow">→</span> steel</span></li>
+                    <li><span class="k">hero_cube.name</span><span class="v">Hero Cube <span class="arrow">→</span> Frost Cube</span></li>
+                  </ul>
+                  <p class="fold-note">“冷钢地面”是让 <code>ground</code> 实体改引用 <code>steel</code> 材质，材质表本身没变；所以 Changed 里只有实体、没有材质。settings 未变。</p>
+                  <div class="code-wrap">
+                    <div class="code-head"><span class="code-label">PowerShell · 复现到 out\repro\cool</span><button class="copy-btn" type="button" data-copy>复制</button></div>
+                    <pre tabindex="0"><code>$env:DEEPSEEK_API_KEY = "&lt;your DeepSeek key&gt;"
+$env:NX_DEEPSEEK_MODEL = "deepseek-v4-pro"
+.\target\debug\nx_llm_loop_demo.exe --scene examples\nx\minimal_scene.json `
+  --request "Give the scene a cool, frosty look: make the sunlight icy blue, make the ground cold steel, and rename the hero cube to Frost Cube." `
+  --out-dir out\repro\cool</code></pre>
+                  </div>
+                  <p class="links-row"><a class="text-link" href="live-cool/result.json">live-cool/result.json</a><a class="text-link" href="live-cool/scene_after.json">live-cool/scene_after.json</a></p>
+                </div>
+              </details>
+            </aside>
+          </div>
+        </article>
+      </div>
+    </section>
+
+    <!-- 03 · DIRECT EDIT -->
+    <section class="section" id="direct" aria-labelledby="direct-title">
+      <div class="section-inner">
+        <header class="section-head" data-reveal>
+          <p class="chapter"><span class="chapter-idx">03</span><span aria-hidden="true">/</span><span class="chapter-name">Direct edit · 手写 ops</span></p>
+          <h2 id="direct-title">不经过模型，直接改。</h2>
+          <p class="intro">在 minimal 场景上写一条 7-op 的 <code>CommandBatch</code>，交给 <code>nx apply</code>：换冷色材质、移动方块与钢球、spawn 高光水蓝球和暖色点光、调冷主光，最后改名。事务提交后 revision 0 → 1，再真实渲染并用 <code>nx_image_diff</code> 计量。0 次 LLM 调用。</p>
+        </header>
+
+        <article class="demo" id="demo-direct" aria-labelledby="direct-demo-title" data-reveal>
+          <header class="demo-head">
+            <p class="demo-no" aria-hidden="true">03</p>
+            <div class="demo-titles">
+              <h3 id="direct-demo-title">Tidal Shift <span class="cn">冷潮改版</span></h3>
+              <p class="tagline">从 minimal 场景手改出来的冷色静物，没有模型参与。</p>
+            </div>
+            <p class="stamp">No LLM · 7 hand-written ops</p>
+          </header>
+
+          <div class="demo-grid">
+            <figure class="viewer" data-viewer data-mode="split">
+              <div class="viewer-top">
+                <div class="seg" role="group" aria-label="Tidal Shift 的对比模式">
+                  <button type="button" class="seg-btn" data-mode="before" aria-pressed="false">Before</button>
+                  <button type="button" class="seg-btn is-active" data-mode="split" aria-pressed="true">Split</button>
+                  <button type="button" class="seg-btn" data-mode="after" aria-pressed="false">After</button>
+                  <button type="button" class="seg-btn" data-mode="diff" aria-pressed="false">Diff</button>
+                </div>
+                <p class="viewer-readout" aria-hidden="true" data-readout>SPLIT · 50 / 50</p>
+              </div>
+              <div class="stage" data-stage style="--pos: 50">
+                <img class="layer layer-before" src="direct-edit/before.png" width="640" height="360" alt="Tidal Shift 之前：minimal 场景原始的红色金属方块与钢球。" loading="lazy" decoding="async">
+                <img class="layer layer-after" src="direct-edit/after.png" width="640" height="360" alt="Tidal Shift 之后：冷蓝光线下，左侧是深海青色方块，中间是带高光的水蓝球体，右侧是金属球，地面呈深蓝灰色。" loading="lazy" decoding="async">
+                <img class="layer layer-diff" src="direct-edit/diff.png" width="640" height="360" alt="Tidal Shift 的像素差异图：橙色高亮覆盖地面与三个物体所在的下半部。" loading="lazy" decoding="async">
+                <span class="seam" aria-hidden="true"></span>
+              </div>
+              <div class="viewer-controls">
+                <label class="sr-only" for="range-direct">Tidal Shift 的 Before 与 After 分割位置</label>
+                <input class="range" id="range-direct" type="range" min="0" max="100" step="1" value="50" data-range style="--fill: 50%">
+                <span class="viewer-hint">拖动画面或滑块；聚焦后按 ← →</span>
+              </div>
+              <figcaption class="viewer-caption">Before / After：640 × 360 真实渲染 · Diff：nx_image_diff，阈值 8 · 素材：<span class="mono">demos/direct-edit/</span></figcaption>
+            </figure>
+
+            <aside class="demo-side" aria-label="Tidal Shift 数据">
+              <div class="ops">
+                <p class="mini-label">Batch · 7 ops · expected_revision 0</p>
+                <ol class="ops-list">
+                  <li><span class="op-i">01</span><span class="op-k">set</span><span class="op-v">materials · 4 个材质</span></li>
+                  <li><span class="op-i">02</span><span class="op-k">spawn</span><span class="op-v">tide_orb · glacier 球体</span></li>
+                  <li><span class="op-i">03</span><span class="op-k">spawn</span><span class="op-v">lantern · point light</span></li>
+                  <li><span class="op-i">04</span><span class="op-k">set_transform</span><span class="op-v">hero_cube → [-1.0, 0.55, 0.1]</span></li>
+                  <li><span class="op-i">05</span><span class="op-k">set_transform</span><span class="op-v">steel_sphere → [2.12, 0.55, 0.1]</span></li>
+                  <li><span class="op-i">06</span><span class="op-k">set_light</span><span class="op-v">sun → [0.48, 0.7, 1.0] · 10500</span></li>
+                  <li><span class="op-i">07</span><span class="op-k">rename</span><span class="op-v">hero_cube → Tide Cube</span></li>
+                </ol>
+              </div>
+
+              <dl class="stat-grid">
+                <div><dt>changed pixels</dt><dd>84,474 <small>/ 230,400</small></dd></div>
+                <div><dt>changed ratio</dt><dd>36.66%</dd></div>
+                <div><dt>mean abs error</dt><dd>18.36</dd></div>
+                <div><dt>max abs error</dt><dd>242</dd></div>
+                <div><dt>diff bbox</dt><dd>640 × 164 <small>@ y 196</small></dd></div>
+                <div><dt>threshold</dt><dd>8</dd></div>
+                <div><dt>ops</dt><dd>7</dd></div>
+                <div><dt>revision</dt><dd>0 → 1</dd></div>
+              </dl>
+
+              <div class="changed">
+                <p class="mini-label">Changed</p>
+                <ul class="tags">
+                  <li class="tag is-add">+ entity tide_orb</li>
+                  <li class="tag is-add">+ entity lantern</li>
+                  <li class="tag is-add">+ material glacier</li>
+                  <li class="tag">~ entity hero_cube</li>
+                  <li class="tag">~ entity steel_sphere</li>
+                  <li class="tag">~ entity sun</li>
+                  <li class="tag">~ material ground</li>
+                  <li class="tag">~ material red_metal</li>
+                  <li class="tag">~ material steel</li>
+                </ul>
+              </div>
+
+              <details class="fold">
+                <summary>复现命令与原始文件</summary>
+                <div class="fold-body">
+                  <div class="code-wrap">
+                    <div class="code-head"><span class="code-label">PowerShell · apply → render → diff</span><button class="copy-btn" type="button" data-copy>复制</button></div>
+                    <pre tabindex="0"><code>New-Item -ItemType Directory -Force out\repro | Out-Null
+Copy-Item demos\direct-edit\before.json out\repro\direct.json
+.\target\debug\nx_render_scene.exe out\repro\direct.json out\repro\before.png
+.\target\debug\nx.exe apply out\repro\direct.json --batch demos\batches\direct-edit-batch.json --write --json
+.\target\debug\nx_render_scene.exe out\repro\direct.json out\repro\after.png
+.\target\debug\nx_image_diff.exe out\repro\before.png out\repro\after.png --threshold 8 --out out\repro\diff.png --json</code></pre>
+                  </div>
+                  <p class="links-row"><a class="text-link" href="batches/direct-edit-batch.json">batches/direct-edit-batch.json</a><a class="text-link" href="direct-edit/metrics.json">direct-edit/metrics.json</a><a class="text-link" href="direct-edit/after.json">direct-edit/after.json</a></p>
+                </div>
+              </details>
+            </aside>
+          </div>
+        </article>
+      </div>
+    </section>
+
+    <!-- 04 · ORIGINAL SCENES -->
+    <section class="section" id="scenes" aria-labelledby="scenes-title">
+      <div class="section-inner">
+        <header class="section-head" data-reveal>
+          <p class="chapter"><span class="chapter-idx">04</span><span aria-hidden="true">/</span><span class="chapter-name">Original scenes · 原创场景</span></p>
+          <h2 id="scenes-title">没有模型，也值得看。</h2>
+          <p class="intro">三个 960×540 的原创场景，只使用当前引擎能力：cube / sphere / plane、PBR 材质（base_color / metallic / roughness / emissive）、directional / point 灯光与透视相机。全部 JSON 通过 <code>nx validate</code>，PNG 由 <code>nx_render_scene</code> 真实渲染。点击画面可放大。</p>
+        </header>
+
+        <div class="scene-grid">
+          <figure class="plate" data-plate data-reveal>
+            <a class="plate-img" href="scenes/amber-atelier.png" data-lightbox data-title="Amber Atelier" data-cn="琥珀工作室" data-desc="暖色工作室静物：蜂蜜色球体落在玄武岩台座上，青铜方碑、余烬珠与铬球围出层次；一盏暖色点光把地面烧成琥珀色。" data-meta="960 × 540 · 13 entities · 8 materials · revision 0">
+              <img src="scenes/amber-atelier.png" width="960" height="540" alt="Amber Atelier 渲染图：暗色背景下，橙色球体放在深色台座上，旁边有青铜方碑、发光小珠与金属小球。" loading="lazy" decoding="async">
+            </a>
+            <figcaption>
+              <p class="plate-idx">04A · WARM STUDIO</p>
+              <h3>Amber Atelier <span class="cn">琥珀工作室</span></h3>
+              <p class="plate-desc">暖色静物：蜂蜜色球体、青铜方碑、余烬珠与铬球，在暖主光与冷暖轮廓光之间拉开材质层次。</p>
+              <p class="plate-meta">960×540 · 13 entities · 8 materials</p>
+              <p class="plate-tech">灯光：directional key 6000 · point ember_fill 85000 · directional cool rim 1800<br>材质：Honey（metallic 0.32 / roughness 0.16 / emissive）· Chrome 0.95 · Ember 自发光 · Bronze 0.72</p>
+              <p class="plate-links"><a class="text-link" href="scenes/amber-atelier.json">scenes/amber-atelier.json</a><span class="zoom-hint">点击画面放大 <span aria-hidden="true">↗</span></span></p>
+            </figcaption>
+          </figure>
+
+          <figure class="plate" data-plate data-reveal>
+            <a class="plate-img" href="scenes/neon-tidal.png" data-lightbox data-title="Neon Tidal" data-cn="霓虹潮汐" data-desc="三块巨石搭成门框，框住青色与品红两个自发光球体；湿玄武岩地面接住两盏点光的反射，细霓虹管勾出门框内沿。" data-meta="960 × 540 · 18 entities · 7 materials · revision 0">
+              <img src="scenes/neon-tidal.png" width="960" height="540" alt="Neon Tidal 渲染图：深色门框里悬着青色与品红两只发光球，地面映出蓝与粉的光斑。" loading="lazy" decoding="async">
+            </a>
+            <figcaption>
+              <p class="plate-idx">04B · COLD NEON</p>
+              <h3>Neon Tidal <span class="cn">霓虹潮汐</span></h3>
+              <p class="plate-desc">冷色夜景：方块搭成门框，两只自发光球体与两盏点光对撞，湿地面接住青与品红的反射。</p>
+              <p class="plate-meta">960×540 · 18 entities · 7 materials</p>
+              <p class="plate-tech">灯光：point cyan 340000 · point magenta 230000 · directional moon_key 3600<br>材质：cyan_glow / magenta_glow 自发光 · wet_basalt（metallic 0.30 / roughness 0.26）· black_glass</p>
+              <p class="plate-links"><a class="text-link" href="scenes/neon-tidal.json">scenes/neon-tidal.json</a><span class="zoom-hint">点击画面放大 <span aria-hidden="true">↗</span></span></p>
+            </figcaption>
+          </figure>
+
+          <figure class="plate" data-plate data-reveal>
+            <a class="plate-img" href="scenes/daylight-study.png" data-lightbox data-title="Daylight Study" data-cn="日光习作" data-desc="高调棚拍式构图：朱红哑光球落在粉笔色台座，墨色高塔、钴蓝方块与拉丝金属球构成三角关系；硬朗暖日光与冷色补光拉开阴影。" data-meta="960 × 540 · 11 entities · 7 materials · revision 0">
+              <img src="scenes/daylight-study.png" width="960" height="540" alt="Daylight Study 渲染图：浅奶油色背景前，朱红球体放在白色台座上，左边是深色高塔，右边是钴蓝方块与金属小球。" loading="lazy" decoding="async">
+            </a>
+            <figcaption>
+              <p class="plate-idx">04C · HIGH-KEY DAYLIGHT</p>
+              <h3>Daylight Study <span class="cn">日光习作</span></h3>
+              <p class="plate-desc">高调棚拍：朱红哑光球、墨色高塔、钴蓝方块、拉丝金属球，用硬暖日光与冷色补光拉开长阴影。</p>
+              <p class="plate-meta">960×540 · 11 entities · 7 materials</p>
+              <p class="plate-tech">灯光：directional sun_key 7600 · directional sky_fill 1900<br>材质：vermilion 哑光 · cobalt · ink · chalk · brushed（metallic 0.85 / roughness 0.30）</p>
+              <p class="plate-links"><a class="text-link" href="scenes/daylight-study.json">scenes/daylight-study.json</a><span class="zoom-hint">点击画面放大 <span aria-hidden="true">↗</span></span></p>
+            </figcaption>
+          </figure>
+        </div>
+
+        <article class="study" id="daylight-to-dusk" aria-labelledby="study-title" data-reveal>
+          <header class="study-head">
+            <p class="chapter"><span class="chapter-idx">04D</span><span aria-hidden="true">/</span><span class="chapter-name">Lighting pass · 手写批</span></p>
+            <h3 id="study-title">Daylight → Dusk <span class="cn">同一个场景，换一套光。</span></h3>
+            <p class="intro">对 <code>daylight-study.json</code> 跑一条 6-op 手写批：太阳压低变橙、天光转冷、整组 7 个材质换成暮色调、spawn 一个暖色点光。无模型参与；JSON 与批都在仓库里。</p>
+          </header>
+
+          <div class="demo-grid">
+            <figure class="viewer" data-viewer data-mode="split">
+              <div class="viewer-top">
+                <div class="seg" role="group" aria-label="Daylight to Dusk 的对比模式">
+                  <button type="button" class="seg-btn" data-mode="before" aria-pressed="false">Before</button>
+                  <button type="button" class="seg-btn is-active" data-mode="split" aria-pressed="true">Split</button>
+                  <button type="button" class="seg-btn" data-mode="after" aria-pressed="false">After</button>
+                  <button type="button" class="seg-btn" data-mode="diff" aria-pressed="false">Diff</button>
+                </div>
+                <p class="viewer-readout" aria-hidden="true" data-readout>SPLIT · 50 / 50</p>
+              </div>
+              <div class="stage" data-stage style="--pos: 50">
+                <img class="layer layer-before" src="daylight-to-dusk/before.png" width="960" height="540" alt="Daylight Study 的白天版本：浅奶油色背景，暖色日光下的朱红球体与深色高塔。" loading="lazy" decoding="async">
+                <img class="layer layer-after" src="daylight-to-dusk/after.png" width="960" height="540" alt="Daylight Study 的黄昏版本：低角度橙红阳光与长阴影，画面整体变成暗红暮色。" loading="lazy" decoding="async">
+                <img class="layer layer-diff" src="daylight-to-dusk/diff.png" width="960" height="540" alt="Daylight to Dusk 的差异图：全画面橙色高亮，因为整体调色让几乎所有像素都发生了变化。" loading="lazy" decoding="async">
+                <span class="seam" aria-hidden="true"></span>
+              </div>
+              <div class="viewer-controls">
+                <label class="sr-only" for="range-dusk">Daylight 与 Dusk 的分割位置</label>
+                <input class="range" id="range-dusk" type="range" min="0" max="100" step="1" value="50" data-range style="--fill: 50%">
+                <span class="viewer-hint">拖动画面或滑块；聚焦后按 ← →</span>
+              </div>
+              <figcaption class="viewer-caption">Before：demos/scenes/daylight-study.png · After：demos/daylight-to-dusk/after.png · Diff：阈值 8，960 × 540</figcaption>
+            </figure>
+
+            <aside class="demo-side" aria-label="Daylight to Dusk 数据">
+              <dl class="stat-grid">
+                <div><dt>changed pixels</dt><dd>518,070 <small>/ 518,400</small></dd></div>
+                <div><dt>changed ratio</dt><dd>99.94%</dd></div>
+                <div><dt>mean abs error</dt><dd>116.83</dd></div>
+                <div><dt>max abs error</dt><dd>240</dd></div>
+                <div><dt>diff bbox</dt><dd>960 × 540 <small>@ 0, 0</small></dd></div>
+                <div><dt>threshold</dt><dd>8</dd></div>
+                <div><dt>ops</dt><dd>6</dd></div>
+                <div><dt>revision</dt><dd>0 → 1</dd></div>
+              </dl>
+
+              <div class="changed">
+                <p class="mini-label">Changed</p>
+                <ul class="tags">
+                  <li class="tag">~ settings</li>
+                  <li class="tag is-add">+ entity dusk_lamp</li>
+                  <li class="tag">~ entity sun_key</li>
+                  <li class="tag">~ entity sky_fill</li>
+                  <li class="tag">~ material ×7</li>
+                </ul>
+              </div>
+
+              <details class="fold">
+                <summary>6 个 ops 与复现命令</summary>
+                <div class="fold-body">
+                  <ol class="ops-list">
+                    <li><span class="op-i">01</span><span class="op-k">set</span><span class="op-v">settings.clear_color → [0.075, 0.065, 0.11]</span></li>
+                    <li><span class="op-i">02</span><span class="op-k">set</span><span class="op-v">sun_key.rotation → [-22, -58, 0]</span></li>
+                    <li><span class="op-i">03</span><span class="op-k">set_light</span><span class="op-v">sun_key → [1.0, 0.5, 0.25] · 4200</span></li>
+                    <li><span class="op-i">04</span><span class="op-k">set_light</span><span class="op-v">sky_fill → [0.3, 0.36, 0.8] · 900</span></li>
+                    <li><span class="op-i">05</span><span class="op-k">set</span><span class="op-v">materials · 7 个材质换暮色调</span></li>
+                    <li><span class="op-i">06</span><span class="op-k">spawn</span><span class="op-v">dusk_lamp · point light</span></li>
+                  </ol>
+                  <div class="code-wrap">
+                    <div class="code-head"><span class="code-label">PowerShell · 一行 apply</span><button class="copy-btn" type="button" data-copy>复制</button></div>
+                    <pre tabindex="0"><code>Copy-Item demos\daylight-to-dusk\before.json out\repro\dusk.json
+.\target\debug\nx.exe apply out\repro\dusk.json --batch demos\batches\daylight-to-dusk-batch.json --write --json</code></pre>
+                  </div>
+                  <p class="links-row"><a class="text-link" href="batches/daylight-to-dusk-batch.json">batches/daylight-to-dusk-batch.json</a><a class="text-link" href="daylight-to-dusk/metrics.json">daylight-to-dusk/metrics.json</a><a class="text-link" href="daylight-to-dusk/after.json">daylight-to-dusk/after.json</a></p>
+                </div>
+              </details>
+            </aside>
+          </div>
+        </article>
+      </div>
+    </section>
+
+    <!-- 05 · HISTORY STORY -->
+    <section class="section" id="history" aria-labelledby="history-title">
+      <div class="section-inner">
+        <header class="section-head" data-reveal>
+          <p class="chapter"><span class="chapter-idx">05</span><span aria-hidden="true">/</span><span class="chapter-name">History story · Studio 真实截图</span></p>
+          <h2 id="history-title">一次改动的完整寿命。</h2>
+          <p class="intro">来自 Studio v2 的一次端到端运行：离线 mock planner 生成 <code>apply</code> 批，真实 <code>nx-studio-server</code> 后端负责校验、渲染、撤销、检查点、恢复与重做。5 张截图由 headless Chrome 在 1424×805 下截取。注意：这条时间线是 mock planner，不是真实 DeepSeek；真实模型的两条运行在 01 与 02。</p>
+          <p class="story-source"><span class="stamp">Mock planner + real backend</span><span class="story-source-note">2026-12-17 · nx-studio-server v2 · 截图与状态记录：<a class="text-link" href="history/e2e-result.json">history/e2e-result.json</a></span></p>
+        </header>
+
+        <div class="story" data-story data-reveal>
+          <div class="story-tabs" role="tablist" aria-label="Studio 历史故事分镜">
+            <button type="button" class="story-tab" role="tab" id="story-tab-pending" aria-controls="story-panel-pending" aria-selected="true" tabindex="0" data-story-tab="pending">
+              <span class="t-no">01</span><span class="t-name">Pending</span><span class="t-cn">待审核</span>
+            </button>
+            <button type="button" class="story-tab" role="tab" id="story-tab-accepted" aria-controls="story-panel-accepted" aria-selected="false" tabindex="-1" data-story-tab="accepted">
+              <span class="t-no">02</span><span class="t-name">Accepted</span><span class="t-cn">已接受</span>
+            </button>
+            <button type="button" class="story-tab" role="tab" id="story-tab-checkpoint" aria-controls="story-panel-checkpoint" aria-selected="false" tabindex="-1" data-story-tab="checkpoint">
+              <span class="t-no">03</span><span class="t-name">Checkpoint</span><span class="t-cn">检查点</span>
+            </button>
+            <button type="button" class="story-tab" role="tab" id="story-tab-restored" aria-controls="story-panel-restored" aria-selected="false" tabindex="-1" data-story-tab="restored">
+              <span class="t-no">04</span><span class="t-name">Restored</span><span class="t-cn">已恢复</span>
+            </button>
+            <button type="button" class="story-tab" role="tab" id="story-tab-final" aria-controls="story-panel-final" aria-selected="false" tabindex="-1" data-story-tab="final">
+              <span class="t-no">05</span><span class="t-name">Final</span><span class="t-cn">最终态</span>
+            </button>
+          </div>
+
+          <div class="story-panel" role="tabpanel" id="story-panel-pending" aria-labelledby="story-tab-pending" data-story-panel="pending">
+            <figure class="story-shot">
+              <img src="history/e2e-pending.png" width="1424" height="805" alt="Studio v2 待审核界面截图：左侧 viewport 仍是 before 画面，右侧审核区列出 3 个操作与 before / after / diff 缩略图。" loading="lazy" decoding="async">
+              <figcaption>e2e-pending.png · headless Chrome · 1424 × 805</figcaption>
+            </figure>
+            <div class="story-copy">
+              <h3>先看 diff，再决定。</h3>
+              <p>提示发出后，mock planner 返回 3 个 ops 的 <code>apply</code> 批。审核区展示 ops、受影响的实体与材质、before / after / diff 缩略图；此时场景还没变，revision 仍是 0，界面上只有待审核批次。</p>
+              <p>批里带着 <code>expected_revision 0</code> 与 <code>expected_generation 0</code> 两道 CAS 守卫：只有在场景仍是那个版本时，接受才会成功。</p>
+              <dl class="state-list">
+                <div><dt>revision</dt><dd>0（待审核 1 批）</dd></div>
+                <div><dt>generation</dt><dd>0</dd></div>
+                <div><dt>pending</dt><dd>3 ops · set_light sun · set_material ground · rename hero_cube</dd></div>
+                <div><dt>usage</dt><dd>requests 1 · attempts 1</dd></div>
+              </dl>
+            </div>
+          </div>
+
+          <div class="story-panel" role="tabpanel" id="story-panel-accepted" aria-labelledby="story-tab-accepted" data-story-panel="accepted" hidden>
+            <figure class="story-shot">
+              <img src="history/e2e-accepted.png" width="1424" height="805" alt="Studio v2 已接受界面截图：viewport 显示暖色 after 画面，审核区显示已接受并应用 revision 1，撤销栈深度变为 1。" loading="lazy" decoding="async">
+              <figcaption>e2e-accepted.png · 3 个 ops 已提交 · 渲染与差异 3035.31 ms</figcaption>
+            </figure>
+            <div class="story-copy">
+              <h3>接受即提交。</h3>
+              <p>点击「接受并应用」，<code>nx_commands::SceneStore</code> 原子提交 3 个 ops：revision 0 → 1，generation 0 → 1。画面切到 After，撤销栈深度变为 1。</p>
+              <p>这次 Studio 运行的像素差异是 74,992 / 230,400 px（32.55%），MAE 10.36，bbox 640×164 @ (0,196)。它来自 mock planner 的另一次运行，和 01 的 CLI live run 不是同一次渲染，数字不可直接横向比较。</p>
+              <dl class="state-list">
+                <div><dt>revision</dt><dd>0 → 1</dd></div>
+                <div><dt>generation</dt><dd>0 → 1</dd></div>
+                <div><dt>applies</dt><dd>1</dd></div>
+                <div><dt>undo depth</dt><dd>0 → 1</dd></div>
+                <div><dt>image diff</dt><dd>74,992 / 230,400 px · 32.55%</dd></div>
+                <div><dt>MAE / bbox</dt><dd>10.36 · 640 × 164 @ (0,196)</dd></div>
+              </dl>
+            </div>
+          </div>
+
+          <div class="story-panel" role="tabpanel" id="story-panel-checkpoint" aria-labelledby="story-tab-checkpoint" data-story-panel="checkpoint" hidden>
+            <figure class="story-shot">
+              <img src="history/e2e-checkpoint.png" width="1424" height="805" alt="Studio v2 检查点截图：历史区出现 e2e-checkpoint（cp-1，rev 0，gen 4），当前场景为撤销后的 rev 0。" loading="lazy" decoding="async">
+              <figcaption>e2e-checkpoint.png · cp-1 · rev 0 · gen 4</figcaption>
+            </figure>
+            <div class="story-copy">
+              <h3>存一个快照，不动历史。</h3>
+              <p>为了测试恢复，测试脚本先 undo → redo → undo，把场景带回 rev 0；期间 generation 已经推进到 4，重做栈可用。随后在界面里创建检查点 cp-1（label: <code>e2e-checkpoint</code>）。</p>
+              <p>checkpoint 只保存当前场景快照，不改变 revision / generation，也不进出 undo / redo 栈。截图里右侧历史区同时保留着撤销记录与新建的 cp-1。</p>
+              <dl class="state-list">
+                <div><dt>revision</dt><dd>0</dd></div>
+                <div><dt>generation</dt><dd>4</dd></div>
+                <div><dt>undo / redo</dt><dd>undo 0 · redo 可重做</dd></div>
+                <div><dt>checkpoints</dt><dd>1 · cp-1 · rev 0 · gen 4</dd></div>
+              </dl>
+            </div>
+          </div>
+
+          <div class="story-panel" role="tabpanel" id="story-panel-restored" aria-labelledby="story-tab-restored" data-story-panel="restored" hidden>
+            <figure class="story-shot">
+              <img src="history/e2e-restored.png" width="1424" height="805" alt="Studio v2 已恢复界面截图：审核区显示已恢复检查点 revision 2，撤销栈 2，恢复计数 1。" loading="lazy" decoding="async">
+              <figcaption>e2e-restored.png · 已恢复检查点 · rev 1 → 2 · gen 5 → 6</figcaption>
+            </figure>
+            <div class="story-copy">
+              <h3>恢复不是倒带。</h3>
+              <p>再次 prompt 并接受后，revision 是 1、generation 是 5。此时从 cp-1 恢复，快照内容被当作一次新提交：revision 1 → 2，generation 5 → 6，恢复本身也进入撤销栈。</p>
+              <p>随后 undo 回到 rev 1 的暖色场景（gen 7），redo 回到恢复后的状态（gen 8）。快照记录的是内容，不是旧的 revision 编号。</p>
+              <dl class="state-list">
+                <div><dt>revision</dt><dd>1 → 2</dd></div>
+                <div><dt>generation</dt><dd>5 → 6</dd></div>
+                <div><dt>restores</dt><dd>1</dd></div>
+                <div><dt>undo depth</dt><dd>2</dd></div>
+                <div><dt>redo</dt><dd>无</dd></div>
+                <div><dt>随后</dt><dd>undo → rev 1 / gen 7 · redo → rev 2 / gen 8</dd></div>
+              </dl>
+            </div>
+          </div>
+
+          <div class="story-panel" role="tabpanel" id="story-panel-final" aria-labelledby="story-tab-final" data-story-panel="final" hidden>
+            <figure class="story-shot">
+              <img src="history/e2e-final.png" width="1424" height="805" alt="Studio v2 最终态截图：刷新后 revision 0、generation 10，显示原始场景，检查点仍为 1。" loading="lazy" decoding="async">
+              <figcaption>e2e-final.png · 刷新后 · revision 0 · generation 10</figcaption>
+            </figure>
+            <div class="story-copy">
+              <h3>世界回到原点，历史留下刻度。</h3>
+              <p>测试最后的 undo / redo / undo ×2 后刷新界面：场景回到原始 minimal（rev 0），generation 停在 10；applies 2、undos 5、redos 2、restores 1，cp-1 仍在，重做栈仍可用。</p>
+              <p>revision 的数值可以因 undo 回退，generation 却只增不退：这样旧 revision 即使重新出现，也无法让过期批次通过 CAS。</p>
+              <dl class="state-list">
+                <div><dt>revision</dt><dd>0</dd></div>
+                <div><dt>generation</dt><dd>10</dd></div>
+                <div><dt>counters</dt><dd>applies 2 · undos 5 · redos 2 · restores 1</dd></div>
+                <div><dt>checkpoints</dt><dd>1 · cp-1</dd></div>
+                <div><dt>redo</dt><dd>可重做</dd></div>
+                <div><dt>usage</dt><dd>requests 2 · attempts 2</dd></div>
+              </dl>
+            </div>
+          </div>
+        </div>
+
+        <dl class="semantics" aria-label="历史语义定义">
+          <div><dt>undo</dt><dd>回到上一个快照。revision 数值可以回退，generation 仍然 +1，旧批次不会复活。</dd></div>
+          <div><dt>redo</dt><dd>重做被撤销的一步。revision 再前进，generation 继续 +1。</dd></div>
+          <div><dt>checkpoint</dt><dd>保存当前场景快照（容量 64，FIFO）。不改变 revision / generation / undo / redo。</dd></div>
+          <div><dt>restore</dt><dd>把检查点内容作为一次新提交恢复：revision 前进 1，generation 前进 1，进入 undo 栈。</dd></div>
+        </dl>
+        <p class="story-footnote">撤销 / 重做栈上限 128 · 检查点上限 64（FIFO） · 语义与数字来自 nx_commands、Studio 状态与 e2e-result.json。</p>
+
+        <aside class="studio-note" aria-labelledby="studio-note-title">
+          <figure>
+            <a class="plate-img" href="history/studio-v2-deepseek.png" data-lightbox data-title="Studio v2 · DeepSeek mode" data-cn="DeepSeek 模式首页" data-desc="Studio v2 的 DeepSeek 模式首页：四区布局、模型选择器显示 DeepSeek Flash、顶部 LIVE 标记。这张图只展示界面，历史故事本身来自 mock planner 的 e2e 运行。" data-meta="1440 × 900 · 真实截图 · 未在此画面发起调用">
+              <img src="history/studio-v2-deepseek.png" width="1440" height="900" alt="Studio v2 的 DeepSeek 模式首页截图：四区布局，模型下拉显示 DeepSeek Flash，顶部有 LIVE 标记。" loading="lazy" decoding="async">
+            </a>
+            <figcaption>studio-v2-deepseek.png · 1440 × 900</figcaption>
+          </figure>
+          <div>
+            <p class="mini-label">Real DeepSeek mode · UI only</p>
+            <h3 id="studio-note-title">同一个 Studio，接入 DeepSeek 的样子。</h3>
+            <p>这是 Studio v2 的 DeepSeek 模式首页截图：模型下拉里是 DeepSeek Flash，顶部有 LIVE 标记。它只说明真实模型模式下的界面形态；上面 5 张历史分镜来自 mock planner 的 e2e 运行，两者不要混在一起读。</p>
+            <p class="links-row"><a class="text-link" href="history/studio-v2-deepseek.png">history/studio-v2-deepseek.png</a><a class="text-link" href="https://github.com/WmjXiaoJun/nx-engine" target="_blank" rel="noopener">GitHub repo ↗</a></p>
+          </div>
+        </aside>
+      </div>
+    </section>
+
+    <!-- 06 · REPRODUCE & DATA NOTES -->
+    <section class="section" id="reproduce" aria-labelledby="reproduce-title">
+      <div class="section-inner">
+        <header class="section-head" data-reveal>
+          <p class="chapter"><span class="chapter-idx">06</span><span aria-hidden="true">/</span><span class="chapter-name">Reproduce &amp; data notes</span></p>
+          <h2 id="reproduce-title">每个数字，都能重跑。</h2>
+          <p class="intro">所有 demo 都能从仓库里的 JSON 与命令重跑。下面给出入口；更完整的步骤、文件清单与说明在 <a class="text-link" href="README.md">demos/README.md</a>。命令默认在 <code>engine\</code> 目录、PowerShell 下执行，用的是已经构建好的 debug 二进制。</p>
+        </header>
+
+        <div class="repro-grid">
+          <div class="repro-col">
+            <h3 class="repro-h">A · 验证并渲染一个场景</h3>
+            <div class="code-wrap">
+              <div class="code-head"><span class="code-label">PowerShell · validate + render</span><button class="copy-btn" type="button" data-copy>复制</button></div>
+              <pre tabindex="0"><code>.\target\debug\nx.exe validate demos\scenes\amber-atelier.json
+.\target\debug\nx_render_scene.exe demos\scenes\amber-atelier.json demos\scenes\amber-atelier.png</code></pre>
+            </div>
+
+            <h3 class="repro-h">B · 手写批：apply → render → diff</h3>
+            <div class="code-wrap">
+              <div class="code-head"><span class="code-label">PowerShell · Direct edit · 输出到 out\repro</span><button class="copy-btn" type="button" data-copy>复制</button></div>
+              <pre tabindex="0"><code>New-Item -ItemType Directory -Force out\repro | Out-Null
+Copy-Item demos\direct-edit\before.json out\repro\direct.json
+.\target\debug\nx_render_scene.exe out\repro\direct.json out\repro\before.png
+.\target\debug\nx.exe apply out\repro\direct.json --batch demos\batches\direct-edit-batch.json --write --json
+.\target\debug\nx_render_scene.exe out\repro\direct.json out\repro\after.png
+.\target\debug\nx_image_diff.exe out\repro\before.png out\repro\after.png --threshold 8 --out out\repro\diff.png --json</code></pre>
+            </div>
+
+            <h3 class="repro-h">C · 真实 DeepSeek 一轮</h3>
+            <div class="code-wrap">
+              <div class="code-head"><span class="code-label">PowerShell · 会产生真实 API 调用与费用</span><button class="copy-btn" type="button" data-copy>复制</button></div>
+              <pre tabindex="0"><code>$env:DEEPSEEK_API_KEY = "&lt;your DeepSeek key&gt;"
+$env:NX_DEEPSEEK_MODEL = "deepseek-flash"
+.\target\debug\nx_llm_loop_demo.exe --scene examples\nx\minimal_scene.json `
+  --request "Make the scene feel warm: warm the sunlight, warm the ground, and rename the hero cube to Ember Cube." `
+  --out-dir out\repro\warm</code></pre>
+            </div>
+            <p class="repro-note">Cool Makeover 把模型换成 <code>deepseek-v4-pro</code>、请求换成它的 prompt、输出目录改成 <code>out\repro\cool</code>。模型可能返回不同的 ops 与数字；真实调用请使用自己的 key，且不要把 key 写进仓库。</p>
+
+            <h3 class="repro-h">D · Studio 历史故事</h3>
+            <div class="code-wrap">
+              <div class="code-head"><span class="code-label">PowerShell · mock 模式 + 真实后端 + headless Chrome</span><button class="copy-btn" type="button" data-copy>复制</button></div>
+              <pre tabindex="0"><code>.\start-studio.ps1 -NoKey -NoBrowser -Port 4184
+node crates\nx_studio_server\scripts\browser-e2e.mjs http://127.0.0.1:4184
+.\start-studio.ps1 -Stop</code></pre>
+            </div>
+            <p class="repro-note">e2e 需要一台上线即全新的 mock 模式服务；默认截图输出到 <code>out/studio/verify/</code>。想在 Studio 里玩这些原创场景：<code>.\start-studio.ps1 -NoKey -Scene demos\scenes\amber-atelier.json</code>（mock planner 的固定 warm 批只适用于 minimal 系列场景，原创场景用来看或直接编辑）。</p>
+          </div>
+
+          <aside class="notes" aria-labelledby="notes-title">
+            <h3 id="notes-title" class="repro-h">数据与诚实说明</h3>
+            <ol class="notes-list">
+              <li><strong>所有位图都是真实渲染。</strong><code>nx_render_scene</code>（nx_bevy_render / wgpu，debug 构建）输出 PNG；<code>diff.png</code> 是 <code>nx_image_diff</code> 的输出。没有 AI 生成图、没有手绘占位、没有后期处理。</li>
+              <li><strong>Live edits。</strong>2026-12-17 两次真实的 DeepSeek API 运行，各 1 次调用（attempts = 1）：<code>deepseek-flash</code> 做暖光，<code>deepseek-v4-pro</code> 做冷色。API key 来自本机 DSH 凭据，只进入进程环境，没有写入仓库或页面；本页不含 key、token usage 与费用。</li>
+              <li><strong>Direct edit / 原创场景 / Dusk。</strong>0 次 LLM 调用，纯手写场景 JSON 与 ops 批；批、场景与命令都在仓库里。</li>
+              <li><strong>History Story。</strong>Studio v2 的 e2e 运行：mock planner + 真实后端，截图来自 headless Chrome。它不是真实 DeepSeek 的输出；其像素数字来自那次 Studio 运行，与 01 / 02 的 CLI run 不可横向比较。</li>
+              <li><strong>指标口径。</strong><code>threshold 8</code> 表示逐通道绝对误差超过 8 才计为 changed；MAE 是全部像素的平均绝对误差；bbox 是 changed 像素的包围盒。所有数值保留自对应工具的输出，页面只做四舍五入展示。</li>
+              <li><strong>限制。</strong>静态渲染，没有实时 3D / 动画；几何只有 cube / sphere / plane；没有贴图、IBL、后处理或 glTF；页面不加载任何外部脚本、字体或 CDN。</li>
+            </ol>
+
+            <h3 class="repro-h">档案</h3>
+            <ul class="file-list">
+              <li><a class="text-link" href="live-warm/result.json">live-warm/result.json</a><span>DeepSeek Flash 运行摘要</span></li>
+              <li><a class="text-link" href="live-cool/result.json">live-cool/result.json</a><span>DeepSeek V4 Pro 运行摘要</span></li>
+              <li><a class="text-link" href="direct-edit/metrics.json">direct-edit/metrics.json</a><span>手写批 + nx_image_diff 输出</span></li>
+              <li><a class="text-link" href="daylight-to-dusk/metrics.json">daylight-to-dusk/metrics.json</a><span>灯光批 + nx_image_diff 输出</span></li>
+              <li><a class="text-link" href="history/e2e-result.json">history/e2e-result.json</a><span>Studio e2e 状态与检查项</span></li>
+              <li><a class="text-link" href="README.md">README.md</a><span>复现步骤、文件清单与说明</span></li>
+            </ul>
+
+            <div class="preview-note">
+              <p class="mini-label">Local preview</p>
+              <p>直接双击 <code>demos/index.html</code>，或在 <code>engine\demos</code> 下运行：</p>
+              <pre tabindex="0"><code>python -m http.server 8000</code></pre>
+              <p>然后打开 <code>http://127.0.0.1:8000/</code>。所有资源都用相对路径；之后整个 <code>demos/</code> 会作为 GitHub Pages 的站点根。</p>
+            </div>
+          </aside>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <footer class="footer">
+    <div class="footer-inner">
+      <div class="footer-brand">
+        <span class="brand-mark" aria-hidden="true">NX</span>
+        <p><strong>NX</strong> · LLM-native engine<br><span>Bevy / wgpu · Rust</span></p>
+      </div>
+      <p class="footer-note">Demo gallery 由引擎自己的输出拼成：真实 DeepSeek 改场景、手写 ops、原创离线场景，以及 Studio 的一次完整历史。页面零外部依赖，没有 CDN、外部字体或统计脚本。</p>
+      <div class="footer-links">
+        <a href="https://github.com/WmjXiaoJun/nx-engine" target="_blank" rel="noopener">GitHub repo <span aria-hidden="true">↗</span></a>
+        <a href="https://wmjxiaojun.github.io/nx-engine/" target="_blank" rel="noopener">GitHub Pages <span aria-hidden="true">↗</span></a>
+        <a href="#top">回到顶部 <span aria-hidden="true">↑</span></a>
+      </div>
+    </div>
+    <div class="footer-base">
+      <p>NX · LLM-native engine · Bevy / wgpu</p>
+      <p>所有画面均为引擎实际渲染 · 2026</p>
+    </div>
+  </footer>
+
+  <dialog class="lightbox" id="lightbox" aria-labelledby="lightbox-title">
+    <div class="lightbox-inner">
+      <button type="button" class="lightbox-close" data-lightbox-close aria-label="关闭大图">×</button>
+      <figure>
+        <img id="lightbox-img" src="data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7" width="960" height="540" alt="">
+        <figcaption>
+          <h3 id="lightbox-title">Scene preview</h3>
+          <p id="lightbox-desc"></p>
+          <p class="mini-label" id="lightbox-meta"></p>
+        </figcaption>
+      </figure>
+    </div>
+  </dialog>
+
+  <noscript>
+    <p class="noscript-note">对比滑块、历史分镜切换与放大查看需要 JavaScript；所有图片、文字与数字仍可直接阅读。</p>
+  </noscript>
+
+  <script src="app.js" defer></script>
+</body>
+</html>

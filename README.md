@@ -1,0 +1,373 @@
+# NX Demo Gallery
+
+**NX · LLM-native engine 的公开展示页。** 一句话进，受校验的原子操作出；真渲染，像素级 diff，可撤销，可重放。
+
+- 在线演示（GitHub Pages）：<https://wmjxiaojun.github.io/nx-engine/>
+- 仓库：<https://github.com/WmjXiaoJun/nx-engine>
+- 本目录就是未来的 **GitHub Pages 站点根**。所有资源引用都是相对路径（没有前导 `/`），可把整个 `demos/` 的内容直接复制到 Pages 分支根目录。
+
+> **所有位图都是引擎实际渲染的。** 场景 PNG 来自 `nx_render_scene`（`nx_bevy_render` / wgpu，debug 构建）；`diff.png` 来自 `nx_image_diff`。没有 AI 生成图片、没有手绘占位、没有后期处理。Studio 截图来自真实 `nx-studio-server` + headless Chrome。
+
+---
+
+## 1. Demo 一览
+
+| # | Demo | 参与方式 | 模型 / 运行 | 关键真实数据 | 素材 |
+|---|---|---|---|---|---|
+| 01 | **Warm Edit** 暖光改造 | 真实 LLM 工具循环 | `deepseek-flash` · attempts 1 | 74,263 / 230,400 px（32.23%），MAE 7.87，bbox 640×160 @ y 200 | `live-warm/` |
+| 02 | **Cool Makeover** 冷色换装 | 真实 LLM 工具循环 | `deepseek-v4-pro` · attempts 1 | 77,490 / 230,400 px（33.63%），MAE 7.75，bbox 640×164 @ y 196 | `live-cool/` |
+| 03 | **Tidal Shift** 冷潮改版 | 手写 7 ops 批，无 LLM | `nx apply`，expected_revision 0 | 84,474 / 230,400 px（36.66%），MAE 18.36，bbox 640×164 @ y 196 | `direct-edit/`、`batches/direct-edit-batch.json` |
+| 04 | **原创场景** Amber Atelier / Neon Tidal / Daylight Study | 离线原创，无 LLM | `nx validate` + `nx_render_scene` | 960×540，分别为 13/8、18/7、11/7 entities/materials | `scenes/` |
+| 04D | **Daylight → Dusk** 灯光研究 | 手写 6 ops 批，无 LLM | `nx apply`，expected_revision 0 | 518,070 / 518,400 px（99.94%），MAE 116.83，全画面 | `daylight-to-dusk/`、`batches/daylight-to-dusk-batch.json` |
+| 05 | **History Story** 一次改动的完整寿命 | Studio e2e，mock planner + 真实后端 | headless Chrome，5 张分镜 | rev 0 → 1 → … → 0，gen 0 → 10，applies 2 / undos 5 / redos 2 / restores 1 | `history/` |
+| 06 | **Reproduce & data notes** | 页面附录 | 全部可重跑 | 命令入口、数据口径与档案链接 | 本 README |
+| 07 | **Orbit Showcase**（Studio 交互式运行时预览） | 不在此静态页内；用 Studio 播放 | `.\start-studio.ps1 -Scene demos\scenes\orbit-showcase.json` | 640×360，fps 8 / 2s → **16 帧**；orbit 相机 + 自转 cube + 绕场 sphere/ice/lantern；烘焙 ~4.3–4.7s | `scenes/orbit-showcase.json` |
+| 08 | **Pattern Gallery**（新几何 + 程序化图案 + unlit） | 静态渲染（也可在 Studio 编辑） | `nx_render_scene`；`.\start-studio.ps1 -Scene demos\scenes\pattern-gallery.json` | 960×540，12 实体/7 材质；checker/stripes/grid/dots 图案、cylinder/cone/torus/capsule、unlit 方块、chrome 球 | `scenes/pattern-gallery.{json,png}` |
+
+页面顺序：Hero → 数字一览 → `01 + 02` Live edits → `03` Direct edit → `04` Original scenes（含 04D）→ `05` History story → `06` Reproduce & data notes → Footer。
+
+> **运行时 demo（交互式）**：`scenes/orbit-showcase.json` 带可选的 `runtime` 与实体 `motion`（spin / orbit）。
+> 运行 `.\start-studio.ps1 -Scene demos\scenes\orbit-showcase.json` 后点 **播放 / 暂停 / 单步 / 重置**；
+> 这是 P2-1 的**烘焙帧运行时预览**（16 帧 640×360，约 4.3–4.7s 预渲染，不是实时 60fps 模拟）。
+> 详见 `docs/nx/P2_1_RUNTIME_REPORT.md`、`docs/rfcs/0006-runtime-preview.md` 与截图 `docs/nx/screenshots/studio-runtime-orbit.png`。
+
+> **表现层 demo（P2-2 起步）**：`scenes/pattern-gallery.json` 用引擎内生成的 256² 程序化纹理与 4 种新 primitive 渲染（`demos/scenes/pattern-gallery.png`）。
+> 在 Studio 打开后可在「材质 → PATTERN / UNLIT」改图案/颜色/scale，或添加 圆柱/圆锥/圆环/胶囊 后应用看 After；详见 `docs/nx/P2_2_REPORT.md`、`docs/rfcs/0007-materials-and-primitives.md` 与 `docs/nx/screenshots/pattern-gallery*.png`。
+
+---
+
+## 2. 每个 demo 是什么
+
+### 01 · Warm Edit（真实 DeepSeek Flash）
+
+- **Prompt**（2026-12-17）：
+
+  > Make the scene feel warm: warm the sunlight, warm the ground, and rename the hero cube to Ember Cube.
+
+- **过程**：`nx_llm_loop_demo` 把 `examples/nx/minimal_scene.json` 和 `apply` 工具描述发给 DeepSeek；模型返回一次工具调用，批被 `nx_commands::SceneStore` 校验并提交（revision 0 → 1），随后渲染 before / after 并用 `nx_image_diff` 计量。`attempts = 1`，`visual_change = true`。
+- **实际改动**（`scene_after.json` 对照 `minimal_scene.json`）：
+  - `sun.color`：`[1.0, 0.93, 0.84]` → `[1.0, 0.72, 0.45]`（强度仍为 10000）
+  - `ground.base_color`：`[0.22, 0.24, 0.22]` → `[0.34, 0.27, 0.18]`
+  - `hero_cube.name`：`Hero Cube` → `Ember Cube`
+- **Changed**：entities `hero_cube`, `sun`；materials `ground`；settings 未变。
+- **指标**（`live-warm/result.json`，`threshold = 8`）：changed 74,263 / 230,400（32.23%），MAE 7.87，max abs error 108，bbox 640×160 @ (0, 200)。
+- **素材**：`live-warm/before.png`、`after.png`、`diff.png`、`result.json`、`scene_after.json`、`run.out.txt`、`run.err.txt`（原始素材，未修改）。
+
+### 02 · Cool Makeover（真实 DeepSeek V4 Pro）
+
+- **Prompt**（2026-12-17）：
+
+  > Give the scene a cool, frosty look: make the sunlight icy blue, make the ground cold steel, and rename the hero cube to Frost Cube.
+
+- **实际改动**：
+  - `sun.color`：`[1.0, 0.93, 0.84]` → `[0.45, 0.7, 1.0]`（强度不变）
+  - `ground.mesh.material`：`ground` → `steel`（“冷钢地面”是让地面实体改引用钢材质量，材质表本身未变）
+  - `hero_cube.name`：`Hero Cube` → `Frost Cube`
+- **Changed**：entities `ground`, `hero_cube`, `sun`；没有 changed material；settings 未变。
+- **指标**：changed 77,490 / 230,400（33.63%），MAE 7.75，max abs error 130，bbox 640×164 @ (0, 196)。
+- **素材**：`live-cool/`（结构同 `live-warm/`）。
+
+> 两次 Live 运行各只发起 **1 次真实 DeepSeek API 调用**（`attempts = 1`），失败重试 0 次。API key 来自本机 DSH 凭据，只进入进程环境，没有写进仓库、页面或截图。
+
+### 03 · Tidal Shift（手写 ops，无 LLM）
+
+- 起点是 `examples/nx/minimal_scene.json` 的副本 `direct-edit/before.json`。
+- 批：`batches/direct-edit-batch.json`，`expected_revision: 0`，**7 个 ops**：
+  1. `set` 整个 `materials` 映射（ground / red_metal / steel 改值，新增 `glacier`）
+  2. `spawn` `tide_orb`（glacier 高光球，位置 `[0.65, 0.66, 0.5]`，scale 1.32）
+  3. `spawn` `lantern`（暖色 point light，intensity 115000，range 9）
+  4. `set_transform` `hero_cube` → translation `[-1.0, 0.55, 0.1]`，rotation `[0, -20, 0]`，scale `[1.1, 1.1, 1.1]`
+  5. `set_transform` `steel_sphere` → translation `[2.12, 0.55, 0.1]`，scale `[1.05, 1.05, 1.05]`
+  6. `set_light` `sun` → color `[0.48, 0.7, 1.0]`，intensity 10500
+  7. `rename` `hero_cube` → `Tide Cube`
+- 结果：revision 0 → 1；entities 5 → 7，materials 3 → 4；settings 未变。
+- **Changed**：added entities `lantern`, `tide_orb`；changed entities `hero_cube`, `steel_sphere`, `sun`；added material `glacier`；changed materials `ground`, `red_metal`, `steel`。
+- **指标**：changed 84,474 / 230,400（36.66%），MAE 18.36，max abs error 242，bbox 640×164 @ (0, 196)。
+- **素材**：`direct-edit/before.json`（minimal 副本）、`after.json`（rev 1）、`before.png`、`after.png`、`diff.png`、`metrics.json`、`apply.json`（`nx apply --json` 原始输出）、`diff.json`（`nx_image_diff --json` 原始输出）、`scene-diff.json`。
+
+### 04 · 原创场景（离线，无 LLM）
+
+三个 960×540 场景，只用当前引擎能力：cube / sphere / plane、PBR 材质（base_color / metallic / roughness / emissive）、directional / point 灯光、透视相机、`settings.clear_color`。全部通过 `nx validate`，PNG 由 `nx_render_scene` 渲染。
+
+| 文件 | 风格 | 构成 | entities / materials | 灯光 |
+|---|---|---|---|---|
+| `scenes/amber-atelier.json` | Amber Atelier · 琥珀工作室，暖色静物 | 蜂蜜色球体 + 青铜方碑 + 余烬珠 + 铬球 + 玄武岩台座 | 13 / 8 | directional key 6000 · point ember_fill 85000（range 9）· directional cool rim 1800 |
+| `scenes/neon-tidal.json` | Neon Tidal · 霓虹潮汐，冷色夜景 | 三块巨石门框 + 青/品红自发光球 + 霓虹管 + 湿玄武岩地面 | 18 / 7 | point cyan 340000（range 11）· point magenta 230000（range 10）· directional moon_key 3600 |
+| `scenes/daylight-study.json` | Daylight Study · 日光习作，高调棚拍 | 朱红哑光球 + 粉笔色台座 + 墨色高塔 + 钴蓝方块 + 拉丝金属球 | 11 / 7 | directional sun_key 7600 · directional sky_fill 1900 |
+
+- 材质亮点：`honey`（metallic 0.32 / roughness 0.16 / emissive）、`chrome`（0.95 / 0.16）、`ember`（emissive 3.2, 1.05, 0.28）、`cyan_glow` / `magenta_glow`（emissive）、`wet_basalt`（metallic 0.30 / roughness 0.26）、`brushed`（metallic 0.85 / roughness 0.30）。
+- 灯光上限 / 约束只用了现有 schema 的字段；没有新增引擎能力。
+
+#### 04D · Daylight → Dusk（手写批，无 LLM）
+
+- 对 `scenes/daylight-study.json` 的副本 `daylight-to-dusk/before.json` 跑 `batches/daylight-to-dusk-batch.json`（`expected_revision: 0`，**6 个 ops**）：改 `settings.clear_color`、压低太阳角度、太阳转橙（4200）、天光转冷（900）、整组 7 个材质换暮色调、`spawn` 暖色点光 `dusk_lamp`。
+- 结果：revision 0 → 1；entities 11 → 12；settings changed；changed entities `sky_fill`, `sun_key`；changed materials `backdrop`, `brushed`, `chalk`, `cobalt`, `ink`, `sand`, `vermilion`。
+- **指标**：518,070 / 518,400 px（99.94%），MAE 116.83，max abs error 240，bbox 960×540（全画面）。
+- 说明：全画面调色让几乎所有像素都变了，所以 changed ratio 接近 100%，这是预期值。
+- **素材**：`daylight-to-dusk/` 的 `before.json` / `after.json` / `before.png` / `after.png` / `diff.png` / `metrics.json` / `apply.json` / `diff.json`。
+
+### 05 · History Story（Studio v2 真实 e2e 截图）
+
+- **来源**：Studio v2 的 e2e 运行，**mock planner + 真实 `nx-studio-server` 后端**，headless Chrome，1424×805 截图。运行于 2026-12-17 20:23（+08；服务日志 `started_at: 2026-12-17T12:23:45Z`），端口 4184。
+- **不是真实 DeepSeek 截图**。真实 DeepSeek 的两条运行是 01 与 02；`history/studio-v2-deepseek.png` 是 Studio v2 的 DeepSeek 模式首页（真实截图，1440×900），只说明界面形态。
+- **故事线**（页面可切换 5 个分镜）：
+  1. `e2e-pending.png` 待审核：3 个 ops 的 `apply` 批待审；rev 0、gen 0；`expected_revision 0` + `expected_generation 0`；场景尚未改变。
+  2. `e2e-accepted.png` 已接受：rev 0 → 1，gen 0 → 1，applies 1；像素差异 74,992 / 230,400（32.55%），MAE 10.36，bbox 640×164 @ (0, 196)；undo 深度 1。
+  3. `e2e-checkpoint.png` 检查点：undo → redo → undo 后 rev 0 / gen 4，创建 `cp-1`（label `e2e-checkpoint`，rev 0 / gen 4）；checkpoint 不改变 rev / gen / undo / redo。
+  4. `e2e-restored.png` 已恢复：第二次 prompt 接受后 rev 1 / gen 5；从 `cp-1` 恢复 → rev 2 / gen 6（revision 前进，不是倒带），进入 undo 栈；随后 undo → rev 1 / gen 7，redo → rev 2 / gen 8。
+  5. `e2e-final.png` 最终态：undo / redo / undo ×2 后刷新：rev 0 / gen 10；applies 2、undos 5、redos 2、restores 1；`cp-1` 仍在，redo 可用。
+- **语义**（页面同款）：
+  - `undo`：回到上一个快照；revision 数值可回退，generation 仍 +1。
+  - `redo`：重做被撤销的一步；revision 再前进，generation 继续 +1。
+  - `checkpoint`：保存当前场景快照（上限 64，FIFO）；不改变 revision / generation / undo / redo。
+  - `restore`：把检查点内容作为一次新提交恢复；revision +1、generation +1，进入 undo 栈。
+  - undo / redo 栈上限 128。
+- **素材**：`history/e2e-*.png`、`history/studio-v2-deepseek.png`、`history/e2e-result.json`（从 `out/studio/verify/` 复制，原文件未动；5 张截图与 result 来自同一次运行，自洽）。`out/studio/verify/` 是临时输出，之后可能被再次运行覆盖；**发布素材以 `demos/history/` 为准**。
+- 注意：这次 Studio e2e 使用的内置 `warm_light` 批（`examples/nx/warm_light_batch.json`）与 01 的真实 DeepSeek 输出数值不同，所以它的像素指标（32.55% / MAE 10.36）与 01（32.23% / 7.87）**不可横向比较**，属于两次独立运行。
+
+---
+
+## 3. 目录 / 文件清单
+
+```text
+engine/demos/
+├─ index.html                 静态画廊（零外部依赖；所有内容与数据都内联在 HTML 中，无 fetch）
+├─ style.css                  单主题深色样式 + 响应式
+├─ app.js                     before/after/diff 滑块、历史分镜、灯箱、复制、导航高亮、入场动画（均可降级）
+├─ README.md                  本文件
+├─ live-warm/                 真实 DeepSeek Flash run（原始素材，只读未改）
+│  ├─ before.png after.png diff.png  result.json  scene_after.json  run.out.txt  run.err.txt
+├─ live-cool/                 真实 DeepSeek V4 Pro run（原始素材，只读未改）
+│  └─ before.png after.png diff.png  result.json  scene_after.json  run.out.txt  run.err.txt
+├─ direct-edit/
+│  ├─ before.json after.json  before.png after.png diff.png
+│  ├─ metrics.json           聚合后的真实数字（来自 apply.json / diff.json）
+│  ├─ apply.json             nx apply --json 原始输出
+│  └─ diff.json scene-diff.json
+├─ batches/
+│  ├─ direct-edit-batch.json          7 ops
+│  └─ daylight-to-dusk-batch.json     6 ops
+├─ scenes/
+│  ├─ amber-atelier.json / .png
+│  ├─ neon-tidal.json / .png
+│  └─ daylight-study.json / .png
+├─ daylight-to-dusk/
+│  ├─ before.json after.json  before.png after.png diff.png
+│  ├─ metrics.json  apply.json  diff.json
+├─ history/
+│  ├─ e2e-pending.png e2e-accepted.png e2e-checkpoint.png e2e-restored.png e2e-final.png
+│  ├─ studio-v2-deepseek.png
+│  └─ e2e-result.json
+└─ verify/
+   ├─ check.mjs               headless Chrome 验收脚本（Node >= 22，零 npm 依赖）
+   ├─ report.json             42 项检查、console / network 结果
+   └─ *.png                   1440×900 与 390×844 截图 + 分章节 / 交互 / 灯箱截图
+```
+
+`metrics.json` 字段：`demo`、`kind`、`date`、`source_scene`、`batch`、`expected_revision`、`ops`、`op_names`、`revision_before/after`、`changed`（来自 apply 输出）、`image_diff`（来自 nx_image_diff 输出）、`renderer`、`diff_tool`、`llm_calls`。每个数字都能在对应的 `apply.json` / `diff.json` / `result.json` 里找到原值。
+
+---
+
+## 4. 复现
+
+### 4.0 前置
+
+在 `engine\` 目录、PowerShell 下执行。默认使用已构建的 debug 二进制：
+
+```text
+target\debug\nx.exe                       (nx_cli)
+target\debug\nx_render_scene.exe          (nx_bevy_render)
+target\debug\nx_image_diff.exe
+target\debug\nx_llm_loop_demo.exe         (nx_demo)
+target\debug\nx-studio-server.exe
+```
+
+若二进制不存在，先构建（debug）：
+
+```powershell
+cargo build -p nx_cli -p nx_bevy_render -p nx_image_diff -p nx_demo
+```
+
+> 仅渲染类 demo 需要可用的 wgpu 适配器。**不要跑 release**。真实 LLM 调用会消耗你的 API 额度。
+
+### 4.1 原创场景：validate + render
+
+```powershell
+.\target\debug\nx.exe validate demos\scenes\amber-atelier.json
+.\target\debug\nx.exe validate demos\scenes\neon-tidal.json
+.\target\debug\nx.exe validate demos\scenes\daylight-study.json
+
+.\target\debug\nx_render_scene.exe demos\scenes\amber-atelier.json  demos\scenes\amber-atelier.png
+.\target\debug\nx_render_scene.exe demos\scenes\neon-tidal.json     demos\scenes\neon-tidal.png
+.\target\debug\nx_render_scene.exe demos\scenes\daylight-study.json demos\scenes\daylight-study.png
+```
+
+本仓库实测：三个场景均 `ok`，分别 13 / 18 / 11 entities、8 / 7 / 7 materials；PNG 960×540；每个渲染约 2–3 秒（`rendered 960x540 scene in 27 frames`）。
+
+### 4.2 Direct edit：apply → render → diff
+
+为避免覆盖已发布素材，先复制到 `out\repro\`：
+
+```powershell
+New-Item -ItemType Directory -Force out\repro | Out-Null
+Copy-Item demos\direct-edit\before.json out\repro\direct.json
+.\target\debug\nx_render_scene.exe out\repro\direct.json out\repro\before.png
+.\target\debug\nx.exe apply out\repro\direct.json --batch demos\batches\direct-edit-batch.json --write --json
+.\target\debug\nx_render_scene.exe out\repro\direct.json out\repro\after.png
+.\target\debug\nx_image_diff.exe out\repro\before.png out\repro\after.png --threshold 8 --out out\repro\diff.png --json
+```
+
+- `nx apply` 应输出 `"applied_ops": 7`、`"revision": 1` 与 `changed`（added entities `lantern`, `tide_orb`；changed entities `hero_cube`, `steel_sphere`, `sun`；added material `glacier`；changed materials `ground`, `red_metal`, `steel`）。
+- `nx_image_diff` 应输出 `changed_pixels: 84474`、`changed_ratio: 0.366640625`、`mean_abs_error: 18.359466145833334`、`max_abs_error: 242`、`bbox {x:0,y:196,width:640,height:164}`、`threshold: 8`。
+- 逐字节对比 `demos\direct-edit\before.json` 与 `minimal_scene.json` 应一致；`after.json` 即发布版本（revision 1）。
+- 交付前已按上述命令在 `out\repro-check` 重跑一遍：生成的 `direct.json` 与 `demos\direct-edit\after.json` SHA-256 一致，`diff.png` 与发布版本逐字节一致，`nx_image_diff` 的 JSON 也与 `direct-edit/diff.json` 相同；dusk 批的 `after.json` 同样逐字节一致。重跑产物已清理。
+
+Daylight → Dusk 同理：
+
+```powershell
+Copy-Item demos\daylight-to-dusk\before.json out\repro\dusk.json
+.\target\debug\nx_render_scene.exe out\repro\dusk.json out\repro\dusk-before.png
+.\target\debug\nx.exe apply out\repro\dusk.json --batch demos\batches\daylight-to-dusk-batch.json --write --json
+.\target\debug\nx_render_scene.exe out\repro\dusk.json out\repro\dusk-after.png
+.\target\debug\nx_image_diff.exe out\repro\dusk-before.png out\repro\dusk-after.png --threshold 8 --out out\repro\dusk-diff.png --json
+```
+
+应得到 `applied_ops: 6`、`changed_pixels: 518070`、`changed_ratio: 0.999363425925926`、`mean_abs_error: 116.82608121141975`。
+
+> 发布时的 `demos\direct-edit\after.json` 与 `demos\daylight-to-dusk\after.json` 就是在 `before.json` 副本上执行上面 `nx apply ... --write` 得到的；`apply.json` / `diff.json` / `scene-diff.json` 是原始 JSON 输出（已规范为 UTF-8）。
+
+### 4.3 Live edits：真实 DeepSeek（花钱、需要 key）
+
+```powershell
+$env:DEEPSEEK_API_KEY = "<your DeepSeek key>"
+$env:NX_DEEPSEEK_MODEL = "deepseek-flash"
+.\target\debug\nx_llm_loop_demo.exe --scene examples\nx\minimal_scene.json `
+  --request "Make the scene feel warm: warm the sunlight, warm the ground, and rename the hero cube to Ember Cube." `
+  --out-dir out\repro\warm
+```
+
+Cool Makeover：
+
+```powershell
+$env:NX_DEEPSEEK_MODEL = "deepseek-v4-pro"
+.\target\debug\nx_llm_loop_demo.exe --scene examples\nx\minimal_scene.json `
+  --request "Give the scene a cool, frosty look: make the sunlight icy blue, make the ground cold steel, and rename the hero cube to Frost Cube." `
+  --out-dir out\repro\cool
+```
+
+- 输出：`before.png` / `after.png` / `diff.png` / `scene_after.json` 落在 `--out-dir`；stdout 有两段 JSON（摘要 + undo 结果），摘要字段与 `live-warm/result.json` 相同。
+- 发布的素材是 2026-12-17 用 `demos/live-warm`、`demos/live-cool` 作为 `--out-dir` 直接写出的（页面与 README 使用发布时的原始 `result.json` 数字）。复现时请用新的输出目录，避免覆盖。
+- **模型可能返回不同的 ops / 数值**；`attempts` 也可能因校验失败而增加。**不要提交 key。** 本页不展示 key、token usage 或费用。
+
+### 4.4 History Story：Studio e2e
+
+需要一台上线即全新的 mock 模式服务（脚本头注释说明 e2e 会改状态，必须重启服务在干净状态上跑）：
+
+```powershell
+.\start-studio.ps1 -NoKey -NoBrowser -Port 4184
+node crates\nx_studio_server\scripts\browser-e2e.mjs http://127.0.0.1:4184
+.\start-studio.ps1 -Stop
+```
+
+- 默认截图与 `e2e-result.json` 输出到 `out/studio/verify/`；发布时把 5 张 `e2e-*.png`、`e2e-result.json` 和 `studio-v2-deepseek.png` 复制进 `history/`。
+- 发布素材对应 2026-12-17 20:23（+08）的那次 e2e 运行；之后 `out/studio/verify/` 可能被重跑覆盖，`demos/history/` 里的截图与 `e2e-result.json` 是那次运行的自洽快照。
+- `studio-v2-deepseek.png` 是 DeepSeek 模式首页真实截图（1440×900），不是 e2e 时间线的一部分。
+
+### 4.5 在 Studio 里打开这些场景
+
+```powershell
+# 原创场景：查看 / 直接编辑（mock planner 的固定 warm 批只适用于 minimal 系列场景）
+.\start-studio.ps1 -NoKey -Scene demos\scenes\amber-atelier.json
+.\start-studio.ps1 -NoKey -Scene demos\scenes\neon-tidal.json
+.\start-studio.ps1 -NoKey -Scene demos\scenes\daylight-study.json
+
+# minimal 系列：mock 的 warm 批可以跑
+.\start-studio.ps1 -NoKey -Scene demos\direct-edit\before.json
+.\start-studio.ps1 -NoKey -Scene demos\direct-edit\after.json
+
+# 真实 DeepSeek：去掉 -NoKey（会读写本机凭据，调用会消耗额度）
+.\start-studio.ps1 -Scene demos\scenes\daylight-study.json
+```
+
+`start-studio.ps1 -Scene <path>` 会以 `-Fresh` 方式启动，并忽略已持久化的 Studio 项目状态。Studio 默认绑定 `127.0.0.1`，没有鉴权，**不要暴露到公网**。
+
+### 4.6 本地预览页面 & 验收
+
+```powershell
+cd engine\demos
+python -m http.server 8000
+# 打开 http://127.0.0.1:8000/
+```
+
+也可以直接双击 `demos\index.html`（`file://`）：页面没有任何 `fetch`，数据全部内联，CSS / JS / 图片都是相对路径。验收脚本里也包含一次 `file://` 检查。
+
+```powershell
+cd engine
+node demos\verify\check.mjs
+```
+
+脚本会自己起一个临时静态服务器、启动 headless Chrome（默认 `C:\Program Files\Google\Chrome\Application\chrome.exe`，可用 `CHROME_PATH` 覆盖；CDP 端口默认 9341，可用 `CDP_PORT` 覆盖），以 1440×900 与 390×844 运行页面，测试：
+
+- 4 个 before/after/diff 对比器（Before / Split / After / Diff 切换、滑块、真实指针拖拽、键盘滑块 → split）；
+- 5 个历史分镜 tab（鼠标 + 方向键 + Home/End，隐藏面板只有一个，图片 1424 px 载入）；
+- 灯箱（打开、标题、原图、Esc 关闭、焦点回到触发者、关闭按钮）、复制按钮反馈、当前章节导航高亮；
+- 图片全部加载、alt 文本、真实指标存在、无 em dash、无外部资源；
+- 1440 / 390 无横向溢出、手机端单列布局、导航第二行、灯箱在视口内；
+- `file://` 双击路径；
+- 全程 **console error / 未捕获异常 / 失败请求 / 4xx-5xx**（要求 0）。
+
+验收结果见 `verify/report.json`（当前：**42/42 通过，0 个 console/network 问题**）。截图：
+
+| 文件 | 内容 |
+|---|---|
+| `verify/desktop-1440x900.png` | 1440×900 首屏 |
+| `verify/mobile-390x844.png` | 390×844 首屏 |
+| `verify/desktop-full.png` / `verify/mobile-full.png` | 整页长图（揭示动画已触发） |
+| `verify/desktop-1440-{live,direct,scenes,history,reproduce}.png` | 1440 各章节首屏 |
+| `verify/mobile-390-{live,direct,scenes,history,reproduce}.png` | 390 各章节首屏 |
+| `verify/desktop-warm-diff.png` | Warm Edit 切到 Diff 模式 |
+| `verify/desktop-history-restored.png` | History 切到 Restored 分镜 |
+| `verify/desktop-lightbox.png` | 场景灯箱打开状态 |
+
+脚本的临时 Chrome profile 放在 `out/demo-site-verify/`，结束时会自动删除。
+
+---
+
+## 5. 数据与诚实说明
+
+1. **图像来源**：所有场景 / 对比图来自引擎真实渲染（`nx_render_scene`，`nx_bevy_render` + wgpu，debug build，27 frames）；`diff.png` 来自 `nx_image_diff`；Studio 截图来自真实后端 + headless Chrome。没有 AI 生图、没有手绘、没有 PS 后期。`nx_render_scene` 输出时 stderr 有 Bevy 的 INFO / WARN 日志（例如点光 ShadowLodOrigin 警告），不影响 PNG；页面不截取日志。
+2. **真实 LLM 调用次数**：`live-warm` 1 次 + `live-cool` 1 次 = **2 次真实 DeepSeek API 调用**，`attempts = 1`（无重试）；提示与模型如上。运行日 2026-12-17（文件落盘时间；`result.json` 本身不记日期，Studio e2e 日志日期为 2026-12-17T12:23:45Z）。
+3. **没有 key**：仓库与页面不包含 API key、token usage 或费用。Live 的 key 来自本机 DSH 凭据，仅进入 `nx_llm_loop_demo` 进程环境。
+4. **mock 与真实 DeepSeek 的边界**：01 / 02 是真实 DeepSeek；05 是 mock planner + 真实后端（`nx-studio-mock`，`requests 2 / attempts 2`，tokens 0）；`studio-v2-deepseek.png` 仅展示 DeepSeek 模式首页。03 / 04 / 04D 无 LLM。
+5. **两套指标不要混比**：01 / 02 来自 CLI `nx_llm_loop_demo` 的真实 DeepSeek 输出；05 的 accepted 指标（32.55% / MAE 10.36）来自 Studio e2e 的内置 `warm_light_batch`（颜色/强度与真实输出不同）。它们都是各自真实运行的值，但不是同一个批。
+6. **指标口径**：`threshold = 8`（逐通道绝对误差 > 8 才计 changed）；`mean_abs_error` 为全部像素的平均绝对误差；`bbox` 为 changed 像素包围盒；`changed_ratio = changed_pixels / total_pixels`。页面数字四舍五入展示，原文保留在 JSON。`demos/direct-edit/metrics.json` 与 `daylight-to-dusk/metrics.json` 由 `apply.json` / `diff.json` 聚合，未手改数字。
+7. **e2e 指标**：`history/e2e-result.json` 的 `state.metrics` 是服务端指标（applies 2、undos 5、redos 2、restores 1 等）；`state.log` 是逐事件审计。页面上的 rev / gen 状态均来自这份记录。
+8. **素材完整性**：`live-warm/` 与 `live-cool/` 在本次工作前已由 Lead 生成，本次只读、未改动（`result.json` 中 `out_dir` 为 `demos/live-warm` / `demos/live-cool`，`scene` 为 `examples/nx/minimal_scene.json`）。`history/` 的 5 张 e2e 截图与 `e2e-result.json` 从 `out/studio/verify/` 原样复制。
+9. **限制**：静态 PNG 展示，没有实时 3D / 动画 / 运行时；几何只有 cube / sphere / plane；没有贴图、IBL、后处理、glTF、粒子；没有多场景持久化；页面不加载任何外部脚本 / 字体 / CDN。原始场景的 `revision` 均为 0；只有带批的结果是 revision 1。
+10. **交互增强降级**：页面所有文案、图片与指标都在 HTML 里；JS 只负责对比器、分镜、灯箱、复制、导航高亮与渐进揭示。关闭 JS 时仍可阅读全部内容与图片（对比默认显示 50/50 分割；交互按钮不可用，底部有 noscript 提示）。
+
+---
+
+## 6. 页面设计与可访问性摘要
+
+- **气质**：深墨色底 + 单一暖橙强调色（与 Studio v2 的 `#0b0d10` / `#ffb25e` 家族一致，但用更暖的墨色、单色强调、编号目录与大标题做展陈式排版），只在 Hero 用径向暖光；无外部字体，中文用系统 UI 字体，英文与数字用等宽系统字体（Cascadia Code 等）。
+- **形状系统**：卡片 / 画面 16px，内层控件与代码块 10px，标签 / 徽标 6px；只有对比手柄、滑块 thumb 用圆形。
+- **键盘可达**：跳转链接；所有按钮 / 链接 / summary 可聚焦；对比器用原生 `input[type=range]`（聚焦后 ← → 调位置并自动切到 Split），模式按钮带 `aria-pressed`；历史分镜用 `role=tablist / tab / tabpanel` + 方向键 / Home / End + roving tabindex；灯箱 `<dialog>` 支持 Esc、关闭按钮、焦点返回；图片有 alt，分组有 aria-label。
+- **动效**：只做章节 / 卡片入场（IntersectionObserver 加 class）与对比淡入；`prefers-reduced-motion: reduce` 时完全关闭揭示和过渡。没有自动轮播或无限动画。
+- **响应式**：≤1000px 顶部导航变第二行可横向滚动；≤1080px 对比器与数据上下堆叠；≤900px 场景画廊单列；≤820px 数字条两列、手机端数据单列；≤660px 按钮 / 字号 / 灯箱进一步收紧。1440×900 与 390×844 均无横向溢出（见 report.json）。
+- **语义**：`lang=zh-CN`、`header/nav/main/section/article/figure/figcaption/dl/footer`、标题层级 h1 → h2 → h3、`aria-labelledby`、`aria-current="location"`（当前章节）、`skip` 链接；`dialog` 有 `aria-labelledby`。
+
+---
+
+## 7. 上线 / 维护备注（给 Lead）
+
+1. **GitHub Pages**：把 `engine/demos/` 作为站点根发布（如 `gh-pages` 分支根目录，或使用 Pages 的 `/docs` 设置时把内容搬到对应目录）。所有路径均为相对路径；页面不使用 SPA 路由。
+2. **Pages 地址**：顶栏与页脚已链接到 `https://wmjxiaojun.github.io/nx-engine/`；如果仓库名/用户变更，请同步替换 `index.html` 与 README 的地址。
+3. **不要**把 API key、`.credentials.yaml`、`out/` 或 Chrome profile 放进 `demos/`。当前 `demos/` 只有渲染 PNG、JSON、HTML/CSS/JS、README 与验收截图。
+4. **大文件**：`verify/desktop-full.png`（~1.8 MB）与 `verify/mobile-full.png`（~1.2 MB）是整页验收截图；如果 Pages 仓库希望更轻，可只保留首屏 / 分章节截图并删掉长图（不影响页面）。所有页面用图合计约 5 MB（含 5 张 Studio 截图与 960×540 场景图）。
+5. **数据更新**：若重新运行真实 DeepSeek，请按 4.3 输出到新目录，确认 `result.json` 的 `request` / `model` / `attempts` / `image_diff`，再决定是否替换 `live-*` 素材，并同步更新页面上的数字（页面数字是手写内联的，不是运行时读取 JSON）。
+6. **验证**：改完页面后重跑 `node demos\verify\check.mjs`，把 `verify/report.json` 与截图更新进提交。
+
+---
+
+*NX · LLM-native engine · Bevy / wgpu · 2026*

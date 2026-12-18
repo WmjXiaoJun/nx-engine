@@ -1,0 +1,439 @@
+{
+  "version": 1,
+  "revision": 1,
+  "settings": {
+    "width": 960,
+    "height": 540,
+    "clear_color": [
+      0.075,
+      0.065,
+      0.11
+    ],
+    "active_camera": "camera"
+  },
+  "entities": {
+    "backdrop": {
+      "description": "seamless light studio backdrop",
+      "tags": [],
+      "transform": {
+        "translation": [
+          0.0,
+          4.2,
+          -8.2
+        ],
+        "scale": [
+          46.0,
+          13.0,
+          0.2
+        ]
+      },
+      "mesh": {
+        "primitive": "cube",
+        "material": "backdrop",
+        "cast_shadow": false
+      },
+      "hidden": false
+    },
+    "brushed_ball": {
+      "name": "Brushed Ball",
+      "description": "small brushed-metal sphere in the foreground",
+      "tags": [],
+      "transform": {
+        "translation": [
+          -0.95,
+          0.31,
+          1.65
+        ],
+        "scale": [
+          0.62,
+          0.62,
+          0.62
+        ]
+      },
+      "mesh": {
+        "primitive": "sphere",
+        "material": "brushed",
+        "cast_shadow": true
+      },
+      "hidden": false
+    },
+    "camera": {
+      "description": "high three-quarter camera for the sunlit sculpture court",
+      "tags": [],
+      "transform": {
+        "translation": [
+          -0.4,
+          1.95,
+          7.6
+        ],
+        "rotation_euler_deg": [
+          -11.5,
+          -3.5,
+          0.0
+        ],
+        "scale": [
+          1.0,
+          1.0,
+          1.0
+        ]
+      },
+      "camera": {
+        "fov_deg": 38.0,
+        "near": 0.1,
+        "far": 160.0,
+        "active": true
+      },
+      "hidden": false
+    },
+    "cobalt_block": {
+      "name": "Cobalt Block",
+      "description": "upright cobalt block on the right side",
+      "tags": [],
+      "transform": {
+        "translation": [
+          1.95,
+          0.68,
+          -0.15
+        ],
+        "rotation_euler_deg": [
+          0.0,
+          -20.0,
+          0.0
+        ],
+        "scale": [
+          0.72,
+          1.06,
+          0.72
+        ]
+      },
+      "mesh": {
+        "primitive": "cube",
+        "material": "cobalt",
+        "cast_shadow": true
+      },
+      "hidden": false
+    },
+    "dusk_lamp": {
+      "name": "Dusk Lamp",
+      "description": "warm low point light added for the dusk variant",
+      "tags": [],
+      "transform": {
+        "translation": [
+          1.4,
+          1.25,
+          1.7
+        ],
+        "scale": [
+          1.0,
+          1.0,
+          1.0
+        ]
+      },
+      "light": {
+        "type": "point",
+        "color": [
+          1.0,
+          0.55,
+          0.28
+        ],
+        "intensity": 90000.0,
+        "range": 9.0
+      },
+      "hidden": false
+    },
+    "floor": {
+      "description": "pale sand-coloured floor",
+      "tags": [],
+      "transform": {
+        "translation": [
+          0.0,
+          0.0,
+          0.0
+        ],
+        "scale": [
+          32.0,
+          1.0,
+          32.0
+        ]
+      },
+      "mesh": {
+        "primitive": "plane",
+        "material": "sand",
+        "cast_shadow": false
+      },
+      "hidden": false
+    },
+    "ink_bench": {
+      "description": "low ink-grey bench at the back left, for depth",
+      "tags": [],
+      "transform": {
+        "translation": [
+          -3.45,
+          0.28,
+          -2.1
+        ],
+        "rotation_euler_deg": [
+          0.0,
+          14.0,
+          0.0
+        ],
+        "scale": [
+          1.7,
+          0.56,
+          0.9
+        ]
+      },
+      "mesh": {
+        "primitive": "cube",
+        "material": "ink",
+        "cast_shadow": true
+      },
+      "hidden": false
+    },
+    "plinth": {
+      "name": "Chalk Plinth",
+      "description": "low pale platform lifting the vermilion sphere",
+      "tags": [],
+      "transform": {
+        "translation": [
+          0.45,
+          0.2,
+          0.45
+        ],
+        "scale": [
+          2.8,
+          0.4,
+          2.0
+        ]
+      },
+      "mesh": {
+        "primitive": "cube",
+        "material": "chalk",
+        "cast_shadow": true
+      },
+      "hidden": false
+    },
+    "sky_fill": {
+      "description": "soft cool sky fill to keep the shadows open",
+      "tags": [],
+      "transform": {
+        "translation": [
+          0.0,
+          0.0,
+          0.0
+        ],
+        "rotation_euler_deg": [
+          -26.0,
+          128.0,
+          0.0
+        ],
+        "scale": [
+          1.0,
+          1.0,
+          1.0
+        ]
+      },
+      "light": {
+        "type": "directional",
+        "color": [
+          0.3,
+          0.36,
+          0.8
+        ],
+        "intensity": 900.0
+      },
+      "hidden": false
+    },
+    "sun_key": {
+      "description": "hard warm daylight from the upper right",
+      "tags": [],
+      "transform": {
+        "translation": [
+          0.0,
+          0.0,
+          0.0
+        ],
+        "rotation_euler_deg": [
+          -22.0,
+          -58.0,
+          0.0
+        ],
+        "scale": [
+          1.0,
+          1.0,
+          1.0
+        ]
+      },
+      "light": {
+        "type": "directional",
+        "color": [
+          1.0,
+          0.5,
+          0.25
+        ],
+        "intensity": 4200.0
+      },
+      "hidden": false
+    },
+    "tower": {
+      "name": "Ink Tower",
+      "description": "tall dark slab anchoring the left side",
+      "tags": [],
+      "transform": {
+        "translation": [
+          -1.72,
+          1.45,
+          -1.0
+        ],
+        "rotation_euler_deg": [
+          0.0,
+          17.0,
+          0.0
+        ],
+        "scale": [
+          0.95,
+          2.9,
+          0.95
+        ]
+      },
+      "mesh": {
+        "primitive": "cube",
+        "material": "ink",
+        "cast_shadow": true
+      },
+      "hidden": false
+    },
+    "vermilion_orb": {
+      "name": "Vermilion Orb",
+      "description": "large matte vermilion sphere, the focal point",
+      "tags": [
+        "hero"
+      ],
+      "transform": {
+        "translation": [
+          0.28,
+          1.08,
+          0.42
+        ],
+        "scale": [
+          1.36,
+          1.36,
+          1.36
+        ]
+      },
+      "mesh": {
+        "primitive": "sphere",
+        "material": "vermilion",
+        "cast_shadow": true
+      },
+      "hidden": false
+    }
+  },
+  "materials": {
+    "backdrop": {
+      "base_color": [
+        0.2,
+        0.185,
+        0.25,
+        1.0
+      ],
+      "metallic": 0.0,
+      "roughness": 0.95,
+      "emissive": [
+        0.0,
+        0.0,
+        0.0
+      ]
+    },
+    "brushed": {
+      "base_color": [
+        0.5,
+        0.52,
+        0.58,
+        1.0
+      ],
+      "metallic": 0.85,
+      "roughness": 0.3,
+      "emissive": [
+        0.0,
+        0.0,
+        0.0
+      ]
+    },
+    "chalk": {
+      "base_color": [
+        0.48,
+        0.44,
+        0.45,
+        1.0
+      ],
+      "metallic": 0.0,
+      "roughness": 0.78,
+      "emissive": [
+        0.0,
+        0.0,
+        0.0
+      ]
+    },
+    "cobalt": {
+      "base_color": [
+        0.04,
+        0.08,
+        0.22,
+        1.0
+      ],
+      "metallic": 0.15,
+      "roughness": 0.45,
+      "emissive": [
+        0.0,
+        0.0,
+        0.0
+      ]
+    },
+    "ink": {
+      "base_color": [
+        0.03,
+        0.032,
+        0.045,
+        1.0
+      ],
+      "metallic": 0.08,
+      "roughness": 0.42,
+      "emissive": [
+        0.0,
+        0.0,
+        0.0
+      ]
+    },
+    "sand": {
+      "base_color": [
+        0.25,
+        0.205,
+        0.21,
+        1.0
+      ],
+      "metallic": 0.0,
+      "roughness": 0.92,
+      "emissive": [
+        0.0,
+        0.0,
+        0.0
+      ]
+    },
+    "vermilion": {
+      "base_color": [
+        0.82,
+        0.27,
+        0.14,
+        1.0
+      ],
+      "metallic": 0.05,
+      "roughness": 0.55,
+      "emissive": [
+        0.22,
+        0.05,
+        0.015
+      ]
+    }
+  }
+}

@@ -1,0 +1,416 @@
+{
+  "version": 1,
+  "revision": 0,
+  "settings": {
+    "width": 960,
+    "height": 540,
+    "clear_color": [
+      0.028,
+      0.023,
+      0.021
+    ],
+    "active_camera": "camera"
+  },
+  "materials": {
+    "plaster": {
+      "base_color": [
+        0.26,
+        0.205,
+        0.17,
+        1.0
+      ],
+      "metallic": 0.0,
+      "roughness": 0.92,
+      "emissive": [
+        0.0,
+        0.0,
+        0.0
+      ]
+    },
+    "terracotta": {
+      "base_color": [
+        0.31,
+        0.225,
+        0.17,
+        1.0
+      ],
+      "metallic": 0.03,
+      "roughness": 0.68,
+      "emissive": [
+        0.0,
+        0.0,
+        0.0
+      ]
+    },
+    "basalt": {
+      "base_color": [
+        0.08,
+        0.072,
+        0.068,
+        1.0
+      ],
+      "metallic": 0.08,
+      "roughness": 0.46,
+      "emissive": [
+        0.0,
+        0.0,
+        0.0
+      ]
+    },
+    "honey": {
+      "base_color": [
+        0.97,
+        0.6,
+        0.24,
+        1.0
+      ],
+      "metallic": 0.32,
+      "roughness": 0.16,
+      "emissive": [
+        0.14,
+        0.05,
+        0.014
+      ]
+    },
+    "bronze": {
+      "base_color": [
+        0.72,
+        0.45,
+        0.22,
+        1.0
+      ],
+      "metallic": 0.72,
+      "roughness": 0.36,
+      "emissive": [
+        0.0,
+        0.0,
+        0.0
+      ]
+    },
+    "ember": {
+      "base_color": [
+        1.0,
+        0.52,
+        0.2,
+        1.0
+      ],
+      "metallic": 0.0,
+      "roughness": 0.4,
+      "emissive": [
+        3.2,
+        1.05,
+        0.28
+      ]
+    },
+    "chrome": {
+      "base_color": [
+        0.86,
+        0.88,
+        0.9,
+        1.0
+      ],
+      "metallic": 0.95,
+      "roughness": 0.16,
+      "emissive": [
+        0.0,
+        0.0,
+        0.0
+      ]
+    },
+    "ochre": {
+      "base_color": [
+        0.55,
+        0.22,
+        0.11,
+        1.0
+      ],
+      "metallic": 0.05,
+      "roughness": 0.7,
+      "emissive": [
+        0.0,
+        0.0,
+        0.0
+      ]
+    }
+  },
+  "entities": {
+    "camera": {
+      "description": "three-quarter camera for the atelier still life",
+      "transform": {
+        "translation": [
+          0.35,
+          1.62,
+          6.3
+        ],
+        "rotation_euler_deg": [
+          -10.5,
+          3.0,
+          0.0
+        ]
+      },
+      "camera": {
+        "fov_deg": 40.0,
+        "near": 0.1,
+        "far": 120.0,
+        "active": true
+      }
+    },
+    "floor": {
+      "description": "warm terracotta floor plane",
+      "transform": {
+        "translation": [
+          0.0,
+          0.0,
+          0.0
+        ],
+        "scale": [
+          24.0,
+          1.0,
+          24.0
+        ]
+      },
+      "mesh": {
+        "primitive": "plane",
+        "material": "terracotta",
+        "cast_shadow": false
+      }
+    },
+    "back_wall": {
+      "description": "plaster studio wall",
+      "transform": {
+        "translation": [
+          0.0,
+          3.6,
+          -4.6
+        ],
+        "scale": [
+          20.0,
+          7.8,
+          0.12
+        ]
+      },
+      "mesh": {
+        "primitive": "cube",
+        "material": "plaster",
+        "cast_shadow": false
+      }
+    },
+    "plinth": {
+      "name": "Basalt Plinth",
+      "description": "low dark stone platform under the amber orb",
+      "transform": {
+        "translation": [
+          -0.4,
+          0.33,
+          -0.15
+        ],
+        "scale": [
+          2.55,
+          0.66,
+          1.75
+        ]
+      },
+      "mesh": {
+        "primitive": "cube",
+        "material": "basalt",
+        "cast_shadow": true
+      }
+    },
+    "amber_orb": {
+      "name": "Amber Orb",
+      "description": "large honey-coloured sphere, the hero of the composition",
+      "tags": [
+        "hero"
+      ],
+      "transform": {
+        "translation": [
+          -0.6,
+          1.27,
+          -0.1
+        ],
+        "scale": [
+          1.3,
+          1.3,
+          1.3
+        ]
+      },
+      "mesh": {
+        "primitive": "sphere",
+        "material": "honey",
+        "cast_shadow": true
+      }
+    },
+    "bronze_monolith": {
+      "name": "Bronze Monolith",
+      "description": "upright bronze slab leaning behind the orb",
+      "transform": {
+        "translation": [
+          1.02,
+          1.0,
+          -0.6
+        ],
+        "rotation_euler_deg": [
+          0.0,
+          24.0,
+          0.0
+        ],
+        "scale": [
+          0.8,
+          1.58,
+          0.8
+        ]
+      },
+      "mesh": {
+        "primitive": "cube",
+        "material": "bronze",
+        "cast_shadow": true
+      }
+    },
+    "ember_bead": {
+      "name": "Ember Bead",
+      "description": "small emissive bead on the floor, warm accent",
+      "transform": {
+        "translation": [
+          1.72,
+          0.19,
+          1.05
+        ],
+        "scale": [
+          0.36,
+          0.36,
+          0.36
+        ]
+      },
+      "mesh": {
+        "primitive": "sphere",
+        "material": "ember",
+        "cast_shadow": true
+      }
+    },
+    "chrome_pebble": {
+      "name": "Chrome Pebble",
+      "description": "small reflective chrome ball in the foreground",
+      "transform": {
+        "translation": [
+          -1.92,
+          0.28,
+          1.25
+        ],
+        "scale": [
+          0.46,
+          0.46,
+          0.46
+        ]
+      },
+      "mesh": {
+        "primitive": "sphere",
+        "material": "chrome",
+        "cast_shadow": true
+      }
+    },
+    "ochre_book": {
+      "name": "Ochre Book",
+      "description": "flat ochre block at the right edge for colour balance",
+      "transform": {
+        "translation": [
+          2.38,
+          0.12,
+          0.85
+        ],
+        "rotation_euler_deg": [
+          0.0,
+          -18.0,
+          0.0
+        ],
+        "scale": [
+          0.86,
+          0.24,
+          0.62
+        ]
+      },
+      "mesh": {
+        "primitive": "cube",
+        "material": "ochre",
+        "cast_shadow": true
+      }
+    },
+    "key_light": {
+      "description": "low warm key light from the upper left",
+      "transform": {
+        "rotation_euler_deg": [
+          -48.0,
+          30.0,
+          0.0
+        ]
+      },
+      "light": {
+        "type": "directional",
+        "color": [
+          1.0,
+          0.84,
+          0.66
+        ],
+        "intensity": 6000.0
+      }
+    },
+    "ember_fill": {
+      "description": "warm point light near the ember bead",
+      "transform": {
+        "translation": [
+          1.8,
+          1.15,
+          1.7
+        ]
+      },
+      "light": {
+        "type": "point",
+        "color": [
+          1.0,
+          0.56,
+          0.3
+        ],
+        "intensity": 85000.0,
+        "range": 9.0
+      }
+    },
+    "cool_rim": {
+      "description": "faint cool rim light for edge separation",
+      "transform": {
+        "rotation_euler_deg": [
+          -18.0,
+          -135.0,
+          0.0
+        ]
+      },
+      "light": {
+        "type": "directional",
+        "color": [
+          0.48,
+          0.6,
+          0.95
+        ],
+        "intensity": 1800.0
+      }
+    },
+    "left_column": {
+      "description": "tall dark column framing the left edge",
+      "transform": {
+        "translation": [
+          -2.95,
+          1.85,
+          -1.9
+        ],
+        "scale": [
+          0.5,
+          3.7,
+          0.5
+        ]
+      },
+      "mesh": {
+        "primitive": "cube",
+        "material": "basalt",
+        "cast_shadow": true
+      }
+    }
+  }
+}

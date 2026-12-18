@@ -1,0 +1,721 @@
+{
+  "base": "http://127.0.0.1:4180",
+  "prompt": "warm the key light and the ground, rename the red cube to Ember Cube",
+  "timings": {
+    "initial_load_ms": 1016,
+    "prompt_ms": 1583,
+    "apply_ui_ms": 3642,
+    "undo_ui_ms": 3104,
+    "redo_ui_ms": 3128,
+    "restore_ui_ms": 3107,
+    "final_refresh_ms": 35637
+  },
+  "checks": [
+    {
+      "name": "topbar 服务在线",
+      "ok": true,
+      "detail": ""
+    },
+    {
+      "name": "scene title Minimal Scene",
+      "ok": true,
+      "detail": ""
+    },
+    {
+      "name": "revision chip rev 0",
+      "ok": true,
+      "detail": ""
+    },
+    {
+      "name": "render source degrades to files (no media metadata)",
+      "ok": true,
+      "detail": ""
+    },
+    {
+      "name": "viewport source label files/before.png",
+      "ok": true,
+      "detail": ""
+    },
+    {
+      "name": "scene facts 5 entities / 3 materials / 640x360 / sun / hero",
+      "ok": true,
+      "detail": "5 实体 · 3 材质 · 640×360 · 主光 sun · 主角 hero_cube"
+    },
+    {
+      "name": "empty review state",
+      "ok": true,
+      "detail": ""
+    },
+    {
+      "name": "accept/undo/redo disabled at start",
+      "ok": true,
+      "detail": ""
+    },
+    {
+      "name": "model selector: 5 models; mock enabled, DeepSeek not_configured, local interface_only",
+      "ok": true,
+      "detail": ""
+    },
+    {
+      "name": "model badge MOCK + prompt model chip ready + model line in status",
+      "ok": true,
+      "detail": ""
+    },
+    {
+      "name": "status: generation 0, usage zeros, mock/nx-studio-mock, nx_scene check, engine/Rust",
+      "ok": true,
+      "detail": "REVISION / GENERATION0generation 0 · 无快照可撤销待审核 无撤销栈 0 / 128重做栈 0API在线渲染files校验nx_scene 校验服务端engine · RustPERSISTENCE / 持久化自动保存：开状态文件out/studio/verify/e2e-state.json最近保存2026-12-17 2"
+    },
+    {
+      "name": "Scene panel: entities list includes Hero Cube / Steel Sphere / ground / sun",
+      "ok": true,
+      "detail": "全部类型网格 mesh灯光 light相机 camera+ 立方体+ 球+ 平面+ 方向光+ 点光+ 相机planegroundgroundcubeHero Cubehero_cubeheroeditablesphereSteel Spheresteel_spherelightsunsuncameracameracam"
+    },
+    {
+      "name": "Scene tabs 实体 / 材质 / 设置",
+      "ok": true,
+      "detail": ""
+    },
+    {
+      "name": "pending review chip 待审核, accept enabled, send disabled",
+      "ok": true,
+      "detail": ""
+    },
+    {
+      "name": "pending review: rev 0 -> rev 1, 3 ops, op summaries, Ember Cube",
+      "ok": true,
+      "detail": "待审核rev 0rev 13 ops · apply3 个操作：set_light sun、set_material ground、rename hero_cube来自提示：“warm the key light and the ground, rename the red cube to Ember Cube”DIFF 摘要rev 0 → 1entities~ hero_cube~ sunmat"
+    },
+    {
+      "name": "pending review: diff summary ~ hero_cube / ~ sun / ~ ground",
+      "ok": true,
+      "detail": ""
+    },
+    {
+      "name": "pending review: raw batch carries expected_revision 0 + expected_generation 0 + dry_run false",
+      "ok": true,
+      "detail": ""
+    },
+    {
+      "name": "pending review: PLAN OPS + expandable raw batch JSON",
+      "ok": true,
+      "detail": ""
+    },
+    {
+      "name": "transcript: plan (revision+generation) + apply tool_call with both guards",
+      "ok": true,
+      "detail": "PI_KEY（或已切到 mock 模型），提示不会驱动真实 LLM；本次流式发出内置 warm_light 演示批（examples/nx/warm_light_batch.json）；/api/prompt 不修改 scene/revision/generation/log/undo，仅累计 usage 计数。已进入待审核：3 个操作，期望 revision 0 → 1；请核对右侧「变更审核」。"
+    },
+    {
+      "name": "pending: status shows 待审核 1 批, usage requests 1 / attempts 1, applies 0",
+      "ok": true,
+      "detail": "REVISION / GENERATION0generation 0 · 无快照可撤销待审核 1 批撤销栈 0 / 128重做栈 0API在线渲染files校验nx_scene 校验服务端engine · RustPERSISTENCE / 持久化自动保存：开状态文件out/studio/verify/e2e-state.json最近保存2026-12-17 20:23:48会话恢复未恢复（新会话）已启用自动保存；--fresh：忽略已"
+    },
+    {
+      "name": "pending: checkpoint form available + history shows undo 0 / redo none / checkpoint 0",
+      "ok": true,
+      "detail": ""
+    },
+    {
+      "name": "accepted: rev 1, chip 已接受, After image loaded",
+      "ok": true,
+      "detail": ""
+    },
+    {
+      "name": "accepted: review shows 已接受并应用 · revision 1 + rev 0→1 · gen 0→1 + diff + pixels",
+      "ok": true,
+      "detail": "当前没有待审核变更直接编辑：在 Viewport 右侧「Scene」面板改实体 / 材质 / 设置并应用；或提交提示，由当前模型返回计划与 apply 工具调用。待审核的 diff、画面与操作会显示在这里。已接受并应用 · revision 13 个操作 · apply 3032.33 ms · 可撤销流程：提示 → 计划与工具调用 → 审核 diff → 接受 / 拒绝；或直接编辑场景。撤销 / 重做 / 检查点在下方历史区。HISTORY / 历史与检查点undo 1 · redo 无 · checkpoint"
+    },
+    {
+      "name": "accepted: transcript marks 已应用 / 已接受",
+      "ok": true,
+      "detail": ""
+    },
+    {
+      "name": "accepted: status generation 1, applies 1, usage requests 1, undo enabled, redo disabled",
+      "ok": true,
+      "detail": "REVISION / GENERATION1generation 1 · 1 个快照可撤销待审核 无撤销栈 1 / 128重做栈 0API在线渲染files校验nx_scene 校验服务端engine · RustPERSISTENCE / 持久化自动保存：开状态文件out/studio/verify/e2e-state.json最近保存2026-12-17 20:23:49会话恢复未恢复（新会话）已启用自动保存；--fresh：忽略已"
+    },
+    {
+      "name": "accepted: history 已应用变更批 + undo 1 / redo none / checkpoint 0",
+      "ok": true,
+      "detail": "HISTORY / 历史与检查点undo 1 · redo 无 · checkpoint 0已应用变更批rev 0 → 1 · gen 0 → 1entities~ hero_cube~ sunmaterials~ groundsettings无变化apply 3032.33 msrender 3029.79 ms像素变化 32.55%74992/230400 pxMAE 10.3611创建检查点"
+    },
+    {
+      "name": "accepted: Scene panel refreshed to Ember Cube",
+      "ok": true,
+      "detail": ""
+    },
+    {
+      "name": "undo: rev 0, chip 已撤销, Before image, viewport mode before",
+      "ok": true,
+      "detail": ""
+    },
+    {
+      "name": "undo: review 已撤销 · 当前 revision 0 + rev 1→0 · gen 1→2 + image diff",
+      "ok": true,
+      "detail": "当前没有待审核变更直接编辑：在 Viewport 右侧「Scene」面板改实体 / 材质 / 设置并应用；或提交提示，由当前模型返回计划与 apply 工具调用。待审核的 diff、画面与操作会显示在这里。已撤销 · 当前 revision 0revision 1 → 0 · generation 1 → 2 · 剩余快照 0流程：提示 → 计划与工具调用 → 审核 diff → 接受 / 拒绝；或直接编辑场景。撤销 / 重做 / 检查点在下方历史区。HISTORY / 历史"
+    },
+    {
+      "name": "undo: history 已撤销 + undo 0 / redo 可重做; redo enabled, undo disabled",
+      "ok": true,
+      "detail": "HISTORY / 历史与检查点undo 0 · redo 可重做 · checkpoint 0已撤销rev 1 → 0 · gen 1 → 2entities~ hero_cube~ sunmaterials~ groundsettings无变化render 2583.4 ms像素变化 32.55%74992/230"
+    },
+    {
+      "name": "undo: status generation 2, undos 1",
+      "ok": true,
+      "detail": ""
+    },
+    {
+      "name": "redo: rev 1, chip 已重做, After image, viewport mode after",
+      "ok": true,
+      "detail": ""
+    },
+    {
+      "name": "redo: review 已重做 · 当前 revision 1 + rev 0→1 · gen 2→3",
+      "ok": true,
+      "detail": "当前没有待审核变更直接编辑：在 Viewport 右侧「Scene」面板改实体 / 材质 / 设置并应用；或提交提示，由当前模型返回计划与 apply 工具调用。待审核的 diff、画面与操作会显示在这里。已重做 · 当前 revision 1revision 0 → 1 · generation 2 → 3 · 剩余撤销快照 1流程：提示 → 计划与工具调用 → 审核 diff → 接受 / 拒绝；或直接编辑场景。撤销 / 重做 / 检查点在下方历史区。HISTORY / "
+    },
+    {
+      "name": "redo: history 已重做 + undo 1 / redo none; redo disabled, undo enabled",
+      "ok": true,
+      "detail": "HISTORY / 历史与检查点undo 1 · redo 无 · checkpoint 0已重做rev 0 → 1 · gen 2 → 3entities~ hero_cube~ sunmaterials~ groundsettings无变化render 2648.42 ms像素变化 32.55%74992/2304"
+    },
+    {
+      "name": "checkpoint via UI: cp-1 listed with label + rev 0 · gen 4, rev/gen unchanged",
+      "ok": true,
+      "detail": "HISTORY / 历史与检查点undo 0 · redo 可重做 · checkpoint 1已撤销rev 1 → 0 · gen 3 → 4entities~ hero_cube~ sunmaterials~ groundsettings无变化render 2572.42 ms像素变化 32.55%74992/230400 pxMAE 10.3611创建检查点e2e-checkpointcp-1 · rev 0 · gen 4恢复"
+    },
+    {
+      "name": "checkpoint via UI: transcript 已创建检查点 cp-1; restore button enabled",
+      "ok": true,
+      "detail": ""
+    },
+    {
+      "name": "checkpoint via HTTP: /api/scene lists cp-1 with revision 0 / generation 4; checkpoint did not move rev/gen",
+      "ok": true,
+      "detail": ""
+    },
+    {
+      "name": "prompt #2 pending batch guards expected_revision 0 + expected_generation 4",
+      "ok": true,
+      "detail": "待审核rev 0rev 13 ops · apply3 个操作：set_light sun、set_material ground、rename hero_cube来自提示：“warm again for the restore test”DIFF 摘要rev 0 → 1entities~ hero_cube~ sunmaterials~ groundsettings无变化BEFORE / AFTER / DIFF点击在 Viewpor"
+    },
+    {
+      "name": "after prompt #2 accept: rev 1 / gen 5, undo 1 / redo none / checkpoint 1, restore enabled",
+      "ok": true,
+      "detail": "HISTORY / 历史与检查点undo 1 · redo 无 · checkpoint 1已应用变更批rev 0 → 1 · gen 4 → 5entities~ hero_cube~ sunmaterials~ groundsettings无变化apply 2526.74 msrender 2524.21 ms像素变化 32.55%74992/23040"
+    },
+    {
+      "name": "restore: rev 2, chip 已恢复, After image loaded",
+      "ok": true,
+      "detail": ""
+    },
+    {
+      "name": "restore: review 已恢复检查点 · revision 2 + checkpoint label + rev 1→2 · gen 5→6 + diff",
+      "ok": true,
+      "detail": "当前没有待审核变更直接编辑：在 Viewport 右侧「Scene」面板改实体 / 材质 / 设置并应用；或提交提示，由当前模型返回计划与 apply 工具调用。待审核的 diff、画面与操作会显示在这里。已恢复检查点 · revision 2检查点 e2e-checkpoint · revision 1 → 2 · generation 5 → 6 · replay 可 undo流程：提示 → 计划与工具调用 → 审核 diff → 接受 / 拒绝；或直接编辑场景。撤销 / 重做 / 检查点在下方历史区。HISTORY / 历史与检查点undo 2 ·"
+    },
+    {
+      "name": "restore: transcript 已恢复到检查点 cp-1（revision 前进）+ 可 undo",
+      "ok": true,
+      "detail": " LLM；本次流式发出内置 warm_light 演示批（examples/nx/warm_light_batch.json）；/api/prompt 不修改 scene/revision/generation/log/undo，仅累计 usage 计数。已进入待审核：3 个操作，期望 revision 0 → 1；请核对右侧「变更审核」。已接受并应用：3 个操作，revision 0 → 1。已恢复到检查点 e2e-checkpoint（cp-1）：revision 1 → 2（revision 前进，不倒退）。"
+    },
+    {
+      "name": "restore: history 已恢复检查点 + undo 2 / redo none / checkpoint 1; restore still enabled",
+      "ok": true,
+      "detail": "HISTORY / 历史与检查点undo 2 · redo 无 · checkpoint 1已恢复检查点rev 1 → 2 · gen 5 → 6entities~ hero_cube~ sunmaterials~ groundsettings无变化render 2539.82 msrestore 2541.43 ms像素变化 32.55%74992/230400 pxMAE 10.3611创建检查点e2e-checkpointcp-1"
+    },
+    {
+      "name": "restore: status generation 6, undos 2, rev 2; scene back to original (Hero Cube)",
+      "ok": true,
+      "detail": "REVISION / GENERATION2generation 6 · 2 个快照可撤销待审核 无撤销栈 2 / 128重做栈 0API在线渲染files校验nx_scene 校验服务端engine · RustPERSISTENCE / 持久化自动保存：开状态文件out/studio/verify/e2e-state.json最近保存2026-12-17 20:24:08会话恢复未恢复（新会话）已启用自动保存；--fresh：忽略已"
+    },
+    {
+      "name": "undo after restore: rev 1 / gen 7 (warm scene), chip 已撤销, redo enabled",
+      "ok": true,
+      "detail": "当前没有待审核变更直接编辑：在 Viewport 右侧「Scene」面板改实体 / 材质 / 设置并应用；或提交提示，由当前模型返回计划与 apply 工具调用。待审核的 diff、画面与操作会显示在这里。已撤销 · 当前 revision 1revision 2 → 1 · generation 6 → 7 · 剩余快照 1流程：提示 → 计划与工具调用 → 审核 diff → 接受 / 拒绝；或直接编辑场景。撤销 / 重做 / 检查点在下方历史区。HISTORY / 历史"
+    },
+    {
+      "name": "undo after restore: history 已撤销 + undo 1 / redo 可重做 / checkpoint 1; Scene panel Ember Cube",
+      "ok": true,
+      "detail": "HISTORY / 历史与检查点undo 1 · redo 可重做 · checkpoint 1已撤销rev 2 → 1 · gen 6 → 7entities~ hero_cube~ sunmaterials~ groundsettings无变化render 2541.18 ms像素变化 32.55%74992/23"
+    },
+    {
+      "name": "redo after undo: rev 2 / gen 8 (restored snapshot), chip 已重做, redo disabled",
+      "ok": true,
+      "detail": "当前没有待审核变更直接编辑：在 Viewport 右侧「Scene」面板改实体 / 材质 / 设置并应用；或提交提示，由当前模型返回计划与 apply 工具调用。待审核的 diff、画面与操作会显示在这里。已重做 · 当前 revision 2revision 1 → 2 · generation 7 → 8 · 剩余撤销快照 2流程：提示 → 计划与工具调用 → 审核 diff → 接受 / 拒绝；或直接编辑场景。撤销 / 重做 / 检查点在下方历史区。HISTORY / "
+    },
+    {
+      "name": "redo after undo: history 已重做 + undo 2 / redo none / checkpoint 1; Scene panel Hero Cube",
+      "ok": true,
+      "detail": "HISTORY / 历史与检查点undo 2 · redo 无 · checkpoint 1已重做rev 1 → 2 · gen 7 → 8entities~ hero_cube~ sunmaterials~ groundsettings无变化render 2552.72 ms像素变化 32.55%74992/2304"
+    },
+    {
+      "name": "final UI after refresh: rev 0, original scene, undo 0 / redo 可重做 / checkpoint 1, redo enabled, current frame loaded",
+      "ok": true,
+      "detail": "HISTORY / 历史与检查点undo 0 · redo 可重做 · checkpoint 1创建检查点e2e-checkpointcp-1 · rev 0 · gen 4恢复"
+    },
+    {
+      "name": "server state: revision 0, generation 10, can_undo false, can_redo true, undo_depth 0",
+      "ok": true,
+      "detail": "{\"rev\":0,\"gen\":10,\"can_undo\":false,\"can_redo\":true}"
+    },
+    {
+      "name": "server metrics: applies 2, undos 5, redos 2, restores 1",
+      "ok": true,
+      "detail": "{\"applies\":2,\"last_apply_ms\":2526.74,\"last_redo_ms\":2554.98,\"last_render_ms\":2553.7,\"last_restore_ms\":2541.43,\"last_undo_ms\":2555.72,\"redos\":2,\"restores\":1,\"started_at\":\"2026-12-17T12:23:45.669Z\",\"undo_depth\":0,\"undos\":5,\"uptime_s\":38}"
+    },
+    {
+      "name": "server audit log: apply, undo, redo, checkpoint, restore events all recorded",
+      "ok": true,
+      "detail": "[\"studio.start\",\"studio.mode\",\"studio.models\",\"persistence.fresh\",\"render.initial\",\"apply\",\"undo\",\"redo\",\"undo\",\"checkpoint\",\"apply\",\"restore\",\"undo\",\"redo\",\"undo\",\"undo\"]"
+    },
+    {
+      "name": "server checkpoints: 1 (cp-1, e2e-checkpoint, rev 0, gen 4)",
+      "ok": true,
+      "detail": ""
+    },
+    {
+      "name": "usage: 2 prompt requests / 2 attempts / mock tokens 0; state.usage matches",
+      "ok": true,
+      "detail": "{\"attempts\":2,\"cached_tokens\":0,\"completion_tokens\":0,\"prompt_tokens\":0,\"reasoning_tokens\":0,\"requests\":2}"
+    },
+    {
+      "name": "final scene: rev0 original (Hero Cube, sun 0.93/10000, 640x360)",
+      "ok": true,
+      "detail": ""
+    },
+    {
+      "name": "final /api/scene: rev 0 / gen 10, original hero name, history can_undo false / can_redo true, 1 checkpoint",
+      "ok": true,
+      "detail": ""
+    },
+    {
+      "name": "no uncaught JS exceptions during the run",
+      "ok": true,
+      "detail": "[]"
+    },
+    {
+      "name": "no console errors during the run",
+      "ok": true,
+      "detail": "[]"
+    }
+  ],
+  "screenshots": {
+    "pending": "D:\\BaiduSyncdisk\\wmj_work\\XJ\\Wgpu\\engine\\out\\studio\\verify\\e2e-pending.png",
+    "accepted": "D:\\BaiduSyncdisk\\wmj_work\\XJ\\Wgpu\\engine\\out\\studio\\verify\\e2e-accepted.png",
+    "checkpoint": "D:\\BaiduSyncdisk\\wmj_work\\XJ\\Wgpu\\engine\\out\\studio\\verify\\e2e-checkpoint.png",
+    "restored": "D:\\BaiduSyncdisk\\wmj_work\\XJ\\Wgpu\\engine\\out\\studio\\verify\\e2e-restored.png",
+    "final": "D:\\BaiduSyncdisk\\wmj_work\\XJ\\Wgpu\\engine\\out\\studio\\verify\\e2e-final.png"
+  },
+  "state": {
+    "can_redo": true,
+    "can_undo": false,
+    "checkpoint_limit": 64,
+    "checkpoints": [
+      {
+        "generation": 4,
+        "id": "cp-1",
+        "label": "e2e-checkpoint",
+        "revision": 0
+      }
+    ],
+    "files": {
+      "after": "/files/after.png",
+      "before": "/files/before.png",
+      "diff": "/files/diff.png"
+    },
+    "fixtures": {
+      "provider": "mock",
+      "scene": "examples/nx/minimal_scene.json",
+      "warm_batch": "examples/nx/warm_light_batch.json"
+    },
+    "generation": 10,
+    "links": {
+      "diagnostics": "/api/diagnostics",
+      "persistence": "/api/persistence"
+    },
+    "log": [
+      {
+        "at": "2026-12-17T12:23:45.669Z",
+        "event": "studio.start",
+        "generation": 0,
+        "level": "info",
+        "message": "NX Studio engine server (v2) 启动：已加载 examples/nx/minimal_scene.json（revision 0 · generation 0，5 实体 / 3 材质）。",
+        "revision": 0,
+        "seq": 1
+      },
+      {
+        "at": "2026-12-17T12:23:45.669Z",
+        "event": "studio.mode",
+        "generation": 0,
+        "level": "info",
+        "message": "运行模式：mock — 当前模型 mock（nx-studio-mock）；未设置 DEEPSEEK_API_KEY，/api/prompt 走离线 mock 规划器；提示不会驱动真实 LLM。 事务/校验/undo/redo/restore 由 nx_commands::SceneStore 提供（revision + generation CAS）；渲染走 nx_bevy_render 子进程，差异图由 nx_image_diff 生成。",
+        "model": "nx-studio-mock",
+        "provider": "mock",
+        "revision": 0,
+        "seq": 2
+      },
+      {
+        "at": "2026-12-17T12:23:45.669Z",
+        "event": "studio.models",
+        "generation": 0,
+        "level": "info",
+        "message": "模型目录：ready=[mock]；not_configured=[deepseek/deepseek-flash, deepseek/deepseek-v4-pro]；interface_only=[local/qwen2.5-0.5b-instruct, local/deepseek-r1-distill-qwen-1.5b]；当前 mock。本地 local/* 仅接口占位（未实现/未测试），DeepSeek 模型按启动时 DEEPSEEK_API_KEY 标 ready/not_configured；用 GET /api/models 查看、POST /api/model 切换。",
+        "revision": 0,
+        "seq": 3
+      },
+      {
+        "at": "2026-12-17T12:23:45.669Z",
+        "event": "persistence.fresh",
+        "level": "info",
+        "message": "已按 --fresh 忽略已有 state 文件（out/studio/verify/e2e-state.json），从 --scene 开始；启动保存会覆盖旧状态（若 --no-persist 则不写）。未恢复 generation 与 undo/redo 栈（generation 从 0、历史清空）。",
+        "seq": 4
+      },
+      {
+        "at": "2026-12-17T12:23:48.119Z",
+        "event": "render.initial",
+        "generation": 0,
+        "level": "info",
+        "message": "初始画面已生成：before/after/diff = revision 0 · generation 0，2449.3 ms（nx_bevy_render 子进程 + nx_image_diff）。",
+        "render_ms": 2449.3,
+        "revision": 0,
+        "seq": 5
+      },
+      {
+        "apply_ms": 3032.33,
+        "at": "2026-12-17T12:23:54.371Z",
+        "event": "apply",
+        "generation": 1,
+        "generation_after": 1,
+        "generation_before": 0,
+        "image_diff": {
+          "bbox": {
+            "height": 164,
+            "width": 640,
+            "x": 0,
+            "y": 196
+          },
+          "changed_pixels": 74992,
+          "changed_ratio": 0.3254861111111111,
+          "height": 360,
+          "max_abs_error": 139,
+          "mean_abs_error": 10.361079644097222,
+          "threshold": 8,
+          "total_pixels": 230400,
+          "width": 640
+        },
+        "level": "success",
+        "message": "已应用 3 个操作（set_light sun · set_material ground · rename hero_cube）；revision 0 → 1，generation 0 → 1；事务 0.04 ms，渲染与差异 3029.79 ms，视觉差异 74992/230400 像素（32.549%）。",
+        "ops": 3,
+        "prompt": "warm the key light and the ground, rename the red cube to Ember Cube",
+        "render_ms": 3029.79,
+        "revision": 1,
+        "revision_after": 1,
+        "revision_before": 0,
+        "seq": 6
+      },
+      {
+        "at": "2026-12-17T12:23:57.649Z",
+        "event": "undo",
+        "generation": 2,
+        "generation_after": 2,
+        "generation_before": 1,
+        "level": "warn",
+        "message": "已撤销上一变更：revision 1 → 0，generation 1 → 2；剩余撤销快照 0，可重做 true；渲染与差异 2583.4 ms。",
+        "render_ms": 2583.4,
+        "revision": 0,
+        "revision_after": 0,
+        "revision_before": 1,
+        "seq": 7,
+        "undo_depth": 0,
+        "undo_ms": 2585.12
+      },
+      {
+        "at": "2026-12-17T12:24:00.822Z",
+        "event": "redo",
+        "generation": 3,
+        "generation_after": 3,
+        "generation_before": 2,
+        "level": "info",
+        "message": "已重做上一撤销：revision 0 → 1，generation 2 → 3；撤销深度 1，可重做 false；渲染与差异 2648.42 ms。",
+        "redo_ms": 2650.63,
+        "render_ms": 2648.42,
+        "revision": 1,
+        "revision_after": 1,
+        "revision_before": 0,
+        "seq": 8,
+        "undo_depth": 1
+      },
+      {
+        "at": "2026-12-17T12:24:03.877Z",
+        "event": "undo",
+        "generation": 4,
+        "generation_after": 4,
+        "generation_before": 3,
+        "level": "warn",
+        "message": "已撤销上一变更：revision 1 → 0，generation 3 → 4；剩余撤销快照 0，可重做 true；渲染与差异 2572.42 ms。",
+        "render_ms": 2572.42,
+        "revision": 0,
+        "revision_after": 0,
+        "revision_before": 1,
+        "seq": 9,
+        "undo_depth": 0,
+        "undo_ms": 2574.81
+      },
+      {
+        "at": "2026-12-17T12:24:04.205Z",
+        "checkpoint": "cp-1",
+        "event": "checkpoint",
+        "generation": 4,
+        "level": "info",
+        "message": "已创建检查点 cp-1（e2e-checkpoint）：revision 0 · generation 4；内存快照（容量 64，FIFO），不改变 revision/generation/undo/redo。",
+        "revision": 0,
+        "seq": 10
+      },
+      {
+        "apply_ms": 2526.74,
+        "at": "2026-12-17T12:24:08.794Z",
+        "event": "apply",
+        "generation": 5,
+        "generation_after": 5,
+        "generation_before": 4,
+        "image_diff": {
+          "bbox": {
+            "height": 164,
+            "width": 640,
+            "x": 0,
+            "y": 196
+          },
+          "changed_pixels": 74992,
+          "changed_ratio": 0.3254861111111111,
+          "height": 360,
+          "max_abs_error": 139,
+          "mean_abs_error": 10.361079644097222,
+          "threshold": 8,
+          "total_pixels": 230400,
+          "width": 640
+        },
+        "level": "success",
+        "message": "已应用 3 个操作（set_light sun · set_material ground · rename hero_cube）；revision 0 → 1，generation 4 → 5；事务 0.06 ms，渲染与差异 2524.21 ms，视觉差异 74992/230400 像素（32.549%）。",
+        "ops": 3,
+        "prompt": "warm again for the restore test",
+        "render_ms": 2524.21,
+        "revision": 1,
+        "revision_after": 1,
+        "revision_before": 0,
+        "seq": 11
+      },
+      {
+        "at": "2026-12-17T12:24:11.809Z",
+        "checkpoint": "cp-1",
+        "event": "restore",
+        "generation": 6,
+        "generation_after": 6,
+        "generation_before": 5,
+        "image_diff": {
+          "bbox": {
+            "height": 164,
+            "width": 640,
+            "x": 0,
+            "y": 196
+          },
+          "changed_pixels": 74992,
+          "changed_ratio": 0.3254861111111111,
+          "height": 360,
+          "max_abs_error": 139,
+          "mean_abs_error": 10.361079644097222,
+          "threshold": 8,
+          "total_pixels": 230400,
+          "width": 640
+        },
+        "level": "success",
+        "message": "已恢复检查点 cp-1（e2e-checkpoint）：revision 1 → 2，generation 5 → 6（revision 前进，可 undo）；事务 0.05 ms，渲染与差异 2539.82 ms，视觉差异 74992/230400 像素（32.549%）。",
+        "render_ms": 2539.82,
+        "restore_ms": 2541.43,
+        "revision": 2,
+        "revision_after": 2,
+        "revision_before": 1,
+        "seq": 12
+      },
+      {
+        "at": "2026-12-17T12:24:15.008Z",
+        "event": "undo",
+        "generation": 7,
+        "generation_after": 7,
+        "generation_before": 6,
+        "level": "warn",
+        "message": "已撤销上一变更：revision 2 → 1，generation 6 → 7；剩余撤销快照 1，可重做 true；渲染与差异 2541.18 ms。",
+        "render_ms": 2541.18,
+        "revision": 1,
+        "revision_after": 1,
+        "revision_before": 2,
+        "seq": 13,
+        "undo_depth": 1,
+        "undo_ms": 2542.77
+      },
+      {
+        "at": "2026-12-17T12:24:18.011Z",
+        "event": "redo",
+        "generation": 8,
+        "generation_after": 8,
+        "generation_before": 7,
+        "level": "info",
+        "message": "已重做上一撤销：revision 1 → 2，generation 7 → 8；撤销深度 2，可重做 false；渲染与差异 2552.72 ms。",
+        "redo_ms": 2554.98,
+        "render_ms": 2552.72,
+        "revision": 2,
+        "revision_after": 2,
+        "revision_before": 1,
+        "seq": 14,
+        "undo_depth": 2
+      },
+      {
+        "at": "2026-12-17T12:24:21.028Z",
+        "event": "undo",
+        "generation": 9,
+        "generation_after": 9,
+        "generation_before": 8,
+        "level": "warn",
+        "message": "已撤销上一变更：revision 2 → 1，generation 8 → 9；剩余撤销快照 1，可重做 true；渲染与差异 2566.4 ms。",
+        "render_ms": 2566.4,
+        "revision": 1,
+        "revision_after": 1,
+        "revision_before": 2,
+        "seq": 15,
+        "undo_depth": 1,
+        "undo_ms": 2567.96
+      },
+      {
+        "at": "2026-12-17T12:24:23.588Z",
+        "event": "undo",
+        "generation": 10,
+        "generation_after": 10,
+        "generation_before": 9,
+        "level": "warn",
+        "message": "已撤销上一变更：revision 1 → 0，generation 9 → 10；剩余撤销快照 0，可重做 true；渲染与差异 2553.7 ms。",
+        "render_ms": 2553.7,
+        "revision": 0,
+        "revision_after": 0,
+        "revision_before": 1,
+        "seq": 16,
+        "undo_depth": 0,
+        "undo_ms": 2555.72
+      }
+    ],
+    "metrics": {
+      "applies": 2,
+      "last_apply_ms": 2526.74,
+      "last_redo_ms": 2554.98,
+      "last_render_ms": 2553.7,
+      "last_restore_ms": 2541.43,
+      "last_undo_ms": 2555.72,
+      "redos": 2,
+      "restores": 1,
+      "started_at": "2026-12-17T12:23:45.669Z",
+      "undo_depth": 0,
+      "undos": 5,
+      "uptime_s": 38
+    },
+    "model": {
+      "id": "mock",
+      "label": "Offline Mock Planner",
+      "mode": "mock",
+      "model": "nx-studio-mock",
+      "note": "未设置 DEEPSEEK_API_KEY：使用离线 mock 规划器，流式发出内置 warm_light 演示批（examples/nx/warm_light_batch.json）；不调用真实 LLM，不产生费用。",
+      "provider": "mock"
+    },
+    "persistence": {
+      "enabled": true,
+      "note": "已启用自动保存；--fresh：忽略已有状态并从 --scene 开始、启动时覆盖 state 文件；不恢复 generation 与 undo/redo 栈（generation 从 0、历史清空）。",
+      "path": "out/studio/verify/e2e-state.json",
+      "resumed_on_start": false,
+      "saved_at": "2026-12-17T12:24:23.589Z"
+    },
+    "revision": 0,
+    "scene_summary": {
+      "active_camera": "camera",
+      "entities": 5,
+      "entity_ids": [
+        "camera",
+        "ground",
+        "hero_cube",
+        "steel_sphere",
+        "sun"
+      ],
+      "hero": "hero_cube",
+      "id": "examples/nx/minimal_scene.json",
+      "light": {
+        "color": [
+          1,
+          0.93,
+          0.84
+        ],
+        "id": "sun",
+        "intensity": 10000,
+        "type": "directional"
+      },
+      "material_ids": [
+        "ground",
+        "red_metal",
+        "steel"
+      ],
+      "materials": 3,
+      "resolution": {
+        "height": 360,
+        "width": 640
+      },
+      "revision": 0,
+      "title": "Minimal Scene"
+    },
+    "server": {
+      "api_version": 2,
+      "contract": "studio-v0",
+      "engine_root": "engine/",
+      "host": "127.0.0.1",
+      "mode": "engine",
+      "out_dir": "out/studio",
+      "port": 4180,
+      "render": "nx_bevy_render (child process) + nx_image_diff",
+      "static_dir": "apps/studio",
+      "version": "0.1.0"
+    },
+    "undo_depth": 0,
+    "undo_limit": 128,
+    "usage": {
+      "attempts": 2,
+      "cached_tokens": 0,
+      "completion_tokens": 0,
+      "prompt_tokens": 0,
+      "reasoning_tokens": 0,
+      "requests": 2
+    }
+  },
+  "usage": {
+    "attempts": 2,
+    "cached_tokens": 0,
+    "completion_tokens": 0,
+    "prompt_tokens": 0,
+    "reasoning_tokens": 0,
+    "requests": 2
+  },
+  "logEvents": [
+    "studio.start",
+    "studio.mode",
+    "studio.models",
+    "persistence.fresh",
+    "render.initial",
+    "apply",
+    "undo",
+    "redo",
+    "undo",
+    "checkpoint",
+    "apply",
+    "restore",
+    "undo",
+    "redo",
+    "undo",
+    "undo"
+  ]
+}

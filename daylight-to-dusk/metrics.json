@@ -1,0 +1,60 @@
+{
+  "demo": "Daylight to Dusk",
+  "kind": "gallery variant via hand-written command batch, no LLM",
+  "date": "2026-12-17",
+  "source_scene": "demos/daylight-to-dusk/before.json (copy of demos/scenes/daylight-study.json)",
+  "batch": "demos/batches/daylight-to-dusk-batch.json",
+  "expected_revision": 0,
+  "ops": 6,
+  "op_names": [
+    "set",
+    "set",
+    "set_light",
+    "set_light",
+    "set",
+    "spawn"
+  ],
+  "revision_before": 0,
+  "revision_after": 1,
+  "changed": {
+    "revision_before": 0,
+    "revision_after": 1,
+    "version_changed": false,
+    "settings_changed": true,
+    "added_entities": [
+      "dusk_lamp"
+    ],
+    "changed_entities": [
+      "sky_fill",
+      "sun_key"
+    ],
+    "changed_materials": [
+      "backdrop",
+      "brushed",
+      "chalk",
+      "cobalt",
+      "ink",
+      "sand",
+      "vermilion"
+    ]
+  },
+  "image_diff": {
+    "width": 960,
+    "height": 540,
+    "total_pixels": 518400,
+    "changed_pixels": 518070,
+    "changed_ratio": 0.999363425925926,
+    "mean_abs_error": 116.82608121141975,
+    "max_abs_error": 240,
+    "bbox": {
+      "x": 0,
+      "y": 0,
+      "width": 960,
+      "height": 540
+    },
+    "threshold": 8
+  },
+  "renderer": "nx_render_scene (nx_bevy_render)",
+  "diff_tool": "nx_image_diff --threshold 8",
+  "llm_calls": 0
+}

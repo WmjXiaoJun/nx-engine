@@ -1,0 +1,365 @@
+{
+  "version": 1,
+  "revision": 0,
+  "settings": {
+    "width": 960,
+    "height": 540,
+    "clear_color": [
+      0.8,
+      0.79,
+      0.76
+    ],
+    "active_camera": "camera"
+  },
+  "materials": {
+    "sand": {
+      "base_color": [
+        0.66,
+        0.64,
+        0.59,
+        1.0
+      ],
+      "metallic": 0.0,
+      "roughness": 0.92,
+      "emissive": [
+        0.0,
+        0.0,
+        0.0
+      ]
+    },
+    "backdrop": {
+      "base_color": [
+        0.83,
+        0.82,
+        0.79,
+        1.0
+      ],
+      "metallic": 0.0,
+      "roughness": 0.95,
+      "emissive": [
+        0.0,
+        0.0,
+        0.0
+      ]
+    },
+    "ink": {
+      "base_color": [
+        0.075,
+        0.095,
+        0.13,
+        1.0
+      ],
+      "metallic": 0.08,
+      "roughness": 0.42,
+      "emissive": [
+        0.0,
+        0.0,
+        0.0
+      ]
+    },
+    "vermilion": {
+      "base_color": [
+        0.82,
+        0.27,
+        0.14,
+        1.0
+      ],
+      "metallic": 0.05,
+      "roughness": 0.55,
+      "emissive": [
+        0.0,
+        0.0,
+        0.0
+      ]
+    },
+    "cobalt": {
+      "base_color": [
+        0.09,
+        0.24,
+        0.52,
+        1.0
+      ],
+      "metallic": 0.15,
+      "roughness": 0.5,
+      "emissive": [
+        0.0,
+        0.0,
+        0.0
+      ]
+    },
+    "chalk": {
+      "base_color": [
+        0.88,
+        0.86,
+        0.82,
+        1.0
+      ],
+      "metallic": 0.0,
+      "roughness": 0.78,
+      "emissive": [
+        0.0,
+        0.0,
+        0.0
+      ]
+    },
+    "brushed": {
+      "base_color": [
+        0.78,
+        0.78,
+        0.76,
+        1.0
+      ],
+      "metallic": 0.85,
+      "roughness": 0.3,
+      "emissive": [
+        0.0,
+        0.0,
+        0.0
+      ]
+    }
+  },
+  "entities": {
+    "camera": {
+      "description": "high three-quarter camera for the sunlit sculpture court",
+      "transform": {
+        "translation": [
+          -0.4,
+          1.95,
+          7.6
+        ],
+        "rotation_euler_deg": [
+          -11.5,
+          -3.5,
+          0.0
+        ]
+      },
+      "camera": {
+        "fov_deg": 38.0,
+        "near": 0.1,
+        "far": 160.0,
+        "active": true
+      }
+    },
+    "floor": {
+      "description": "pale sand-coloured floor",
+      "transform": {
+        "translation": [
+          0.0,
+          0.0,
+          0.0
+        ],
+        "scale": [
+          32.0,
+          1.0,
+          32.0
+        ]
+      },
+      "mesh": {
+        "primitive": "plane",
+        "material": "sand",
+        "cast_shadow": false
+      }
+    },
+    "backdrop": {
+      "description": "seamless light studio backdrop",
+      "transform": {
+        "translation": [
+          0.0,
+          4.2,
+          -8.2
+        ],
+        "scale": [
+          46.0,
+          13.0,
+          0.2
+        ]
+      },
+      "mesh": {
+        "primitive": "cube",
+        "material": "backdrop",
+        "cast_shadow": false
+      }
+    },
+    "tower": {
+      "name": "Ink Tower",
+      "description": "tall dark slab anchoring the left side",
+      "transform": {
+        "translation": [
+          -1.72,
+          1.45,
+          -1.0
+        ],
+        "rotation_euler_deg": [
+          0.0,
+          17.0,
+          0.0
+        ],
+        "scale": [
+          0.95,
+          2.9,
+          0.95
+        ]
+      },
+      "mesh": {
+        "primitive": "cube",
+        "material": "ink",
+        "cast_shadow": true
+      }
+    },
+    "plinth": {
+      "name": "Chalk Plinth",
+      "description": "low pale platform lifting the vermilion sphere",
+      "transform": {
+        "translation": [
+          0.45,
+          0.2,
+          0.45
+        ],
+        "scale": [
+          2.8,
+          0.4,
+          2.0
+        ]
+      },
+      "mesh": {
+        "primitive": "cube",
+        "material": "chalk",
+        "cast_shadow": true
+      }
+    },
+    "vermilion_orb": {
+      "name": "Vermilion Orb",
+      "description": "large matte vermilion sphere, the focal point",
+      "tags": [
+        "hero"
+      ],
+      "transform": {
+        "translation": [
+          0.28,
+          1.08,
+          0.42
+        ],
+        "scale": [
+          1.36,
+          1.36,
+          1.36
+        ]
+      },
+      "mesh": {
+        "primitive": "sphere",
+        "material": "vermilion",
+        "cast_shadow": true
+      }
+    },
+    "cobalt_block": {
+      "name": "Cobalt Block",
+      "description": "upright cobalt block on the right side",
+      "transform": {
+        "translation": [
+          1.95,
+          0.68,
+          -0.15
+        ],
+        "rotation_euler_deg": [
+          0.0,
+          -20.0,
+          0.0
+        ],
+        "scale": [
+          0.72,
+          1.06,
+          0.72
+        ]
+      },
+      "mesh": {
+        "primitive": "cube",
+        "material": "cobalt",
+        "cast_shadow": true
+      }
+    },
+    "brushed_ball": {
+      "name": "Brushed Ball",
+      "description": "small brushed-metal sphere in the foreground",
+      "transform": {
+        "translation": [
+          -0.95,
+          0.31,
+          1.65
+        ],
+        "scale": [
+          0.62,
+          0.62,
+          0.62
+        ]
+      },
+      "mesh": {
+        "primitive": "sphere",
+        "material": "brushed",
+        "cast_shadow": true
+      }
+    },
+    "sun_key": {
+      "description": "hard warm daylight from the upper right",
+      "transform": {
+        "rotation_euler_deg": [
+          -44.0,
+          -48.0,
+          0.0
+        ]
+      },
+      "light": {
+        "type": "directional",
+        "color": [
+          1.0,
+          0.96,
+          0.88
+        ],
+        "intensity": 7600.0
+      }
+    },
+    "sky_fill": {
+      "description": "soft cool sky fill to keep the shadows open",
+      "transform": {
+        "rotation_euler_deg": [
+          -26.0,
+          128.0,
+          0.0
+        ]
+      },
+      "light": {
+        "type": "directional",
+        "color": [
+          0.72,
+          0.81,
+          1.0
+        ],
+        "intensity": 1900.0
+      }
+    },
+    "ink_bench": {
+      "description": "low ink-grey bench at the back left, for depth",
+      "transform": {
+        "translation": [
+          -3.45,
+          0.28,
+          -2.1
+        ],
+        "rotation_euler_deg": [
+          0.0,
+          14.0,
+          0.0
+        ],
+        "scale": [
+          1.7,
+          0.56,
+          0.9
+        ]
+      },
+      "mesh": {
+        "primitive": "cube",
+        "material": "ink",
+        "cast_shadow": true
+      }
+    }
+  }
+}

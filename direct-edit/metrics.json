@@ -1,0 +1,62 @@
+{
+  "demo": "Tidal Shift",
+  "kind": "hand-written command batch, no LLM",
+  "date": "2026-12-17",
+  "source_scene": "demos/direct-edit/before.json",
+  "batch": "demos/batches/direct-edit-batch.json",
+  "expected_revision": 0,
+  "ops": 7,
+  "op_names": [
+    "set",
+    "spawn",
+    "spawn",
+    "set_transform",
+    "set_transform",
+    "set_light",
+    "rename"
+  ],
+  "revision_before": 0,
+  "revision_after": 1,
+  "changed": {
+    "revision_before": 0,
+    "revision_after": 1,
+    "version_changed": false,
+    "settings_changed": false,
+    "added_entities": [
+      "lantern",
+      "tide_orb"
+    ],
+    "changed_entities": [
+      "hero_cube",
+      "steel_sphere",
+      "sun"
+    ],
+    "added_materials": [
+      "glacier"
+    ],
+    "changed_materials": [
+      "ground",
+      "red_metal",
+      "steel"
+    ]
+  },
+  "image_diff": {
+    "width": 640,
+    "height": 360,
+    "total_pixels": 230400,
+    "changed_pixels": 84474,
+    "changed_ratio": 0.366640625,
+    "mean_abs_error": 18.359466145833334,
+    "max_abs_error": 242,
+    "bbox": {
+      "x": 0,
+      "y": 196,
+      "width": 640,
+      "height": 164
+    },
+    "threshold": 8
+  },
+  "renderer": "nx_render_scene (nx_bevy_render)",
+  "diff_tool": "nx_image_diff --threshold 8",
+  "llm_calls": 0
+}

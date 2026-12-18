@@ -1,0 +1,46 @@
+{
+  "applied_revision": 1,
+  "artifacts": {
+    "after": "demos/live-cool\\after.png",
+    "before": "demos/live-cool\\before.png",
+    "diff": "demos/live-cool\\diff.png",
+    "scene_after": "demos/live-cool\\scene_after.json"
+  },
+  "assistant_text": "",
+  "attempts": 1,
+  "changed": {
+    "changed_entities": [
+      "ground",
+      "hero_cube",
+      "sun"
+    ],
+    "revision_after": 1,
+    "revision_before": 0,
+    "settings_changed": false,
+    "version_changed": false
+  },
+  "image_diff": {
+    "bbox": {
+      "height": 164,
+      "width": 640,
+      "x": 0,
+      "y": 196
+    },
+    "changed_pixels": 77490,
+    "changed_ratio": 0.336328125,
+    "height": 360,
+    "max_abs_error": 130,
+    "mean_abs_error": 7.752112630208333,
+    "threshold": 8,
+    "total_pixels": 230400,
+    "width": 640
+  },
+  "model": "deepseek-v4-pro",
+  "ok": true,
+  "out_dir": "demos/live-cool",
+  "provider": "deepseek",
+  "request": "Give the scene a cool, frosty look: make the sunlight icy blue, make the ground cold steel, and rename the hero cube to Frost Cube.",
+  "scene": "examples/nx/minimal_scene.json",
+  "tool_call_id": "call_00_2uW9wea8vtp5ce7qrlcG9102",
+  "visual_change": true
+}

@@ -1,0 +1,152 @@
+{
+  "version": 1,
+  "revision": 0,
+  "settings": {
+    "width": 960,
+    "height": 540,
+    "clear_color": [0.025, 0.03, 0.05],
+    "active_camera": "camera"
+  },
+  "materials": {
+    "checker_floor": {
+      "base_color": [1.0, 1.0, 1.0, 1.0],
+      "metallic": 0.05,
+      "roughness": 0.82,
+      "pattern": {
+        "kind": "checker",
+        "color_a": [0.17, 0.2, 0.26, 1.0],
+        "color_b": [0.085, 0.1, 0.135, 1.0],
+        "scale": 12
+      }
+    },
+    "stripes_coral": {
+      "base_color": [1.0, 1.0, 1.0, 1.0],
+      "metallic": 0.15,
+      "roughness": 0.38,
+      "pattern": {
+        "kind": "stripes",
+        "color_a": [0.92, 0.3, 0.22, 1.0],
+        "color_b": [0.97, 0.86, 0.68, 1.0],
+        "scale": 6
+      }
+    },
+    "dots_violet": {
+      "base_color": [1.0, 1.0, 1.0, 1.0],
+      "metallic": 0.1,
+      "roughness": 0.42,
+      "pattern": {
+        "kind": "dots",
+        "color_a": [0.2, 0.14, 0.42, 1.0],
+        "color_b": [0.98, 0.76, 0.3, 1.0],
+        "scale": 5
+      }
+    },
+    "grid_teal": {
+      "base_color": [1.0, 1.0, 1.0, 1.0],
+      "metallic": 0.08,
+      "roughness": 0.45,
+      "pattern": {
+        "kind": "grid",
+        "color_a": [0.08, 0.32, 0.34, 1.0],
+        "color_b": [0.74, 0.96, 0.82, 1.0],
+        "scale": 4
+      }
+    },
+    "neon_sign": {
+      "base_color": [1.0, 1.0, 1.0, 1.0],
+      "metallic": 0.0,
+      "roughness": 0.5,
+      "unlit": true,
+      "pattern": {
+        "kind": "stripes",
+        "color_a": [1.0, 0.38, 0.72, 1.0],
+        "color_b": [0.22, 0.88, 0.98, 1.0],
+        "scale": 5
+      }
+    },
+    "chrome": {
+      "base_color": [0.82, 0.86, 0.92, 1.0],
+      "metallic": 1.0,
+      "roughness": 0.12
+    },
+    "charcoal": {
+      "base_color": [0.085, 0.09, 0.11, 1.0],
+      "metallic": 0.05,
+      "roughness": 0.6
+    }
+  },
+  "entities": {
+    "sun": {
+      "description": "warm key light",
+      "light": {"type": "directional", "color": [1.0, 0.92, 0.82], "intensity": 8500.0},
+      "transform": {"rotation_euler_deg": [-44.0, 28.0, 0.0]}
+    },
+    "fill": {
+      "description": "cool rim point light",
+      "light": {"type": "point", "color": [0.55, 0.72, 1.0], "intensity": 380.0, "range": 14.0},
+      "transform": {"translation": [-3.4, 2.6, 2.8]}
+    },
+    "warm_lamp": {
+      "description": "warm point light near the right side",
+      "light": {"type": "point", "color": [1.0, 0.62, 0.32], "intensity": 260.0, "range": 10.0},
+      "transform": {"translation": [3.5, 2.2, 1.4]}
+    },
+    "camera": {
+      "description": "front three-quarter view of the pattern stage",
+      "camera": {"fov_deg": 42.0, "near": 0.1, "far": 200.0, "active": true},
+      "transform": {"translation": [0.3, 2.5, 7.6], "rotation_euler_deg": [-7.0, 2.0, 0.0]}
+    },
+    "ground": {
+      "description": "checkerboard stage floor",
+      "mesh": {"primitive": "plane", "material": "checker_floor", "cast_shadow": false},
+      "transform": {"translation": [0.0, 0.0, 0.0], "scale": [18.0, 1.0, 12.0]}
+    },
+    "plinth": {
+      "description": "dark display plinth",
+      "mesh": {"primitive": "cube", "material": "charcoal", "cast_shadow": true},
+      "transform": {"translation": [0.0, 0.24, -0.25], "scale": [6.6, 0.48, 2.4]}
+    },
+    "ring": {
+      "name": "Striped Torus",
+      "description": "upright striped torus on the left",
+      "tags": ["pattern", "torus"],
+      "mesh": {"primitive": "torus", "material": "stripes_coral", "cast_shadow": true},
+      "transform": {"translation": [-2.35, 1.45, -0.2], "rotation_euler_deg": [90.0, 14.0, 0.0], "scale": [1.75, 1.75, 1.75]}
+    },
+    "cone": {
+      "name": "Grid Cone",
+      "description": "teal grid cone",
+      "tags": ["pattern", "cone"],
+      "mesh": {"primitive": "cone", "material": "grid_teal", "cast_shadow": true},
+      "transform": {"translation": [-0.95, 1.0, -0.25], "rotation_euler_deg": [0.0, 12.0, 0.0], "scale": [1.05, 1.55, 1.05]}
+    },
+    "capsule": {
+      "name": "Dot Capsule",
+      "description": "violet capsule with gold dots",
+      "tags": ["pattern", "capsule"],
+      "mesh": {"primitive": "capsule", "material": "dots_violet", "cast_shadow": true},
+      "transform": {"translation": [0.45, 1.18, -0.25], "rotation_euler_deg": [0.0, -8.0, 0.0], "scale": [1.0, 1.85, 1.0]}
+    },
+    "cylinder": {
+      "name": "Coral Cylinder",
+      "description": "short striped cylinder",
+      "tags": ["pattern", "cylinder"],
+      "mesh": {"primitive": "cylinder", "material": "stripes_coral", "cast_shadow": true},
+      "transform": {"translation": [1.7, 0.78, -0.2], "rotation_euler_deg": [0.0, 20.0, 0.0], "scale": [1.0, 1.1, 1.0]}
+    },
+    "sphere": {
+      "name": "Chrome Orb",
+      "description": "polished chrome sphere reflecting the stage",
+      "tags": ["chrome", "sphere"],
+      "mesh": {"primitive": "sphere", "material": "chrome", "cast_shadow": true},
+      "transform": {"translation": [2.95, 0.65, 0.35], "scale": [1.3, 1.3, 1.3]}
+    },
+    "sign_cube": {
+      "name": "Neon Sign Cube",
+      "description": "unlit neon striped cube on the right",
+      "tags": ["pattern", "unlit"],
+      "mesh": {"primitive": "cube", "material": "neon_sign", "cast_shadow": false},
+      "transform": {"translation": [2.85, 2.05, -0.8], "rotation_euler_deg": [0.0, -24.0, 8.0], "scale": [1.15, 1.15, 1.15]}
+    }
+  }
+}
