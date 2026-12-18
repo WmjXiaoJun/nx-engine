@@ -44,7 +44,7 @@
 //! [`apply`]: SceneStore::apply
 
 use nx_scene::{
-    Entity, Light, Material, Motion, Orbit, RuntimeSettings, Scene, SceneDiff, SceneError,
+    Entity, Light, Material, Motion, Orbit, Pattern, RuntimeSettings, Scene, SceneDiff, SceneError,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -87,17 +87,19 @@ pub enum Command {
     /// Path resolution is schema-aware: existing fields can be replaced, and
     /// optional/defaulted fields that are omitted from the serialized scene
     /// (`transform.rotation_euler_deg`, `entities.<id>.name/description`, the
-    /// `camera`/`light`/`mesh`/`motion` components, `camera.aspect`, point-light
-    /// `range`, `settings.active_camera`, the optional `runtime` block and
-    /// `motion.orbit`) can be created. `null` clears optional fields (including
-    /// whole components), and they can be created again later. Sub-paths of a
-    /// missing `runtime`, `motion`, `motion.orbit` or
+    /// `camera`/`light`/`mesh`/`motion` components, `materials.<id>.pattern`,
+    /// `camera.aspect`, point-light `range`, `settings.active_camera`, the
+    /// optional `runtime` block and `motion.orbit`) can be created. `null`
+    /// clears optional fields (including whole components), and they can be
+    /// created again later. Sub-paths of a missing `runtime`, `motion`,
+    /// `motion.orbit`, `materials.<id>.pattern` or
     /// `transform.rotation_euler_deg` materialize that block's defaults first
     /// (e.g. `runtime.fps`, `entities.<id>.motion.spin_deg_per_s.0`,
-    /// `entities.<id>.motion.orbit.center.1`). New map entries
-    /// (`entities.<new>`, `materials.<new>`) are not created by `set`; use
-    /// `spawn` or replace the whole map. `revision`/`version` cannot be set
-    /// directly.
+    /// `entities.<id>.motion.orbit.center.1`, `materials.steel.pattern.scale`).
+    /// `materials.<id>.unlit` is omitted from the wire format while false and
+    /// can be set directly. New map entries (`entities.<new>`,
+    /// `materials.<new>`) are not created by `set`; use `spawn` or replace the
+    /// whole map. `revision`/`version` cannot be set directly.
     Set { path: String, value: Value },
     /// Update one or more transform fields of an existing entity.
     SetTransform {
@@ -118,6 +120,10 @@ pub enum Command {
         intensity: Option<f32>,
     },
     /// Update fields of an existing material.
+    ///
+    /// `pattern` replaces the whole procedural pattern (omit it to leave the
+    /// current pattern unchanged; clear it with
+    /// `set materials.<id>.pattern = null`). `unlit` toggles unlit rendering.
     SetMaterial {
         material: String,
         #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -128,6 +134,10 @@ pub enum Command {
         roughness: Option<f32>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         emissive: Option<[f32; 3]>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        pattern: Option<Pattern>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        unlit: Option<bool>,
     },
     /// Set (or replace) the human-readable name of an entity.
     Rename { id: String, name: String },
@@ -283,9 +293,10 @@ impl std::error::Error for CommandError {}
 /// addressable; typos still fail.
 const SET_PATH_HINT: &str = "check the field name; `set` can create optional/defaulted schema fields \
 (runtime{fps,duration_s,loop}, entities.<id>.motion{spin_deg_per_s,orbit{center,speed_deg_per_s}}, \
-transform.rotation_euler_deg, entities.<id>.name/description/camera/light/mesh, camera.aspect, \
-point-light range, settings.active_camera) and clear optional fields with null, but it cannot \
-create new map entries; use `spawn` for new entities";
+materials.<id>.pattern{kind,color_a,color_b,scale}/unlit, transform.rotation_euler_deg, \
+entities.<id>.name/description/camera/light/mesh, camera.aspect, point-light range, \
+settings.active_camera) and clear optional fields with null, but it cannot create new map \
+entries; use `spawn` for new entities";
 
 fn path_not_found(path: &str) -> CommandError {
     CommandError::new(
@@ -345,6 +356,7 @@ enum SchemaNode {
     Orbit,
     Materials,
     Material,
+    Pattern,
     /// Numeric `[f32; 3]` array (`translation`, `scale`, `clear_color`,
     /// `emissive`, light `color`, `motion.spin_deg_per_s`,
     /// `motion.orbit.center`).
@@ -389,6 +401,10 @@ fn default_motion() -> Value {
 
 fn default_orbit() -> Value {
     serde_json::to_value(Orbit::default()).expect("orbit defaults serialize")
+}
+
+fn default_pattern() -> Value {
+    serde_json::to_value(Pattern::default()).expect("pattern defaults serialize")
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -477,6 +493,17 @@ fn field_spec(node: SchemaNode, field: &str, light_is_point: bool) -> Option<Fie
             "base_color" => spec(Vec4, NotAllowed),
             "metallic" | "roughness" => spec(Scalar, NotAllowed),
             "emissive" => spec(Vec3, NotAllowed),
+            // Pattern has a full `Default` (checker, default colours, scale 8),
+            // so a child path can materialize it before writing.
+            "pattern" => spec(Pattern, Defaulted(default_pattern)),
+            // `unlit` is omitted from the wire format while false.
+            "unlit" => spec(Scalar, OptionalScalar),
+            _ => None,
+        },
+        Pattern => match field {
+            "kind" | "scale" => spec(Scalar, NotAllowed),
+            "color_a" => spec(Vec4, NotAllowed),
+            "color_b" => spec(Vec4, NotAllowed),
             _ => None,
         },
         // Maps, arrays and scalars have no named fields.
@@ -563,7 +590,8 @@ fn descend<'a>(
         | SchemaNode::Mesh
         | SchemaNode::Motion
         | SchemaNode::Orbit
-        | SchemaNode::Material => {
+        | SchemaNode::Material
+        | SchemaNode::Pattern => {
             let point_light = node == SchemaNode::Light && light_is_point(current);
             let Some(spec) = field_spec(node, segment, point_light) else {
                 return Err(unknown_field_error(node, segment, point_light, path));
@@ -638,7 +666,8 @@ fn assign(
         | SchemaNode::Mesh
         | SchemaNode::Motion
         | SchemaNode::Orbit
-        | SchemaNode::Material => {
+        | SchemaNode::Material
+        | SchemaNode::Pattern => {
             let point_light = node == SchemaNode::Light && light_is_point(current);
             let Some(spec) = field_spec(node, segment, point_light) else {
                 return Err(unknown_field_error(node, segment, point_light, path));
@@ -1007,12 +1036,19 @@ fn apply_op(scene: &mut Scene, command: &Command) -> Result<(), CommandError> {
             metallic,
             roughness,
             emissive,
+            pattern,
+            unlit,
         } => {
-            if base_color.is_none() && metallic.is_none() && roughness.is_none() && emissive.is_none()
+            if base_color.is_none()
+                && metallic.is_none()
+                && roughness.is_none()
+                && emissive.is_none()
+                && pattern.is_none()
+                && unlit.is_none()
             {
                 return Err(CommandError::new(
                     code::NO_CHANGES,
-                    "set_material requires at least one of base_color, metallic, roughness, emissive",
+                    "set_material requires at least one of base_color, metallic, roughness, emissive, pattern, unlit",
                 )
                 .with_path(format!("materials.{material}")));
             }
@@ -1031,6 +1067,12 @@ fn apply_op(scene: &mut Scene, command: &Command) -> Result<(), CommandError> {
             }
             if let Some(value) = emissive {
                 material.emissive = *value;
+            }
+            if let Some(value) = pattern {
+                material.pattern = Some(value.clone());
+            }
+            if let Some(value) = unlit {
+                material.unlit = *value;
             }
             Ok(())
         }

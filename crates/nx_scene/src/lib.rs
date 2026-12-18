@@ -8,8 +8,11 @@
 use std::collections::BTreeMap;
 use std::fmt;
 
+use serde::de::{self, Deserializer};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
+
+mod strict;
 
 /// Current scene schema version.
 pub const SCENE_SCHEMA_VERSION: u32 = 1;
@@ -95,8 +98,12 @@ fn is_false(value: &bool) -> bool {
 }
 
 /// A complete scene document.
-#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
-#[serde(deny_unknown_fields)]
+///
+/// Parsing is strict (see [`Scene::from_json_str`]): JSON arrays are only
+/// accepted in real array fields, and duplicate object keys are rejected.
+/// `Deserialize` is implemented manually via the private `strict` module;
+/// `Serialize` is derived as usual.
+#[derive(Clone, Debug, Serialize, PartialEq)]
 pub struct Scene {
     #[serde(default = "default_version")]
     pub version: u32,
@@ -131,27 +138,140 @@ impl Default for Scene {
     }
 }
 
+/// Mirror of [`Scene`]'s fields for the strict decoder. The destructuring in
+/// `From<SceneMirror> for Scene` makes the compiler complain if `Scene` and the
+/// mirror drift apart.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct SceneMirror {
+    #[serde(default = "default_version")]
+    version: u32,
+    #[serde(default)]
+    revision: u64,
+    #[serde(default)]
+    settings: RenderSettings,
+    #[serde(default)]
+    runtime: Option<RuntimeSettings>,
+    #[serde(default)]
+    entities: BTreeMap<String, Entity>,
+    #[serde(default)]
+    materials: BTreeMap<String, Material>,
+}
+
+impl From<SceneMirror> for Scene {
+    fn from(mirror: SceneMirror) -> Self {
+        let SceneMirror {
+            version,
+            revision,
+            settings,
+            runtime,
+            entities,
+            materials,
+        } = mirror;
+        Self {
+            version,
+            revision,
+            settings,
+            runtime,
+            entities,
+            materials,
+        }
+    }
+}
+
+impl<'de> Deserialize<'de> for Scene {
+    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+    where
+        D: Deserializer<'de>,
+    {
+        // Strict pass first: `Raw` buffers the value while preserving duplicate
+        // object keys, so duplicate keys and arrays at struct/map positions are
+        // rejected before serde's positional struct filling / last-wins maps
+        // could accept them. The typed decode below still enforces unknown
+        // fields, value types and enum variants.
+        let raw = strict::Raw::deserialize(deserializer)?;
+        if let Err(issue) = strict::check_scene(&raw) {
+            return Err(<D::Error as de::Error>::custom(issue.render()));
+        }
+        let mirror: SceneMirror = serde_json::from_value(raw.into_value()).map_err(|error| {
+            <D::Error as de::Error>::custom(error.to_string().replace("SceneMirror", "Scene"))
+        })?;
+        Ok(mirror.into())
+    }
+}
+
+fn parse_error(message: String, path: String, hint: &str) -> SceneErrors {
+    let mut errors = SceneErrors::new();
+    errors.push(
+        SceneError::new(error_code::PARSE, message)
+            .with_path(path)
+            .with_hint(hint),
+    );
+    errors
+}
+
 impl Scene {
     /// Parses and validates a scene JSON document.
+    ///
+    /// Parsing is **strict**:
+    ///
+    /// * JSON arrays may only appear in real array fields. Using an array where
+    ///   an object/struct/map is expected (`[]` for the scene root,
+    ///   `{"settings": []}`, `{"entities": {"hero": []}}`,
+    ///   `{"entities": {"hero": {"transform": []}}}`, `{"runtime": []}`,
+    ///   `{"materials": {"m": {"pattern": []}}}`, ...) is an `E000` parse error
+    ///   with the offending JSON path (`$`, `settings`, `entities.hero`,
+    ///   `entities.hero.transform`, `runtime`, `materials.m.pattern`, ...)
+    ///   instead of serde's positional struct filling / silent default reset.
+    /// * Duplicate object keys — entity/material ids, struct fields or any
+    ///   other object key — are `E000` parse errors with the duplicated path
+    ///   (`entities.hero`, `materials.steel`, `settings.width`, ...) instead of
+    ///   the last value silently winning.
+    /// * Ordinary JSON syntax errors, unknown fields, wrong value types and
+    ///   unknown enum variants keep their `serde_json` message and
+    ///   `line X, column Y` location.
+    ///
+    /// Structural/semantic validation (`E001`..`E009`) runs after a successful
+    /// strict decode.
     pub fn from_json_str(input: &str) -> Result<Self, SceneErrors> {
-        let scene: Scene = match serde_json::from_str(input) {
-            Ok(scene) => scene,
+        // 1. Parse into a duplicate-preserving AST. Syntax errors keep
+        //    serde_json's message and line/column location.
+        let raw = match strict::parse(input) {
+            Ok(raw) => raw,
             Err(error) => {
-                let mut errors = SceneErrors::new();
                 let location = format!("line {}, column {}", error.line(), error.column());
-                errors.push(
-                    SceneError::new(
-                        error_code::PARSE,
-                        format!("scene JSON does not match schema: {error}"),
-                    )
-                    .with_path(location)
-                    .with_hint(
-                        "check for unknown fields, missing required fields, wrong types, or trailing data",
-                    ),
-                );
-                return Err(errors);
+                return Err(parse_error(
+                    format!("scene JSON does not match schema: {error}"),
+                    location,
+                    "check for unknown fields, missing required fields, wrong types, or trailing data",
+                ));
             }
         };
+        // 2. Strict checks with exact JSON paths: duplicate keys anywhere, and
+        //    arrays where objects/structs/maps are expected.
+        if let Err(issue) = strict::check_scene(&raw) {
+            return Err(parse_error(
+                format!("scene JSON does not match schema: {}", issue.message),
+                issue.path,
+                issue.hint,
+            ));
+        }
+        // 3. Typed decode from the original text for the remaining errors
+        //    (unknown fields, wrong types, unknown variants, missing required
+        //    nested fields): keeps serde_json's line/column locations.
+        let mirror: SceneMirror = match serde_json::from_str(input) {
+            Ok(mirror) => mirror,
+            Err(error) => {
+                let location = format!("line {}, column {}", error.line(), error.column());
+                let message = error.to_string().replace("SceneMirror", "Scene");
+                return Err(parse_error(
+                    format!("scene JSON does not match schema: {message}"),
+                    location,
+                    "check for unknown fields, missing required fields, wrong types, or trailing data",
+                ));
+            }
+        };
+        let scene: Scene = mirror.into();
         let errors = scene.validate();
         if errors.is_empty() {
             Ok(scene)
@@ -524,6 +644,38 @@ impl Scene {
                 &format!("{path}.emissive"),
                 &mut errors,
             );
+            if let Some(pattern) = &material.pattern {
+                for (name, color) in [
+                    ("color_a", &pattern.color_a),
+                    ("color_b", &pattern.color_b),
+                ] {
+                    for (index, component) in color.iter().enumerate() {
+                        if !component.is_finite() || *component < 0.0 || *component > 1.0 {
+                            errors.push(
+                                SceneError::new(
+                                    error_code::MATERIAL,
+                                    format!(
+                                        "pattern.{name} components must be finite and in [0, 1]"
+                                    ),
+                                )
+                                .with_path(format!("{path}.pattern.{name}[{index}]")),
+                            );
+                        }
+                    }
+                }
+                if !(2..=64).contains(&pattern.scale) {
+                    errors.push(
+                        SceneError::new(
+                            error_code::MATERIAL,
+                            format!(
+                                "pattern.scale must be in 2..=64, got {}",
+                                pattern.scale
+                            ),
+                        )
+                        .with_path(format!("{path}.pattern.scale")),
+                    );
+                }
+            }
         }
 
         errors
@@ -959,6 +1111,14 @@ pub enum Primitive {
     Cube,
     Sphere,
     Plane,
+    /// Upright cylinder: diameter 1, height 1 (entity scale applies).
+    Cylinder,
+    /// Upright cone: base diameter 1, height 1.
+    Cone,
+    /// Torus lying in the XZ plane, about 1 unit across.
+    Torus,
+    /// Capsule along the Y axis, about 1 unit tall including caps.
+    Capsule,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
@@ -981,6 +1141,15 @@ pub struct Material {
     pub roughness: f32,
     #[serde(default)]
     pub emissive: [f32; 3],
+    /// Optional procedural colour pattern (checker / stripes / grid / dots),
+    /// rendered as a texture generated by the engine — no asset files needed.
+    /// The pattern texture is multiplied by `base_color`, as usual in PBR.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pattern: Option<Pattern>,
+    /// Render without lighting (`StandardMaterial::unlit`). Useful for UI-like
+    /// shapes, emissive signs and flat graphic looks.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub unlit: bool,
 }
 
 impl Default for Material {
@@ -990,6 +1159,63 @@ impl Default for Material {
             metallic: 0.0,
             roughness: 0.5,
             emissive: [0.0, 0.0, 0.0],
+            pattern: None,
+            unlit: false,
+        }
+    }
+}
+
+/// Procedural pattern kind for [`Pattern`].
+#[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum PatternKind {
+    /// Alternating squares (`color_a` / `color_b`).
+    Checker,
+    /// Vertical alternating bands.
+    Stripes,
+    /// Thin lines (`color_b`) on a `color_a` field.
+    Grid,
+    /// Circular `color_b` dots on a `color_a` field.
+    Dots,
+}
+
+/// Procedural colour pattern generated in-engine (no external texture files).
+///
+/// `scale` is the number of pattern cells across the 0..1 UV axis (default 8);
+/// colours are finite RGBA in `[0, 1]`. The generated texture is multiplied by
+/// the material's `base_color`; use `base_color: [1,1,1,1]` for exact pattern
+/// colours. Pattern UVs follow the mesh UVs.
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct Pattern {
+    pub kind: PatternKind,
+    #[serde(default = "default_pattern_color_a")]
+    pub color_a: [f32; 4],
+    #[serde(default = "default_pattern_color_b")]
+    pub color_b: [f32; 4],
+    #[serde(default = "default_pattern_scale")]
+    pub scale: u32,
+}
+
+fn default_pattern_color_a() -> [f32; 4] {
+    [0.92, 0.9, 0.82, 1.0]
+}
+
+fn default_pattern_color_b() -> [f32; 4] {
+    [0.08, 0.09, 0.12, 1.0]
+}
+
+fn default_pattern_scale() -> u32 {
+    8
+}
+
+impl Default for Pattern {
+    fn default() -> Self {
+        Self {
+            kind: PatternKind::Checker,
+            color_a: default_pattern_color_a(),
+            color_b: default_pattern_color_b(),
+            scale: default_pattern_scale(),
         }
     }
 }

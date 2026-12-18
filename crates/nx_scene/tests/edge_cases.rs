@@ -1,10 +1,11 @@
 //! Boundary and robustness tests for `nx_scene`.
 //!
-//! These tests intentionally lock down the *current* behavior of the scene
-//! model at its edges (limits, ordering, parse errors, non-finite input that
-//! cannot be expressed in JSON, and leniencies that are worth revisiting).
-//! Tests marked `OBSERVATION:` document behavior that may be a bug or a design
-//! gap; they assert what the code does today so the suite stays green.
+//! These tests lock down the behavior of the scene model at its edges (limits,
+//! ordering, parse errors, non-finite input that cannot be expressed in JSON,
+//! and strict JSON rules: no positional struct filling with arrays and no
+//! duplicate object keys). Tests marked `OBSERVATION:` document remaining
+//! behavior worth revisiting; they assert what the code does today so the
+//! suite stays green.
 
 use nx_scene::*;
 use serde_json::{json, Value};
@@ -143,16 +144,130 @@ fn empty_scene_and_malformed_documents() {
         assert_eq!(errors.len(), 1, "one parse error per document");
     }
 
-    // OBSERVATION: `[]` is a valid *scene*: serde's derived struct visitor reads
-    // a sequence positionally and every `Scene` field has a default, so an empty
-    // array decodes to exactly `Scene::default()` instead of a parse error.
-    let from_seq = parse("[]").unwrap();
-    assert_eq!(from_seq, Scene::default());
-    // A sequence with positional values likewise decodes field-by-field.
-    let positioned = parse(r#"[1, 7]"#).unwrap();
-    assert_eq!(positioned.version, 1);
-    assert_eq!(positioned.revision, 7);
-    assert_eq!(positioned.settings, RenderSettings::default());
+    // `[]` is NOT a valid scene: arrays may only fill real array fields, never
+    // substitute for a struct positionally. Previously serde's derived struct
+    // visitor decoded it to `Scene::default()`; now it is an E000 parse error
+    // with the offending JSON path.
+    let errors = parse("[]").unwrap_err();
+    assert_eq!(codes(&errors), vec![error_code::PARSE.to_string()]);
+    let error = errors.first().unwrap();
+    assert_eq!(error.path.as_deref(), Some("$"));
+    assert!(error.message.contains("found an array"), "{}", error.message);
+    assert!(error.message.contains("JSON object"), "{}", error.message);
+    assert!(error.hint.as_deref().is_some_and(|hint| hint.contains("JSON arrays")));
+    // Positional values are rejected too (never field-by-field struct fill).
+    let errors = parse("[1, 7]").unwrap_err();
+    assert_eq!(codes(&errors), vec![error_code::PARSE.to_string()]);
+    assert_eq!(errors.first().unwrap().path.as_deref(), Some("$"));
+}
+
+#[test]
+fn array_positional_struct_filling_is_rejected() {
+    // (document, expected JSON path of the offending struct/map position)
+    let cases: &[(&str, &str)] = &[
+        (r#"{"settings": []}"#, "settings"),
+        (r#"{"settings": [100, 200]}"#, "settings"),
+        (
+            r#"{"settings": [640, 360, [0.0, 0.0, 0.0], "camera"]}"#,
+            "settings",
+        ),
+        (r#"{"entities": []}"#, "entities"),
+        (r#"{"materials": []}"#, "materials"),
+        (r#"{"entities": {"hero": []}}"#, "entities.hero"),
+        (r#"{"entities": {"hero": {"transform": []}}}"#, "entities.hero.transform"),
+        (r#"{"entities": {"hero": {"camera": []}}}"#, "entities.hero.camera"),
+        (r#"{"entities": {"hero": {"light": []}}}"#, "entities.hero.light"),
+        (r#"{"entities": {"hero": {"mesh": []}}}"#, "entities.hero.mesh"),
+        (r#"{"entities": {"hero": {"motion": []}}}"#, "entities.hero.motion"),
+        (
+            r#"{"entities": {"hero": {"motion": {"orbit": []}}}}"#,
+            "entities.hero.motion.orbit",
+        ),
+        (r#"{"runtime": []}"#, "runtime"),
+        (r#"{"materials": {"m": []}}"#, "materials.m"),
+        (r#"{"materials": {"m": {"pattern": []}}}"#, "materials.m.pattern"),
+    ];
+    for (doc, expected_path) in cases {
+        let errors = parse(doc).unwrap_err();
+        assert_eq!(codes(&errors), vec![error_code::PARSE.to_string()], "doc {doc}");
+        let error = errors.first().unwrap();
+        assert_eq!(error.path.as_deref(), Some(*expected_path), "doc {doc}: {error}");
+        assert!(
+            error.message.contains("found an array") && error.message.contains("JSON object"),
+            "doc {doc}: {}",
+            error.message
+        );
+        assert!(
+            error.hint.as_deref().is_some_and(|hint| hint.contains("JSON arrays")),
+            "doc {doc}: hint {:?}",
+            error.hint
+        );
+    }
+
+    // Real array fields are unaffected: translation/rotation/scale,
+    // clear_color, tags, pattern colours, spin and orbit center still work.
+    let scene = parse(
+        r#"{
+            "settings": {"clear_color": [0.1, 0.2, 0.3]},
+            "runtime": {"fps": 8, "duration_s": 2.0, "loop": true},
+            "entities": {
+                "cam": {"camera": {}},
+                "hero": {
+                    "tags": ["a", "b"],
+                    "transform": {
+                        "translation": [1.0, 2.0, 3.0],
+                        "rotation_euler_deg": [0.0, 45.0, 0.0],
+                        "scale": [1.0, 2.0, 1.0]
+                    },
+                    "mesh": {"primitive": "torus", "material": "m"},
+                    "motion": {
+                        "spin_deg_per_s": [0.0, 90.0, 0.0],
+                        "orbit": {"center": [1.0, 0.0, 2.0], "speed_deg_per_s": 30.0}
+                    }
+                }
+            },
+            "materials": {"m": {"pattern": {
+                "kind": "checker",
+                "color_a": [1.0, 0.0, 0.0, 1.0],
+                "color_b": [0.0, 0.0, 1.0, 1.0],
+                "scale": 8
+            }}}
+        }"#,
+    )
+    .unwrap();
+    assert!(scene.validate().is_empty());
+    assert_eq!(scene.settings.clear_color, [0.1, 0.2, 0.3]);
+    assert_eq!(scene.entities["hero"].transform.translation, [1.0, 2.0, 3.0]);
+    assert_eq!(scene.entities["hero"].tags, vec!["a".to_string(), "b".to_string()]);
+    assert_eq!(
+        scene.materials["m"].pattern.as_ref().unwrap().color_a,
+        [1.0, 0.0, 0.0, 1.0]
+    );
+    assert_eq!(
+        scene.entities["hero"].motion.as_ref().unwrap().spin_deg_per_s,
+        [0.0, 90.0, 0.0]
+    );
+
+    // Wrong length/type inside a real array field stays an ordinary typed serde
+    // error with its line/column location (never positional struct filling).
+    for doc in [
+        r#"{"entities": {"hero": {"transform": {"translation": [1.0, 2.0]}}}}"#,
+        r#"{"entities": {"hero": {"tags": [1, 2]}}}"#,
+        r#"{"materials": {"m": {"pattern": {"kind": "checker", "color_a": [1.0, 0.0, 0.0]}}}}"#,
+    ] {
+        let errors = parse(doc).unwrap_err();
+        assert_eq!(codes(&errors), vec![error_code::PARSE.to_string()], "doc {doc}");
+        assert!(
+            errors
+                .first()
+                .unwrap()
+                .path
+                .as_deref()
+                .unwrap_or_default()
+                .starts_with("line "),
+            "doc {doc}"
+        );
+    }
 }
 
 #[test]
@@ -368,7 +483,7 @@ fn nested_unknown_fields_are_parse_errors() {
         ("mesh", Box::new(|doc| doc["entities"]["hero"]["mesh"]["uv"] = json!(true))),
         ("material", Box::new(|doc| doc["materials"]["steel"]["clearcoat"] = json!(0.5))),
         ("light type variant", Box::new(|doc| doc["entities"]["sun"]["light"]["type"] = json!("spot"))),
-        ("primitive variant", Box::new(|doc| doc["entities"]["hero"]["mesh"]["primitive"] = json!("cone"))),
+        ("primitive variant", Box::new(|doc| doc["entities"]["hero"]["mesh"]["primitive"] = json!("pyramid"))),
     ];
 
     for (label, mutate) in mutations {
@@ -1208,6 +1323,7 @@ fn material_boundaries() {
             metallic: f32::INFINITY,
             roughness: f32::NAN,
             emissive: [f32::NAN, 0.0, 0.0],
+            ..Material::default()
         },
     );
     let errors = scene.validate();
@@ -1381,55 +1497,131 @@ fn defaults_roundtrip_and_omitted_fields() {
 }
 
 #[test]
-fn duplicate_json_keys_last_wins() {
-    // OBSERVATION: duplicate *map* keys (entity / material ids) are silently
-    // accepted by serde_json and the last value wins. A duplicate entity id in a
-    // hand-edited or generated document can silently drop content: the earlier
-    // object is gone and validation never sees the collision.
-    let scene = parse(
-        r#"{
-            "entities": {
-                "a": {"name": "first"},
-                "a": {"name": "second"}
-            },
-            "materials": {
-                "m": {"metallic": 0.0},
-                "m": {"metallic": 0.5}
-            }
-        }"#,
-    )
-    .unwrap();
-    assert_eq!(scene.revision, 0);
-    assert_eq!(scene.entities.len(), 1);
-    assert_eq!(scene.entities["a"].name.as_deref(), Some("second"));
-    assert_eq!(scene.materials.len(), 1);
-    assert_eq!(scene.materials["m"].metallic, 0.5);
-
-    // In contrast, duplicate *struct fields* are rejected by serde's derived
-    // visitor as E000 PARSE errors ("duplicate field").
-    for doc in [
-        r#"{"revision":1,"revision":2}"#,
-        r#"{"version":1,"version":1}"#,
-        r#"{"settings":{"width":640,"width":1280}}"#,
-        r#"{"entities":{"a":{"name":"one","name":"two"}}}"#,
-        r#"{"materials":{"m":{"metallic":0.1,"metallic":0.2}}}"#,
-        r#"{"entities":{"a":{"camera":{"fov_deg":60.0,"fov_deg":90.0}}}}"#,
-    ] {
+fn duplicate_json_keys_are_rejected() {
+    // Duplicate *map* keys (entity / material ids) must not silently last-win:
+    // the earlier object would be dropped without validation ever seeing it.
+    // Duplicate struct fields are rejected through the same E000 + JSON-path
+    // mechanism (previously serde reported "duplicate field" with a line/column).
+    let cases: &[(&str, &str)] = &[
+        (
+            r#"{"entities": {"a": {"name": "first"}, "a": {"name": "second"}}}"#,
+            "entities.a",
+        ),
+        (
+            r#"{"materials": {"m": {"metallic": 0.0}, "m": {"metallic": 0.5}}}"#,
+            "materials.m",
+        ),
+        (
+            r#"{"runtime": {"fps": 8}, "runtime": {"fps": 12}}"#,
+            "runtime",
+        ),
+        (r#"{"settings": {}, "settings": {}}"#, "settings"),
+        (r#"{"revision": 1, "revision": 2}"#, "revision"),
+        (r#"{"version": 1, "version": 1}"#, "version"),
+        (r#"{"settings": {"width": 640, "width": 1280}}"#, "settings.width"),
+        (
+            r#"{"entities": {"a": {"name": "one", "name": "two"}}}"#,
+            "entities.a.name",
+        ),
+        (
+            r#"{"materials": {"m": {"metallic": 0.1, "metallic": 0.2}}}"#,
+            "materials.m.metallic",
+        ),
+        (
+            r#"{"entities": {"a": {"camera": {"fov_deg": 60.0, "fov_deg": 90.0}}}}"#,
+            "entities.a.camera.fov_deg",
+        ),
+        (r#"{"entities": {}, "entities": {}}"#, "entities"),
+        (
+            r#"{"materials": {"m": {"pattern": {"kind": "checker", "kind": "dots"}}}}"#,
+            "materials.m.pattern.kind",
+        ),
+        (r#"{"runtime": {"fps": 8, "fps": 12}}"#, "runtime.fps"),
+        (
+            r#"{"entities": {"a": {"motion": {"orbit": {"center": [0, 0, 0], "center": [1, 0, 0]}}}}}"#,
+            "entities.a.motion.orbit.center",
+        ),
+    ];
+    for (doc, expected_path) in cases {
         let errors = parse(doc).unwrap_err();
         assert_eq!(codes(&errors), vec![error_code::PARSE.to_string()], "doc {doc}");
         let error = errors.first().unwrap();
+        assert_eq!(error.path.as_deref(), Some(*expected_path), "doc {doc}: {error}");
         assert!(
-            error.message.contains("duplicate field"),
+            error.message.contains("duplicate"),
             "doc {doc}: {}",
             error.message
         );
-        assert!(error.path.as_deref().unwrap_or_default().starts_with("line "));
+        assert!(
+            error.hint.as_deref().is_some_and(|hint| hint.contains("unique")),
+            "doc {doc}: hint {:?}",
+            error.hint
+        );
     }
 
-    // One invalid duplicate key still fails validation even though the last value
-    // wins: the key itself is what matters.
-    let errors = parse(r#"{"entities":{"bad.id":{},"bad.id":{}}}"#).unwrap_err();
-    assert_eq!(codes(&errors), vec![error_code::ID.to_string()]);
+    // Rejection happens before semantic validation: a duplicated invalid id is
+    // a duplicate-key E000 (not E002), and a duplicate key never reaches the
+    // last-wins map.
+    let errors = parse(r#"{"entities": {"bad.id": {}, "bad.id": {}}}"#).unwrap_err();
+    assert_eq!(codes(&errors), vec![error_code::PARSE.to_string()]);
+    assert_eq!(errors.first().unwrap().path.as_deref(), Some("entities.bad.id"));
+    assert!(errors.first().unwrap().message.contains("duplicate"));
+
+    // Duplicate keys inside unknown/ignored objects are still rejected (a
+    // generator or editor must not silently drop one of them).
+    let errors = parse(r#"{"mystery": {"x": 1, "x": 2}}"#).unwrap_err();
+    assert_eq!(codes(&errors), vec![error_code::PARSE.to_string()]);
+    assert_eq!(errors.first().unwrap().path.as_deref(), Some("mystery.x"));
+    assert!(errors.first().unwrap().message.contains("duplicate"));
+
+    // Valid scenes without duplicate keys still parse and validate.
+    let scene = parse_value(&base()).unwrap();
+    assert!(scene.validate().is_empty());
+}
+
+#[test]
+fn strict_json_applies_to_direct_serde_entry_points_too() {
+    // The custom `Deserialize` for `Scene` runs the same strict pass, so callers
+    // using `serde_json::from_str::<Scene>` / `from_value::<Scene>` cannot bypass
+    // the object-only / duplicate-key rules either.
+    let err = serde_json::from_str::<Scene>("[]").unwrap_err();
+    let message = err.to_string();
+    assert!(message.contains("found an array"), "{message}");
+    assert!(message.contains("at `$`"), "{message}");
+
+    let err = serde_json::from_str::<Scene>(r#"{"entities": {"a": {}, "a": {}}}"#).unwrap_err();
+    let message = err.to_string();
+    assert!(message.contains("duplicate object key `a`"), "{message}");
+    assert!(message.contains("entities.a"), "{message}");
+
+    for bad in [
+        json!({"settings": []}),
+        json!({"entities": {"hero": []}}),
+        json!({"materials": {"m": {"pattern": []}}}),
+    ] {
+        let err = Scene::from_json_str(&bad.to_string()).unwrap_err();
+        assert_eq!(codes(&err), vec![error_code::PARSE.to_string()]);
+        let err = serde_json::from_value::<Scene>(bad.clone()).unwrap_err();
+        let message = err.to_string();
+        assert!(message.contains("found an array"), "{bad}: {message}");
+    }
+
+    // Valid documents still round-trip through direct serde.
+    let scene = parse_value(&base()).unwrap();
+    let direct: Scene = serde_json::from_str(&scene.to_json_string_pretty()).unwrap();
+    assert_eq!(direct, scene);
+
+    // The internal mirror type never leaks into user-facing messages.
+    for bad in ["null", "\"scene\""] {
+        let errors = parse(bad).unwrap_err();
+        let error = errors.first().unwrap();
+        assert!(error.path.as_deref().unwrap_or_default().starts_with("line "));
+        assert!(
+            !error.message.contains("SceneMirror"),
+            "input {bad}: {}",
+            error.message
+        );
+    }
 }
 
 #[test]

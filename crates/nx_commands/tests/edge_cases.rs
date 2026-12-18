@@ -1162,7 +1162,7 @@ fn set_type_errors_are_deserialize_and_range_errors_are_validation() {
         ("entities.hero.transform.translation.0", json!([])),
         ("entities.hero.transform.scale", json!([1.0, 1.0])),
         ("entities.hero.mesh", json!({})),
-        ("entities.hero.mesh.primitive", json!("cone")),
+        ("entities.hero.mesh.primitive", json!("pyramid")),
         ("entities.hero.mesh.cast_shadow", json!("yes")),
         ("entities.sun.light.type", json!("spot")),
         ("entities.sun.light.intensity", json!("1.0")),
@@ -1266,113 +1266,114 @@ fn set_type_errors_are_deserialize_and_range_errors_are_validation() {
 }
 
 #[test]
-fn struct_fields_accept_positional_json_arrays() {
-    // OBSERVATION: serde's derived struct visitors also accept sequences, so a
-    // JSON array can replace an object field positionally. This is not the
-    // documented wire format (objects are), and it means `[]` resets a struct to
-    // its defaults instead of failing the type check.
-    let mut store = scene_store();
+fn struct_fields_reject_positional_json_arrays() {
+    // JSON arrays may only fill real array fields. A sequence must never stand
+    // in for a struct/object positionally (previously `[]` reset a block to its
+    // defaults). `set` goes through the same strict scene decoder as
+    // `Scene::from_json_str`, so these are C_DESERIALIZE with the command path
+    // and the whole batch is rolled back.
+    let cases: &[(&str, Value, &str)] = &[
+        // (command path, value, expected array path in the strict error)
+        ("settings", json!([]), "settings"),
+        ("settings", json!([100, 200]), "settings"),
+        (
+            "settings",
+            json!([640, 360, [0.0, 0.0, 0.0], "camera"]),
+            "settings",
+        ),
+        ("entities", json!([]), "entities"),
+        ("materials", json!([]), "materials"),
+        ("entities.hero", json!([]), "entities.hero"),
+        ("entities.hero.transform", json!([]), "entities.hero.transform"),
+        ("entities.hero.camera", json!([]), "entities.hero.camera"),
+        ("entities.hero.light", json!([]), "entities.hero.light"),
+        ("entities.hero.mesh", json!([]), "entities.hero.mesh"),
+        ("entities.hero.motion", json!([]), "entities.hero.motion"),
+        (
+            "entities.hero.motion.orbit",
+            json!([]),
+            "entities.hero.motion.orbit",
+        ),
+        ("runtime", json!([]), "runtime"),
+        ("materials.steel", json!([]), "materials.steel"),
+        (
+            "materials.steel",
+            json!([[0.1, 0.2, 0.3, 1.0], 0.25, 0.75]),
+            "materials.steel",
+        ),
+        (
+            "materials.steel.pattern",
+            json!([]),
+            "materials.steel.pattern",
+        ),
+    ];
+    for (path, value, reported_path) in cases {
+        let mut store = scene_store();
+        let err = store
+            .apply(&batch(json!({"ops": [{"op":"set","path":path,"value":value.clone()}]})))
+            .unwrap_err();
+        assert_eq!(err.code, code::DESERIALIZE, "path {path} value {value}");
+        assert_eq!(err.path.as_deref(), Some(*path), "path {path} value {value}");
+        assert_eq!(err.op_index, Some(0), "path {path} value {value}");
+        assert!(
+            err.message.contains("does not fit the scene schema"),
+            "path {path}: {}",
+            err.message
+        );
+        assert!(
+            err.message.contains("found an array"),
+            "path {path}: {}",
+            err.message
+        );
+        assert!(
+            err.message.contains(&format!("at `{reported_path}`")),
+            "path {path}: {}",
+            err.message
+        );
+        assert!(err.hint.as_deref().unwrap().contains("JSON type/shape"));
+        assert_eq!(store.scene(), &original(), "path {path} must not mutate");
+        assert_eq!(store.revision(), 3);
+        assert_eq!(store.generation(), 0);
+        assert!(!store.can_undo());
+    }
 
-    // `[]` decodes as "every field default" for RenderSettings.
+    // Real array fields still accept arrays through `set`.
+    let mut store = scene_store();
     let outcome = store
-        .apply(&batch(json!({"ops": [{"op":"set","path":"settings","value":[]}]})))
-        .unwrap();
-    assert_eq!(store.scene().settings, RenderSettings::default());
-    assert_eq!(store.scene().settings.width, 1280);
-    assert_eq!(store.scene().settings.height, 720);
-    assert!(outcome.changed.settings_changed);
-
-    // Positional fields follow declaration order: width, height, clear_color,
-    // active_camera. Omitted trailing fields fall back to their defaults.
-    store
-        .apply(&batch(json!({"ops": [{"op":"set","path":"settings","value":[100, 200]}]})))
-        .unwrap();
-    assert_eq!(store.scene().settings.width, 100);
-    assert_eq!(store.scene().settings.height, 200);
-    assert_eq!(store.scene().settings.clear_color, [0.02, 0.02, 0.03]);
-    assert_eq!(store.scene().settings.active_camera, None);
-
-    // Positional active_camera is validated like any other value.
-    store
         .apply(&batch(json!({"ops": [
-            {"op":"set","path":"settings","value":[640, 360, [0.0, 0.0, 0.0], "camera"]}
+            {"op":"set","path":"entities.hero.tags","value":["hero","editable"]},
+            {"op":"set","path":"entities.hero.transform.translation","value":[1.0, 2.0, 3.0]},
+            {"op":"set","path":"settings.clear_color","value":[0.1, 0.2, 0.3]},
+            {"op":"set","path":"entities.hero.motion.spin_deg_per_s","value":[0.0, 90.0, 0.0]},
+            {"op":"set","path":"materials.steel.pattern.color_a","value":[1.0, 0.0, 0.0, 1.0]}
         ]})))
         .unwrap();
-    assert_eq!(store.scene().settings.active_camera.as_deref(), Some("camera"));
-    let err = store
-        .apply(&batch(json!({"ops": [
-            {"op":"set","path":"settings","value":[640, 360, [0.0, 0.0, 0.0], "nobody"]}
-        ]})))
-        .unwrap_err();
-    assert_eq!(err.code, code::VALIDATION);
-    assert_eq!(err.path.as_deref(), Some("settings.active_camera"));
-
-    // A positional field of the wrong type still fails deserialization.
-    let err = store
-        .apply(&batch(json!({"ops": [{"op":"set","path":"settings","value":[100, "oops"]}]})))
-        .unwrap_err();
-    assert_eq!(err.code, code::DESERIALIZE);
-
-    // `[]` replaces a whole entity with Entity::default()...
-    let mut store = scene_store();
-    let outcome = store
-        .apply(&batch(json!({"ops": [{"op":"set","path":"entities.hero","value":[]}]})))
-        .unwrap();
-    assert_eq!(store.scene().entities["hero"], Entity::default());
-    assert_eq!(outcome.changed.changed_entities, vec!["hero".to_string()]);
-
-    // Maps do NOT accept sequences: `[]` for the entities map is a deserialize
-    // error (only structs have the positional-sequence leniency), so an empty
-    // array cannot accidentally wipe all entities.
-    let mut store = scene_store();
-    let err = store
-        .apply(&batch(json!({"ops": [{"op":"set","path":"entities","value":[]}]})))
-        .unwrap_err();
-    assert_eq!(err.code, code::DESERIALIZE);
-    assert_eq!(err.path.as_deref(), Some("entities"));
-    assert_eq!(err.op_index, Some(0));
-    assert!(err.message.contains("invalid type: sequence, expected a map"));
-    assert_eq!(store.scene(), &original());
-    // Same for the materials map.
-    let err = store
-        .apply(&batch(json!({"ops": [{"op":"set","path":"materials","value":[]}]})))
-        .unwrap_err();
-    assert_eq!(err.code, code::DESERIALIZE);
-    assert_eq!(err.path.as_deref(), Some("materials"));
-
-    // `[]` for Transform resets translation/rotation/scale to defaults.
-    let mut store = scene_store();
-    store
-        .apply(&batch(json!({"ops": [
-            {"op":"set","path":"entities.hero.transform","value":[]}
-        ]})))
-        .unwrap();
-    assert_eq!(store.scene().entities["hero"].transform, Transform::default());
-    assert_eq!(store.scene().entities["hero"].transform.translation, [0.0, 0.0, 0.0]);
-    assert_eq!(store.scene().entities["hero"].transform.rotation_euler_deg, [0.0, 0.0, 0.0]);
-    assert_eq!(store.scene().entities["hero"].transform.scale, [1.0, 1.0, 1.0]);
-
-    // Positional Material is base_color, metallic, roughness, emissive.
-    let mut store = scene_store();
-    store
-        .apply(&batch(json!({"ops": [
-            {"op":"set","path":"materials.steel","value":[[0.1, 0.2, 0.3, 1.0], 0.25, 0.75]}
-        ]})))
-        .unwrap();
-    let material = &store.scene().materials["steel"];
-    assert_eq!(material.base_color, [0.1, 0.2, 0.3, 1.0]);
-    assert_eq!(material.metallic, 0.25);
-    assert_eq!(material.roughness, 0.75);
-    assert_eq!(material.emissive, [0.0, 0.0, 0.0]);
-
-    // A sequence whose first element has the wrong type still fails.
-    let err = store
-        .apply(&batch(json!({"ops": [
-            {"op":"set","path":"materials.steel","value":["red", 0.5]}
-        ]})))
-        .unwrap_err();
-    assert_eq!(err.code, code::DESERIALIZE);
-    assert_eq!(err.path.as_deref(), Some("materials.steel"));
+    assert_eq!(outcome.revision, 4);
+    assert_eq!(outcome.applied_ops, 5);
+    let scene = store.scene();
+    assert_eq!(
+        scene.entities["hero"].tags,
+        vec!["hero".to_string(), "editable".to_string()]
+    );
+    assert_eq!(scene.entities["hero"].transform.translation, [1.0, 2.0, 3.0]);
+    assert_eq!(scene.settings.clear_color, [0.1, 0.2, 0.3]);
+    assert_eq!(
+        scene.entities["hero"]
+            .motion
+            .as_ref()
+            .unwrap()
+            .spin_deg_per_s,
+        [0.0, 90.0, 0.0]
+    );
+    assert_eq!(
+        scene.materials["steel"]
+            .pattern
+            .as_ref()
+            .unwrap()
+            .color_a,
+        [1.0, 0.0, 0.0, 1.0]
+    );
+    assert!(scene.validate().is_empty());
 }
 
 #[test]
@@ -1499,6 +1500,8 @@ fn typed_non_finite_values_are_rejected_by_validation() {
                 metallic: None,
                 roughness: None,
                 emissive: None,
+                pattern: None,
+                unlit: None,
             }],
             "materials.steel.base_color[0]",
             error_code::MATERIAL,
@@ -1510,6 +1513,8 @@ fn typed_non_finite_values_are_rejected_by_validation() {
                 metallic: Some(f32::NAN),
                 roughness: None,
                 emissive: None,
+                pattern: None,
+                unlit: None,
             }],
             "materials.steel.metallic",
             error_code::MATERIAL,
@@ -1521,6 +1526,8 @@ fn typed_non_finite_values_are_rejected_by_validation() {
                 metallic: None,
                 roughness: Some(f32::INFINITY),
                 emissive: None,
+                pattern: None,
+                unlit: None,
             }],
             "materials.steel.roughness",
             error_code::MATERIAL,
@@ -1532,6 +1539,8 @@ fn typed_non_finite_values_are_rejected_by_validation() {
                 metallic: None,
                 roughness: None,
                 emissive: Some([f32::NAN, 0.0, 0.0]),
+                pattern: None,
+                unlit: None,
             }],
             "materials.steel.emissive[0]",
             error_code::VALUE,
@@ -1848,13 +1857,14 @@ fn set_material_boundaries_and_atomicity() {
             metallic: 0.0,
             roughness: 1.0,
             emissive: [0.0, 0.0, 0.0],
+            ..Material::default()
         }
     );
     assert_eq!(outcome.changed.changed_materials, vec!["steel".to_string()]);
     assert!(outcome.changed.changed_entities.is_empty());
     let after_success = store.scene().clone();
 
-    // Out-of-range values parse and then fail scene validation (op_index absent).
+    // Out-of-range values parse and then fail scene validation (attributed to the op).
     // Each probe is atomic, so the material stays at the successful state above.
     let bad: &[(&str, Value, &str, &str)] = &[
         (
@@ -1945,6 +1955,8 @@ fn set_material_boundaries_and_atomicity() {
             metallic: Some(f32::NAN),
             roughness: None,
             emissive: None,
+            pattern: None,
+            unlit: None,
         }]))
         .unwrap_err();
     assert_eq!(err.code, code::VALIDATION);
@@ -2975,7 +2987,7 @@ fn command_roundtrip_with_all_variants() {
             {"op":"set","path":"entities.hero.transform.translation.1","value":2.5},
             {"op":"set_transform","id":"hero","translation":[1.0,2.0,3.0],"rotation_euler_deg":[0.0,45.0,0.0],"scale":[2.0,1.0,1.0]},
             {"op":"set_light","id":"sun","color":[1.0,0.5,0.2],"intensity":3.0},
-            {"op":"set_material","material":"steel","base_color":[0.9,0.1,0.1,1.0],"metallic":0.8,"roughness":0.3,"emissive":[0.1,0.0,0.0]},
+            {"op":"set_material","material":"steel","base_color":[0.9,0.1,0.1,1.0],"metallic":0.8,"roughness":0.3,"emissive":[0.1,0.0,0.0],"pattern":{"kind":"checker","color_a":[1.0,0.0,0.0,1.0],"color_b":[0.0,0.0,1.0,1.0],"scale":8},"unlit":true},
             {"op":"rename","id":"hero","name":"Hero"}
         ]
     });
@@ -3016,6 +3028,18 @@ fn command_roundtrip_with_all_variants() {
     assert_eq!(value["dry_run"], true);
     assert_eq!(value["expected_revision"], 3);
     assert_eq!(value["expected_generation"], 5);
+    // `set_material` round-trips its optional pattern/unlit fields.
+    assert_eq!(value["ops"][5]["pattern"]["kind"], "checker");
+    assert_eq!(value["ops"][5]["unlit"], true);
+    // ...and omits them when not provided.
+    let minimal_material = batch(json!({
+        "ops": [{"op":"set_material","material":"steel","metallic":0.5}]
+    }));
+    let value: Value = serde_json::to_value(&minimal_material).unwrap();
+    assert_eq!(
+        value["ops"][0],
+        json!({"op":"set_material","material":"steel","metallic":0.5})
+    );
 }
 
 #[test]

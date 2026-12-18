@@ -29,25 +29,18 @@ struct MockServer {
 impl MockServer {
     fn new(status: u16, headers: Vec<(String, String)>, body: Vec<u8>) -> Self {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
-        listener.set_nonblocking(true).unwrap();
         let addr = listener.local_addr().unwrap();
         let (tx, rx) = mpsc::channel();
         let handle = thread::spawn(move || {
-            // Wait up to 5 seconds for one connection.
-            let deadline = std::time::Instant::now() + Duration::from_secs(5);
-            let stream = loop {
-                match listener.accept() {
-                    Ok((stream, _)) => break Some(stream),
-                    Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {
-                        if std::time::Instant::now() > deadline {
-                            break None;
-                        }
-                        thread::sleep(Duration::from_millis(2));
-                    }
-                    Err(_) => break None,
-                }
+            // Blocking accept: every test connects exactly once. The previous
+            // non-blocking accept poll loop flaked on Windows (roughly 1 in 80
+            // parallel runs: the client occasionally saw "error sending
+            // request" because accept returned a transient error and the
+            // listener was dropped). A blocking accept has no such race.
+            // `Drop` detaches this thread; it is reaped at process exit.
+            let Ok((mut stream, _)) = listener.accept() else {
+                return;
             };
-            let Some(mut stream) = stream else { return };
             let mut reader = BufReader::new(stream.try_clone().unwrap());
             let mut request_line = String::new();
             let _ = reader.read_line(&mut request_line);
@@ -113,11 +106,10 @@ impl MockServer {
 
 impl Drop for MockServer {
     fn drop(&mut self) {
-        // The mock loop has a 5 second accept timeout; avoid blocking the test
-        // teardown if no request was made.
+        // Detach instead of joining so a test that fails before connecting can
+        // never hang teardown. The listener/thread is reaped at process exit.
         if let Some(handle) = self.handle.take() {
             if !handle.is_finished() {
-                // Detach; process teardown reaps it.
                 drop(handle);
             }
         }

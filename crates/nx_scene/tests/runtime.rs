@@ -23,14 +23,6 @@ fn scene_with(extra: serde_json::Value) -> Scene {
     serde_json::from_value(doc).expect("runtime test scene JSON")
 }
 
-fn paths(scene: &Scene) -> Vec<String> {
-    scene
-        .validate()
-        .into_iter()
-        .filter_map(|error| error.path)
-        .collect()
-}
-
 fn approx(a: [f32; 3], b: [f32; 3]) {
     for (x, y) in a.iter().zip(b.iter()) {
         assert!((x - y).abs() < 1e-4, "{a:?} != {b:?}");
