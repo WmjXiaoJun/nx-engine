@@ -79,6 +79,7 @@ POSITION min/max × node world matrices with a per-path cache; nearest t wins.
 | Node mock smoke | **332/332** |
 | Live hall pick | `POST /api/pick (0.5,0.5)` → `pump_hall` / `North Booster Pump Hall` / model / tested 19 |
 | GPU tests | renderer unchanged; last green 4/4 at P2-4, not rerun |
+| GitHub Actions `nx-ci` | run `50555671605` (commit `fc37b48`): **5/5 jobs success** — core Ubuntu + Windows, Bevy integration crates, wasm32 check, Studio mock smoke 332 |
 
 Artifacts: `out/studio/verify/editor-e2e/` (result JSON, server logs,
 screenshots); docs screenshots
