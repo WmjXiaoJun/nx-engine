@@ -80,6 +80,7 @@ version `2025-06-18` (the client's requested version is echoed).
 | `nx_play_control` | `POST /api/runtime/control`: `{action: play\|pause\|step\|reset\|seek, ticks?, time_s?}`. `step` pauses then advances exact whole ticks (1..=600); returns query shape + `ok`. Does not touch the scene. |
 | `nx_play_tick` | Shortcut for `step`: `{ticks?}` (default 1). |
 | `nx_play_measure` | `GET /api/runtime/measure`: 16.667 ms tick budget, last preview bake ms / avg per baked frame, render resolution/fps/frame count and transaction timings (not live GPU timing). |
+| `nx_pick` | `POST /api/pick`: CPU raycast through the active camera at normalized image `{x,y,time_s?}` → nearest drawn mesh/model entity (`hit`, `name`, `kind`, `distance`, `tested`). AABB/bounds picking; hidden/camera/light skipped; hall = whole `pump_hall`. |
 
 There is deliberately **no** tool to delete files, upload, execute commands, or
 call arbitrary URLs. Writes are only scene command batches through Studio.
@@ -121,6 +122,10 @@ frame. During this iteration the full smoke passed against the real backend
 - Loopback, single Studio session, no auth/TLS (use only on a local machine).
 - `nx_play_*` control a **simulation clock only**; rendering stays the baked
   preview (`nx_runtime_preview`) — no real-time 60 fps frame rendering exists.
+- `nx_pick` is CPU **bounds** picking (entity-level AABB for `mesh`/`model`;
+  glTF/GLB scene bounds cached per path), not triangle/submesh picking. It does
+  not change the scene; use `nx_apply` to move/select state after a hit.
+- **20 tools total** (P2-6 adds `nx_pick`; `nx_play_*` added in P2-5).
 - `nx_list_assets` is read-only; asset uploads/shared library and dedicated
   insert/replace helpers are still next (the Studio `资产` tab does insert via
   `nx_apply`-equivalent set ops).

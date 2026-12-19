@@ -351,6 +351,20 @@ pub fn tool_definitions() -> Vec<Value> {
             "Measure the runtime stack: tick budget (1000/60), last preview bake ms and average ms per baked preview frame, resolution/fps/frame_count, preview rendered/dirty state, and recent apply/render/undo/redo/restore timings. Clearly separates simulation budget from preview render cost.",
             empty_object_schema(),
         ),
+        tool(
+            "nx_pick",
+            "CPU viewport pick: cast a ray through the active scene camera at normalized image coordinates (x right, y down, 0..=1) and return the nearest drawn mesh/model entity (id, name, kind, distance). Optional time_s evaluates animated camera/entity transforms. Bounds-based (AABB), not triangle exact; camera/light-only entities are not pickable.",
+            json!({
+                "type": "object",
+                "properties": {
+                    "x": {"type": "number", "minimum": 0, "maximum": 1, "description": "Normalized image x (0 left .. 1 right)."},
+                    "y": {"type": "number", "minimum": 0, "maximum": 1, "description": "Normalized image y (0 top .. 1 bottom)."},
+                    "time_s": {"type": "number", "minimum": 0, "maximum": 86400, "description": "Optional sample time for camera/motion (default 0)."}
+                },
+                "required": ["x", "y"],
+                "additionalProperties": false
+            }),
+        ),
     ]
 }
 
@@ -487,6 +501,15 @@ impl<C: StudioApi> McpServer<C> {
                 let ticks = arguments.get("ticks").cloned().unwrap_or(json!(1));
                 let body = json!({"action": "step", "ticks": ticks});
                 Ok(self.post_json("/api/runtime/control", Some(&body)))
+            }
+            "nx_pick" => {
+                let mut body = serde_json::Map::new();
+                for key in ["x", "y", "time_s"] {
+                    if let Some(value) = arguments.get(key) {
+                        body.insert(key.to_string(), value.clone());
+                    }
+                }
+                Ok(self.post_json("/api/pick", Some(&Value::Object(body))))
             }
             other => Err(format!("Unknown tool: {other}")),
         }
@@ -746,6 +769,7 @@ mod tests {
             "nx_get_screenshot", "nx_list_models", "nx_select_model",
             "nx_get_diagnostics", "nx_get_usage", "nx_list_assets",
             "nx_play_query", "nx_play_control", "nx_play_tick", "nx_play_measure",
+            "nx_pick",
         ] {
             assert!(names.contains(&expected), "missing tool {expected}");
         }
@@ -872,6 +896,7 @@ mod tests {
             json_response(200, json!({"tick": 60, "time_s": 1.0, "channels": {}})),
             json_response(200, json!({"tick_budget_ms": 16.667})),
             json_response(200, json!({"ok": true, "tick": 61})),
+            json_response(200, json!({"hit": "hero_cube", "kind": "mesh"})),
         ]));
         let control = call(
             &mut server,
@@ -896,6 +921,12 @@ mod tests {
         assert_eq!(
             server.client.calls[3].2,
             Some(json!({"action": "step", "ticks": 1}))
+        );
+        call(&mut server, 24, "nx_pick", json!({"x": 0.5, "y": 0.5}));
+        assert_eq!(server.client.calls[4].1, "/api/pick");
+        assert_eq!(
+            server.client.calls[4].2,
+            Some(json!({"x": 0.5, "y": 0.5}))
         );
     }
 

@@ -23,6 +23,8 @@ nx_llm_provider_openai = { path = "../nx_llm_provider_openai" }
 nx_scene = { path = "../nx_scene" }
 async-trait = "0.1"
 futures-util = "0.3"
+glam = "0.33"
+gltf = { version = "1.4", features = ["KHR_materials_unlit"] }
 image = { version = "0.25", default-features = false, features = ["png", "jpeg"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"

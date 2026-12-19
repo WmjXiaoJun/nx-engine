@@ -56,6 +56,10 @@ const SCENE_TABS = ['entities', 'materials', 'settings', 'assets'];
     viewportRevChip: $('#viewport-rev-chip'),
     viewportMediaChip: $('#viewport-media-chip'),
     viewportModelChip: $('#viewport-model-chip'),
+    viewportStage: $('#viewport-stage'),
+    viewportInteract: $('#viewport-interact'),
+    viewportGizmoSvg: $('#viewport-gizmo-svg'),
+    gizmoHint: $('#gizmo-hint'),
     viewportImage: $('#viewport-image'),
     viewportFallback: $('#viewport-fallback'),
     viewportFallbackTitle: $('#viewport-fallback-title'),
@@ -161,6 +165,16 @@ const SCENE_TABS = ['entities', 'materials', 'settings', 'assets'];
     simData: null,
     simBusy: false,
     simError: null,
+    // P2-6 CPU viewport picking + world-axis move gizmo over the rendered image
+    viewportGizmo: {
+      handles: [],
+      marker: null,
+      dragging: null,
+      busy: false,
+      lastPick: null,
+      lastPickError: null,
+      lastHint: '',
+    },
     sceneTab: 'entities',
     sceneSelection: { entityId: null, materialId: null },
     sceneFilter: { query: '', type: 'all' },
@@ -1145,6 +1159,444 @@ const SCENE_TABS = ['entities', 'materials', 'settings', 'assets'];
       state.simBusy = false;
       updateSimUi();
     }
+  }
+
+  // ── P2-6 viewport picking + world-axis move gizmo ─────────────────────────
+  // The editor viewport is a rendered PNG (no WebGL canvas yet). Picking is a
+  // CPU raycast through the scene camera (`POST /api/pick`); the gizmo is an
+  // SVG drawn over the image and axis dragging is computed client-side from
+  // the same camera projection, then committed as one undoable `set` apply.
+
+  const SVG_NS = 'http://www.w3.org/2000/svg';
+  const GIZMO_LENGTH_PX = 78;
+  const GIZMO_SNAP_M = 0.1;
+  const GIZMO_COLORS = { x: '#ff6f6f', y: '#86e894', z: '#72aeff' };
+  const GIZMO_AXES = { x: [1, 0, 0], y: [0, 1, 0], z: [0, 0, 1] };
+  const GIZMO_AXIS_INDEX = { x: 0, y: 1, z: 2 };
+
+  function v3sub(a, b) { return [a[0] - b[0], a[1] - b[1], a[2] - b[2]]; }
+  function v3add(a, b) { return [a[0] + b[0], a[1] + b[1], a[2] + b[2]]; }
+  function v3scale(a, s) { return [a[0] * s, a[1] * s, a[2] * s]; }
+  function v3dot(a, b) { return a[0] * b[0] + a[1] * b[1] + a[2] * b[2]; }
+  function v3cross(a, b) {
+    return [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]];
+  }
+  function v3len(a) { return Math.hypot(a[0], a[1], a[2]); }
+  function v3norm(a) { const l = v3len(a); return l > 1e-9 ? [a[0] / l, a[1] / l, a[2] / l] : [0, 0, 0]; }
+  function qMul(a, b) {
+    const [ax, ay, az, aw] = a;
+    const [bx, by, bz, bw] = b;
+    return [
+      aw * bx + ax * bw + ay * bz - az * by,
+      aw * by - ax * bz + ay * bw + az * bx,
+      aw * bz + ax * by - ay * bx + az * bw,
+      aw * bw - ax * bx - ay * by - az * bz,
+    ];
+  }
+  function qFromEulerYXZ(degrees) {
+    const rx = (Number(degrees?.[0] ?? 0) * Math.PI) / 360;
+    const ry = (Number(degrees?.[1] ?? 0) * Math.PI) / 360;
+    const rz = (Number(degrees?.[2] ?? 0) * Math.PI) / 360;
+    const qy = [0, Math.sin(ry), 0, Math.cos(ry)];
+    const qx = [Math.sin(rx), 0, 0, Math.cos(rx)];
+    const qz = [0, 0, Math.sin(rz), Math.cos(rz)];
+    return qMul(qMul(qy, qx), qz);
+  }
+  function qConj(q) { return [-q[0], -q[1], -q[2], q[3]]; }
+  function qRotate(q, v) {
+    const [qx, qy, qz, qw] = q;
+    const u = [qx, qy, qz];
+    const t = v3scale(v3cross(u, v), 2);
+    return v3add(v3add(v, v3scale(t, qw)), v3cross(u, t));
+  }
+
+  function viewportCamera(scene) {
+    if (!scene) return null;
+    const w = Number(scene.settings?.width ?? 640);
+    const h = Number(scene.settings?.height ?? 360);
+    let id = scene.settings?.active_camera;
+    let entity = id ? scene.entities?.[id] : null;
+    if (!entity?.camera) {
+      entity = null;
+      for (const [key, candidate] of Object.entries(scene.entities ?? {})) {
+        if (candidate?.camera && candidate.camera.active !== false) {
+          id = key;
+          entity = candidate;
+          break;
+        }
+      }
+    }
+    if (!entity?.camera) return null;
+    const transform = entity.transform ?? {};
+    return {
+      id,
+      position: Array.isArray(transform.translation) ? transform.translation : [0, 0, 0],
+      rotation: qFromEulerYXZ(transform.rotation_euler_deg ?? [0, 0, 0]),
+      fovDeg: Number(entity.camera.fov_deg ?? 45),
+      fovRad: (Number(entity.camera.fov_deg ?? 45) * Math.PI) / 180,
+      aspect: Number(entity.camera.aspect ?? (w / Math.max(1, h))) || (w / Math.max(1, h)),
+    };
+  }
+
+  function projectWorld(cam, world) {
+    const view = qRotate(qConj(cam.rotation), v3sub(world, cam.position));
+    if (view[2] >= -0.05) return null;
+    const tan = Math.tan(cam.fovRad * 0.5);
+    const ndcX = view[0] / (-view[2]) / (tan * cam.aspect);
+    const ndcY = view[1] / (-view[2]) / tan;
+    return { x: ndcX * 0.5 + 0.5, y: 0.5 - ndcY * 0.5 };
+  }
+
+  function screenRay(cam, nx, ny) {
+    const tan = Math.tan(cam.fovRad * 0.5);
+    const ndcX = nx * 2 - 1;
+    const ndcY = 1 - ny * 2;
+    const dir = qRotate(cam.rotation, v3norm([ndcX * tan * cam.aspect, ndcY * tan, -1]));
+    return { origin: cam.position, dir };
+  }
+
+  function viewportImageRect() {
+    const img = els.viewportImage;
+    const stage = els.viewportStage;
+    if (!img || !stage || img.hidden || !img.complete || !img.naturalWidth) return null;
+    const sr = stage.getBoundingClientRect();
+    if (sr.width < 20 || sr.height < 20) return null;
+    const nw = img.naturalWidth;
+    const nh = img.naturalHeight;
+    const scale = Math.min(sr.width / nw, sr.height / nh);
+    const width = nw * scale;
+    const height = nh * scale;
+    return {
+      left: sr.left + (sr.width - width) / 2,
+      top: sr.top + (sr.height - height) / 2,
+      width,
+      height,
+      stageLeft: sr.left,
+      stageTop: sr.top,
+    };
+  }
+
+  function viewportInteractionEnabled() {
+    if (!state.connected || !state.server) return false;
+    if (state.server.server?.mode === 'mock') return false;
+    if (state.runtimeView || state.playing || state.runtimePlaying) return false;
+    if (['edit', 'prompt', 'runtime', 'undo', 'redo', 'restore', 'refresh'].includes(state.busy)) return false;
+    return !!sceneData();
+  }
+
+  function svgNode(tag, attrs = {}) {
+    const node = document.createElementNS(SVG_NS, tag);
+    for (const [key, value] of Object.entries(attrs)) node.setAttribute(key, String(value));
+    return node;
+  }
+
+  function updateViewportInteraction() {
+    const interact = els.viewportInteract;
+    const svg = els.viewportGizmoSvg;
+    const hint = els.gizmoHint;
+    if (!interact || !svg || !hint) return;
+    const vg = state.viewportGizmo;
+    const rect = viewportImageRect();
+    const enabled = !!rect && viewportInteractionEnabled();
+    if (!enabled) {
+      interact.hidden = true;
+      vg.handles = [];
+      vg.marker = null;
+      if (!vg.dragging) {
+        svg.replaceChildren();
+        hint.textContent = '';
+      }
+      return;
+    }
+    interact.style.left = `${rect.left - rect.stageLeft}px`;
+    interact.style.top = `${rect.top - rect.stageTop}px`;
+    interact.style.width = `${rect.width}px`;
+    interact.style.height = `${rect.height}px`;
+    interact.hidden = false;
+    svg.setAttribute('viewBox', `0 0 ${rect.width} ${rect.height}`);
+    svg.classList.toggle('is-dragging', !!vg.dragging);
+    const scene = sceneData();
+    const cam = viewportCamera(scene);
+    vg.handles = [];
+    vg.marker = null;
+    svg.replaceChildren();
+    if (!scene || !cam) {
+      hint.textContent = '';
+      return;
+    }
+    const id = state.sceneSelection.entityId;
+    const entity = id && scene.entities?.[id]?.hidden !== true ? scene.entities[id] : null;
+    let originWorld = null;
+    if (entity) {
+      originWorld = vg.dragging
+        ? vg.dragging.ghost.slice()
+        : (Array.isArray(entity.transform?.translation) ? entity.transform.translation.slice() : [0, 0, 0]);
+    }
+    if (entity && originWorld) {
+      const center = projectWorld(cam, originWorld);
+      if (center && center.x > -0.2 && center.x < 1.2 && center.y > -0.2 && center.y < 1.2) {
+        const cx = center.x * rect.width;
+        const cy = center.y * rect.height;
+        const marker = svgNode('g', { id: 'gizmo-selection-marker', 'data-entity-id': id });
+        marker.append(
+          svgNode('circle', { class: 'selection-marker', cx, cy, r: 9 }),
+          svgNode('line', { class: 'selection-marker', x1: cx - 13, y1: cy, x2: cx - 5, y2: cy }),
+          svgNode('line', { class: 'selection-marker', x1: cx + 5, y1: cy, x2: cx + 13, y2: cy }),
+          svgNode('line', { class: 'selection-marker', x1: cx, y1: cy - 13, x2: cx, y2: cy - 5 }),
+          svgNode('line', { class: 'selection-marker', x1: cx, y1: cy + 5, x2: cx, y2: cy + 13 }),
+        );
+        const label = svgNode('text', {
+          x: cx + 14,
+          y: cy - 11,
+          fill: '#ffe0a8',
+          'font-size': 12,
+        });
+        label.textContent = id;
+        marker.append(label);
+        svg.append(marker);
+        vg.marker = { entityId: id, cx, cy };
+
+        for (const axis of ['x', 'y', 'z']) {
+          const unit = GIZMO_AXES[axis];
+          const along = projectWorld(cam, v3add(originWorld, unit));
+          if (!along) continue;
+          const pxPerWorld = Math.hypot((along.x - center.x) * rect.width, (along.y - center.y) * rect.height);
+          if (pxPerWorld < 0.2) continue;
+          const worldLength = GIZMO_LENGTH_PX / pxPerWorld;
+          const tip = projectWorld(cam, v3add(originWorld, v3scale(unit, worldLength)));
+          if (!tip) continue;
+          const x1 = center.x * rect.width;
+          const y1 = center.y * rect.height;
+          const x2 = tip.x * rect.width;
+          const y2 = tip.y * rect.height;
+          const dx = x2 - x1;
+          const dy = y2 - y1;
+          const len = Math.hypot(dx, dy) || 1;
+          const ux = dx / len;
+          const uy = dy / len;
+          const px = -uy;
+          const py = ux;
+          const dragging = vg.dragging?.axis === axis;
+          const color = dragging ? '#ffe066' : GIZMO_COLORS[axis];
+          const lineEndX = x2 - ux * 8;
+          const lineEndY = y2 - uy * 8;
+          const line = svgNode('line', {
+            id: `gizmo-axis-${axis}`,
+            'data-axis': axis,
+            class: 'gizmo-axis-line',
+            x1,
+            y1,
+            x2: lineEndX,
+            y2: lineEndY,
+            stroke: color,
+          });
+          const head = svgNode('polygon', {
+            points: `${x2},${y2} ${x2 - ux * 11 + px * 5},${y2 - uy * 11 + py * 5} ${x2 - ux * 11 - px * 5},${y2 - uy * 11 - py * 5}`,
+            fill: color,
+            'pointer-events': 'none',
+          });
+          const text = svgNode('text', {
+            x: x2 + ux * 11 + px * 9,
+            y: y2 + uy * 11 + py * 9 + 4,
+            fill: color,
+            'font-size': 12,
+            'text-anchor': 'middle',
+          });
+          text.textContent = axis.toUpperCase();
+          svg.append(line, head, text);
+          vg.handles.push({ axis, x1, y1, x2, y2, len });
+        }
+      }
+    }
+    if (vg.dragging) {
+      const drag = vg.dragging;
+      const idx = GIZMO_AXIS_INDEX[drag.axis];
+      const delta = drag.ghost[idx] - drag.origin[idx];
+      hint.textContent = `拖动 ${drag.axis.toUpperCase()} 轴 · Δ${drag.axis.toUpperCase()} ${delta >= 0 ? '+' : ''}${delta.toFixed(2)} m · 0.1 m 捕捉（Ctrl 关闭）· Esc 取消`;
+    } else if (entity) {
+      hint.textContent = '单击模型选择实体 · 拖动 X/Y/Z 轴移动 · 0.1 m 捕捉（Ctrl 关闭）';
+    } else {
+      hint.textContent = '单击模型选择实体';
+    }
+  }
+
+  function gizmoHandleAt(clientX, clientY) {
+    const interact = els.viewportInteract;
+    if (!interact || interact.hidden) return null;
+    const ir = interact.getBoundingClientRect();
+    const px = clientX - ir.left;
+    const py = clientY - ir.top;
+    let best = null;
+    for (const handle of state.viewportGizmo.handles) {
+      const dx = handle.x2 - handle.x1;
+      const dy = handle.y2 - handle.y1;
+      const lengthSq = dx * dx + dy * dy || 1;
+      const t = Math.max(0, Math.min(1, ((px - handle.x1) * dx + (py - handle.y1) * dy) / lengthSq));
+      const qx = handle.x1 + t * dx;
+      const qy = handle.y1 + t * dy;
+      const dist = Math.hypot(px - qx, py - qy);
+      if (dist <= 12 && (!best || dist < best.dist)) best = { ...handle, dist };
+    }
+    return best;
+  }
+
+  function beginGizmoDrag(handle, event) {
+    const scene = sceneData();
+    const id = state.sceneSelection.entityId;
+    const entity = id ? scene?.entities?.[id] : null;
+    const cam = viewportCamera(scene);
+    const rect = viewportImageRect();
+    if (!entity || !cam || !rect) return;
+    const origin = Array.isArray(entity.transform?.translation)
+      ? entity.transform.translation.slice(0, 3)
+      : [0, 0, 0];
+    while (origin.length < 3) origin.push(0);
+    const axisVec = GIZMO_AXES[handle.axis];
+    const cameraForward = qRotate(cam.rotation, [0, 0, -1]);
+    let normal = v3norm(v3cross(axisVec, cameraForward));
+    if (v3len(normal) < 0.1) normal = v3norm(v3cross(axisVec, [0, 1, 0]));
+    const ray = screenRay(cam, (event.clientX - rect.left) / rect.width, (event.clientY - rect.top) / rect.height);
+    const denom = v3dot(normal, ray.dir);
+    if (Math.abs(denom) < 1e-5) return;
+    const t = v3dot(normal, v3sub(origin, ray.origin)) / denom;
+    const hit = v3add(ray.origin, v3scale(ray.dir, t));
+    state.viewportGizmo.dragging = {
+      entityId: id,
+      axis: handle.axis,
+      origin,
+      ghost: origin.slice(),
+      normal,
+      startAxis: v3dot(v3sub(hit, origin), axisVec),
+      pointerId: event.pointerId,
+    };
+    try { els.viewportInteract.setPointerCapture(event.pointerId); } catch {}
+    els.viewportGizmoSvg.classList.add('is-dragging');
+    event.preventDefault();
+    event.stopPropagation();
+    updateViewportInteraction();
+  }
+
+  function updateGizmoDrag(event) {
+    const drag = state.viewportGizmo.dragging;
+    if (!drag) return;
+    const cam = viewportCamera(sceneData());
+    const rect = viewportImageRect();
+    if (!cam || !rect) return;
+    const ray = screenRay(cam, (event.clientX - rect.left) / rect.width, (event.clientY - rect.top) / rect.height);
+    const denom = v3dot(drag.normal, ray.dir);
+    if (Math.abs(denom) < 1e-5) return;
+    const t = v3dot(drag.normal, v3sub(drag.origin, ray.origin)) / denom;
+    const hit = v3add(ray.origin, v3scale(ray.dir, t));
+    const axisVec = GIZMO_AXES[drag.axis];
+    const along = v3dot(v3sub(hit, drag.origin), axisVec);
+    let delta = along - drag.startAxis;
+    if (!Number.isFinite(delta)) return;
+    const idx = GIZMO_AXIS_INDEX[drag.axis];
+    const ghost = drag.origin.slice();
+    if (event.ctrlKey) {
+      ghost[idx] = Number((drag.origin[idx] + delta).toFixed(4));
+    } else {
+      ghost[idx] = Number((Math.round((drag.origin[idx] + delta) / GIZMO_SNAP_M) * GIZMO_SNAP_M).toFixed(4));
+    }
+    drag.ghost = ghost;
+    drag.rawDelta = delta;
+    drag.snapDisabled = event.ctrlKey;
+    updateViewportInteraction();
+    event.preventDefault();
+  }
+
+  function finishGizmoDrag(cancelled = false) {
+    const drag = state.viewportGizmo.dragging;
+    if (!drag) return;
+    state.viewportGizmo.dragging = null;
+    try { els.viewportInteract.releasePointerCapture(drag.pointerId); } catch {}
+    els.viewportGizmoSvg.classList.remove('is-dragging');
+    if (cancelled) {
+      updateViewportInteraction();
+      return;
+    }
+    const entity = sceneData()?.entities?.[drag.entityId];
+    const current = Array.isArray(entity?.transform?.translation)
+      ? entity.transform.translation
+      : [0, 0, 0];
+    const changed = drag.ghost.some((value, index) => Math.abs(value - Number(current[index] ?? 0)) > 1e-6);
+    if (!changed) {
+      updateViewportInteraction();
+      return;
+    }
+    const idx = GIZMO_AXIS_INDEX[drag.axis];
+    const delta = drag.ghost[idx] - drag.origin[idx];
+    const message = `已移动 ${drag.entityId}：${drag.axis.toUpperCase()} ${delta >= 0 ? '+' : ''}${delta.toFixed(2)} m · 0.1 m 捕捉（Ctrl 关闭）· apply 可 undo`;
+    updateViewportInteraction();
+    void applySceneOps(
+      [{ op: 'set', path: `entities.${drag.entityId}.transform.translation`, value: drag.ghost }],
+      { source: 'edit', selectTab: 'entities', selectEntityId: drag.entityId, successMessage: message },
+    );
+  }
+
+  async function viewportPickAt(clientX, clientY) {
+    const rect = viewportImageRect();
+    if (!rect || state.viewportGizmo.busy) return;
+    const x = (clientX - rect.left) / rect.width;
+    const y = (clientY - rect.top) / rect.height;
+    if (x < 0 || x > 1 || y < 0 || y > 1) return;
+    state.viewportGizmo.busy = true;
+    try {
+      const payload = await api('POST', '/api/pick', { x, y });
+      state.viewportGizmo.lastPick = payload;
+      state.viewportGizmo.lastPickError = null;
+      if (els.viewportInteract) {
+        els.viewportInteract.dataset.lastPick = payload?.hit ?? '';
+        els.viewportInteract.dataset.lastPickError = '';
+      }
+      if (payload?.hit && sceneData()?.entities?.[payload.hit]) {
+        selectEntity(payload.hit);
+        appendSystem('info', `视口拾取：${payload.hit}（${payload.kind ?? 'entity'} · ${Number(payload.distance ?? 0).toFixed(2)} m）`);
+      }
+    } catch (error) {
+      state.viewportGizmo.lastPickError = error instanceof ApiError ? error.message : String(error?.message || error);
+      if (els.viewportInteract) els.viewportInteract.dataset.lastPickError = state.viewportGizmo.lastPickError;
+      appendSystem('error', `视口拾取失败：${state.viewportGizmo.lastPickError}`);
+    } finally {
+      state.viewportGizmo.busy = false;
+      updateViewportInteraction();
+    }
+  }
+
+  function bindViewportInteraction() {
+    const interact = els.viewportInteract;
+    if (!interact) return;
+    interact.addEventListener('pointerdown', (event) => {
+      if (event.button !== 0 || !viewportInteractionEnabled()) return;
+      const handle = gizmoHandleAt(event.clientX, event.clientY);
+      if (handle) {
+        beginGizmoDrag(handle, event);
+        return;
+      }
+      void viewportPickAt(event.clientX, event.clientY);
+    });
+    interact.addEventListener('pointermove', (event) => {
+      if (!state.viewportGizmo.dragging) return;
+      updateGizmoDrag(event);
+    });
+    interact.addEventListener('pointerup', (event) => {
+      if (!state.viewportGizmo.dragging) return;
+      event.preventDefault();
+      finishGizmoDrag(false);
+    });
+    interact.addEventListener('pointercancel', () => {
+      if (state.viewportGizmo.dragging) finishGizmoDrag(true);
+    });
+    interact.addEventListener('lostpointercapture', () => {
+      if (state.viewportGizmo.dragging) finishGizmoDrag(true);
+    });
+    window.addEventListener('keydown', (event) => {
+      if (event.key === 'Escape' && state.viewportGizmo.dragging) {
+        event.preventDefault();
+        event.stopPropagation();
+        finishGizmoDrag(true);
+      }
+    });
   }
 
   function renderViewport() {
@@ -4169,14 +4621,15 @@ const SCENE_TABS = ['entities', 'materials', 'settings', 'assets'];
         const tags = Array.isArray(entity.tags) ? entity.tags : [];
         const name = entity.name || id;
         const selected = state.sceneSelection.entityId === id;
+        const hidden = entity.hidden === true;
         return el(
           'li',
-          {},
+          { class: `entity-li${hidden ? ' is-hidden' : ''}` },
           el(
             'button',
             {
               type: 'button',
-              class: `entity-row${selected ? ' is-selected' : ''}`,
+              class: `entity-row${selected ? ' is-selected' : ''}${hidden ? ' is-hidden' : ''}`,
               'data-entity-id': id,
               'aria-pressed': String(selected),
               title: `${name} (${id}) · ${entityTypeLabel(entity)}${tags.length > 0 ? ` · tags: ${tags.join(', ')}` : ''}`,
@@ -4196,6 +4649,22 @@ const SCENE_TABS = ['entities', 'materials', 'settings', 'assets'];
                   tags.slice(0, 2).map((tag) => el('span', { class: `mini-tag${tag === 'hero' ? ' hero' : ''}`, text: tag })),
                 )
               : null,
+          ),
+          el(
+            'button',
+            {
+              type: 'button',
+              class: `entity-vis-btn${hidden ? ' is-hidden' : ''}`,
+              id: `entity-vis-${id}`,
+              'data-vis-entity': id,
+              'aria-pressed': String(hidden),
+              title: hidden ? `显示实体 ${id}（写回 hidden=false，可 undo）` : `在视口隐藏实体 ${id}（写回 hidden=true，可 undo）`,
+              onclick: (event) => {
+                event.stopPropagation();
+                void toggleEntityVisibility(id, entity);
+              },
+            },
+            hidden ? '○' : '◉',
           ),
         );
       }),
@@ -5480,6 +5949,21 @@ const SCENE_TABS = ['entities', 'materials', 'settings', 'assets'];
     state.sceneConfirmDelete = null;
     state.sceneFormDirty = false;
     renderScenePanel(true);
+    updateViewportInteraction();
+  }
+
+  function toggleEntityVisibility(id, entity) {
+    if (!sceneData()?.entities?.[id]) return;
+    const hidden = entity?.hidden !== true;
+    void applySceneOps(
+      [{ op: 'set', path: `entities.${id}.hidden`, value: hidden }],
+      {
+        source: 'edit',
+        selectTab: 'entities',
+        selectEntityId: id,
+        successMessage: `已${hidden ? '隐藏' : '显示'}实体 ${id} · apply 可 undo`,
+      },
+    );
   }
 
   function selectMaterial(name) {
@@ -5992,6 +6476,7 @@ const SCENE_TABS = ['entities', 'materials', 'settings', 'assets'];
       state.imageFailed = false;
       els.viewportImage.hidden = false;
       els.viewportFallback.hidden = true;
+      updateViewportInteraction();
     });
     els.viewportImage.addEventListener('error', () => {
       state.imageFailed = true;
@@ -6021,9 +6506,13 @@ const SCENE_TABS = ['entities', 'materials', 'settings', 'assets'];
     if (els.simPauseBtn) els.simPauseBtn.addEventListener('click', () => void simControl({ action: 'pause' }));
     if (els.simStepBtn) els.simStepBtn.addEventListener('click', () => void simControl({ action: 'step', ticks: 1 }));
     if (els.simResetBtn) els.simResetBtn.addEventListener('click', () => void simControl({ action: 'reset' }));
+    bindViewportInteraction();
     setInterval(() => {
       if (!document.hidden) void refreshSimQuiet();
     }, 500);
+    setInterval(() => {
+      if (!document.hidden) updateViewportInteraction();
+    }, 120);
     renderAll();
     loadInitial();
   }

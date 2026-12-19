@@ -346,6 +346,67 @@ pub fn parse_runtime_preview_body(value: Option<&Value>) -> Result<(), StudioErr
     }
 }
 
+/// P2-6 viewport pick request: normalized image coordinates (`x` right, `y`
+/// down, both 0..=1 across the rendered image) and an optional sample time.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct PickRequest {
+    pub x: f32,
+    pub y: f32,
+    pub time_s: f32,
+}
+
+/// Strict parser for `POST /api/pick`: `{x, y, time_s?}` only.
+pub fn parse_pick_body(value: Option<&Value>) -> Result<PickRequest, StudioError> {
+    let Some(value) = value else {
+        return Err(StudioError::bad_request("缺少请求体；期望 {\"x\":0.5,\"y\":0.5}")
+            .hint("x/y 是渲染图像内的归一化坐标（左上 0,0 右下 1,1）"));
+    };
+    let object = value.as_object().ok_or_else(|| {
+        StudioError::bad_request("pick 请求体必须是 JSON 对象")
+            .hint("{\"x\":0.5,\"y\":0.5,\"time_s\":0.0}")
+    })?;
+    if let Some(key) = object
+        .keys()
+        .find(|key| !matches!(key.as_str(), "x" | "y" | "time_s"))
+    {
+        return Err(StudioError::bad_request(format!(
+            "pick 不接受字段 '{key}'"
+        ))
+        .hint("只接受 x, y, time_s"));
+    }
+    let number = |name: &str| -> Result<f32, StudioError> {
+        let raw = object.get(name).ok_or_else(|| {
+            StudioError::bad_request(format!("缺少必填字段 {name}"))
+                .hint("{\"x\":0.5,\"y\":0.5}")
+        })?;
+        let value = raw
+            .as_f64()
+            .ok_or_else(|| StudioError::bad_request(format!("{name} 必须是数字")))?;
+        if !value.is_finite() {
+            return Err(StudioError::bad_request(format!("{name} 必须是有限数字")));
+        }
+        Ok(value as f32)
+    };
+    let x = number("x")?;
+    let y = number("y")?;
+    if !(0.0..=1.0).contains(&x) || !(0.0..=1.0).contains(&y) {
+        return Err(StudioError::bad_request("x 与 y 必须在 0..=1 之间")
+            .hint("x/y 是渲染图像内的归一化坐标，不是像素"));
+    }
+    let time_s = match object.get("time_s") {
+        None | Some(Value::Null) => 0.0,
+        Some(Value::Number(number)) => {
+            let value = number
+                .as_f64()
+                .filter(|value| value.is_finite() && (0.0..=86400.0).contains(value))
+                .ok_or_else(|| StudioError::bad_request("time_s 必须是 0..=86400 的有限秒数"))?;
+            value as f32
+        }
+        Some(_) => return Err(StudioError::bad_request("time_s 必须是数字")),
+    };
+    Ok(PickRequest { x, y, time_s })
+}
+
 /// One P2-5 fixed-step runtime control action (`POST /api/runtime/control`).
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum RuntimeControlAction {
@@ -702,6 +763,28 @@ mod tests {
             assert_eq!(error.status, 400, "value: {value}");
             assert_eq!(error.code, "E_BAD_REQUEST", "value: {value}");
         }
+    }
+
+    #[test]
+    fn pick_body_accepts_normalized_xy_and_rejects_bad_ranges() {
+        let parsed = parse_pick_body(Some(&json!({"x": 0.5, "y": 0.25}))).unwrap();
+        assert_eq!(parsed, PickRequest { x: 0.5, y: 0.25, time_s: 0.0 });
+        let timed = parse_pick_body(Some(&json!({"x": 0, "y": 1, "time_s": 1.5}))).unwrap();
+        assert_eq!(timed.time_s, 1.5);
+        for bad in [
+            json!({"x": 1.1, "y": 0.5}),
+            json!({"x": -0.1, "y": 0.5}),
+            json!({"x": "0.5", "y": 0.5}),
+            json!({"x": 0.5}),
+            json!({"x": 0.5, "y": 0.5, "extra": 1}),
+            json!({"x": 0.5, "y": 0.5, "time_s": -1}),
+            json!(null),
+            json!([]),
+        ] {
+            let error = parse_pick_body(Some(&bad)).unwrap_err();
+            assert_eq!(error.status, 400, "value: {bad}");
+        }
+        assert!(parse_pick_body(None).is_err());
     }
 
     #[test]

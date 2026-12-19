@@ -28,8 +28,8 @@ use nx_scene::Scene;
 use serde_json::{json, Value};
 
 use crate::body::{
-    parse_apply_body, parse_checkpoint_body, parse_model_body, parse_prompt_body, parse_restore_body,
-    parse_runtime_control_body, parse_runtime_preview_body,
+    parse_apply_body, parse_checkpoint_body, parse_model_body, parse_pick_body,
+    parse_prompt_body, parse_restore_body, parse_runtime_control_body, parse_runtime_preview_body,
 };
 use crate::config::{
     Config, MAX_ATTEMPTS, MAX_BODY_BYTES, MAX_HEADER_BYTES, SERVER_VERSION, WARM_BATCH_LABEL,
@@ -467,6 +467,10 @@ fn route_api(req: &HttpRequest, shared: &Shared) -> Result<HttpResponse, StudioE
             require_method(method, "GET")?;
             handle_asset_file(req, shared)
         }
+        "/api/pick" => {
+            require_method(method, "POST")?;
+            handle_pick(req, shared)
+        }
         _ => Err(StudioError::not_found(format!("未知 API 路由：{method} {path}")).hint(API_ENDPOINTS_HINT)),
     }
 }
@@ -742,6 +746,22 @@ fn route_preview_frame(req: &HttpRequest, shared: &Shared) -> Result<HttpRespons
 /// Paths are engine-root-relative (`assets/...`), exactly what scene fields and
 /// the material texture inputs expect. No file contents are returned here;
 /// textures are served on demand by `/api/asset-file?path=...`.
+/// `POST /api/pick`: CPU raycast through the active camera (P2-6). Returns the
+/// nearest drawn mesh/model entity hit under normalized image coordinates.
+fn handle_pick(req: &HttpRequest, shared: &Shared) -> Result<HttpResponse, StudioError> {
+    let value = parse_json_body(&req.body)?;
+    let pick = parse_pick_body(value.as_ref())?;
+    let (scene, engine_root) = {
+        let guard = lock_state(&shared.state);
+        (
+            guard.store.scene().clone(),
+            guard.config.engine_root.clone(),
+        )
+    };
+    let payload = crate::pick::pick_scene(&scene, pick.x, pick.y, pick.time_s, &engine_root);
+    Ok(HttpResponse::json(200, &payload))
+}
+
 fn handle_assets(shared: &Shared) -> HttpResponse {
     let root = shared.config.engine_root.clone();
     let assets_dir = root.join("assets");

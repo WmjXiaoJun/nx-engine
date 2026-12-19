@@ -8,18 +8,24 @@
   NX 已有 SceneStore 事务/图像 diff/Studio/严格 schema 等很好的底座，接下来要补齐 **Agent 接口层、资产浏览器、
   交互式 viewport/sequencer、项目与工作区、质量/性能反馈**。
 
-> **实施状态（2026-12-20，P2-3 → P2-5）**：P0-A `nx-mcp` 已落地（**19 tools**，真实后端
+> **实施状态（2026-12-20，P2-3 → P2-6）**：P0-A `nx-mcp` 已落地（**20 tools**，真实后端
 > smoke 33/33）；P0-B 泵房旗舰已落地并追加 `settings.cinematic`（SSR/SSAO/程序化 IBL/
 > 体积雾/DOF/色散/暗角）、`scene.overlays` 动态 HUD 文字和 `Material.alpha_mode`；
 > P0-C 资产浏览器首版已落地（`/api/assets` + `/api/asset-file` + Studio `资产` 页签，
 > 真实 Chrome 资产+SIM E2E **18/18**）；P0-D `HDR + Bloom` / `Cinematic` 开关已落地。
 > **P2-5 已落地固定步长 60 Hz 模拟时钟**（`POST /api/runtime/control`、
 > `GET /api/runtime/query`、`GET /api/runtime/measure`、Studio SIM bar、MCP
-> `nx_play_*` 4 tools）。**仍未做**：真正的实时渲染循环/逐帧 60 fps 视口与帧流式传输
-> （当前 tick 只推进模拟/遥测，不逐帧出图）、viewport 拾取/gizmo、sequencer、
-> workspace/projects、jobs/evidence、真实外部数据源、authored HDRI 等（P1/P2）。
-> 详见 `docs/nx/P2_4_PHOTO_CINEMATIC_AND_ASSET_BROWSER_REPORT.md`、
-> `docs/nx/P2_5_RUNTIME_CLOCK_AND_PLAY_QUERY_REPORT.md`、RFC 0015–0017。
+> `nx_play_*` 4 tools）。**P2-6 编辑器交互首片**（按 Talos 编辑器指南
+> Selection/Outliner、Transform gizmos、Undo 语义）：`POST /api/pick` CPU 射线拾取、
+> 图像上 SVG 选区标记 + **世界轴 Move gizmo**（0.1 m 吸附、Ctrl 关闭、Esc 取消、一次拖动=一次
+> apply/undo）、Outliner 眼睛隐藏（`entities.<id>.hidden`，可撤销/可持久化）、MCP `nx_pick`，
+> 真实 Chrome E2E **13/13**。**仍未做**：真正的实时渲染循环/逐帧 60 fps 视口与帧流式传输
+> （当前 tick 只推进模拟/遥测，不逐帧出图；编辑器视口仍是 PNG）、Rotate/Scale gizmo、
+> 多选/框选/视口相机导航/局部轴/枢轴/子网格拾取、sequencer、workspace/projects、
+> jobs/evidence、真实外部数据源、authored HDRI 等（P1/P2）。详见
+> `docs/nx/P2_4_PHOTO_CINEMATIC_AND_ASSET_BROWSER_REPORT.md`、
+> `docs/nx/P2_5_RUNTIME_CLOCK_AND_PLAY_QUERY_REPORT.md`、
+> `docs/nx/P2_6_EDITOR_VIEWPORT_PICKING_AND_GIZMO_REPORT.md`、RFC 0015–0018。
 
 ## 1. 资料来源与阅读范围
 

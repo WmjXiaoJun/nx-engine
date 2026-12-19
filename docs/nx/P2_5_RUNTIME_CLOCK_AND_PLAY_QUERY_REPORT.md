@@ -1,5 +1,10 @@
 # P2-5 Report — Fixed-step 60 Hz runtime clock, play/query/measure, SIM bar and MCP play tools
 
+> **Follow-up:** P2-6 adds editor viewport picking (`POST /api/pick`), a
+> world-axis Move gizmo with snapping, outliner visibility toggle and
+> `nx_pick` (20 tools); see `P2_6_EDITOR_VIEWPORT_PICKING_AND_GIZMO_REPORT.md`
+> and RFC 0018. Rendering is still the baked preview.
+
 - Date: 2026-12-20
 - Previous baseline: code `e4b8fe7` / docs `ae72073` (P2-4; 558 Rust passed / 5 ignored;
   5/5 CI run `50524911158`; asset E2E 14/14; legacy E2E 58/58; mock 332)

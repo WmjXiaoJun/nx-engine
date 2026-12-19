@@ -72,6 +72,7 @@ scene JSON / PNG files / preview frames
 | `nx_play_control` | `POST /api/runtime/control` | P2-5 play/pause/step/reset/seek (simulation clock only) |
 | `nx_play_tick` | `POST /api/runtime/control` | P2-5 shortcut for step `{ticks}` |
 | `nx_play_measure` | `GET /api/runtime/measure` | P2-5 tick budget + preview bake timings (not live GPU) |
+| `nx_pick` | `POST /api/pick` | P2-6 CPU viewport pick at normalized image `{x,y,time_s?}` (AABB; read-only) |
 
 No arbitrary URL fetch, file upload/delete, shell/command execution, or
 credentials. Only scene command batches through Studio can mutate the scene.

@@ -38,6 +38,7 @@
 #![forbid(unsafe_code)]
 
 pub mod body;
+pub mod pick;
 pub mod config;
 pub mod error;
 pub mod media;
