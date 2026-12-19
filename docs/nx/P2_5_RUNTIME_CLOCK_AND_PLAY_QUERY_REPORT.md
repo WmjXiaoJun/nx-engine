@@ -79,6 +79,7 @@ asset/scene changes still go through `nx_apply`.
 | Legacy Studio E2E (minimal scene) | **58/58** |
 | Real backend runtime check | see §1: tick60 → temp 94 / valve 1; play tick 82; pause stable; measure 16.667; reset 0 |
 | GPU tests | unchanged renderer since P2-4; 4/4 at P2-4; not re-run this iteration |
+| GitHub Actions `nx-ci` | run `50526687740` (commit `0826210`): **5/5 jobs success** — core Ubuntu + Windows, Bevy integration crates, wasm32 check, Studio mock smoke 332 |
 
 Artifacts: `out/studio/verify/assets-e2e/` (result JSON + `sim-bar.png`),
 `out/studio/verify/runtime-clock/` (server logs), `out/studio/verify/legacy-p2-5/`.
