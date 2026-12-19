@@ -116,7 +116,7 @@ textures; 20-frame runtime unchanged. `settings.cinematic: true` and
 | Asset browser E2E (real Chrome) | **14/14** |
 | Legacy Studio E2E (real Chrome) | **58/58** |
 | Asset server live checks | 300 assets/31 models/269 textures/30 NX; PNG 200 + 225,378 bytes; traversal rejected |
-| GitHub Actions | recorded after push (see README / final CI record) |
+| GitHub Actions `nx-ci` | run `50524911158` (commit `e4b8fe7`): **5/5 jobs success** — core Ubuntu + Windows (incl. `nx_mcp`), Bevy integration crates, wasm32 check, Studio mock smoke 332 |
 
 ## 6. What is still not implemented (be explicit)
 
