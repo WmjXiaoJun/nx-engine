@@ -346,6 +346,97 @@ pub fn parse_runtime_preview_body(value: Option<&Value>) -> Result<(), StudioErr
     }
 }
 
+/// One P2-5 fixed-step runtime control action (`POST /api/runtime/control`).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum RuntimeControlAction {
+    Play,
+    Pause,
+    Step { ticks: u32 },
+    Reset,
+    Seek { time_s: f64 },
+}
+
+/// Strict parser for `POST /api/runtime/control`.
+///
+/// ```json
+/// {"action":"play"} | {"action":"pause"} | {"action":"reset"}
+/// {"action":"step","ticks":1}        // ticks 1..=600, default 1
+/// {"action":"seek","time_s":1.0}     // finite 0..=86400
+/// ```
+pub fn parse_runtime_control_body(
+    value: Option<&Value>,
+) -> Result<RuntimeControlAction, StudioError> {
+    let Some(value) = value else {
+        return Err(StudioError::bad_request("缺少请求体；期望 {\"action\":\"play\"}")
+            .hint("action = play | pause | step | reset | seek"));
+    };
+    let object = value.as_object().ok_or_else(|| {
+        StudioError::bad_request("runtime control 请求体必须是 JSON 对象")
+            .hint("action = play | pause | step | reset | seek")
+    })?;
+    let action = object
+        .get("action")
+        .and_then(Value::as_str)
+        .ok_or_else(|| {
+            StudioError::bad_request("缺少字符串字段 action")
+                .hint("action = play | pause | step | reset | seek")
+        })?;
+    let allowed: &[&str] = match action {
+        "play" | "pause" | "reset" => &["action"],
+        "step" => &["action", "ticks"],
+        "seek" => &["action", "time_s"],
+        other => {
+            return Err(StudioError::bad_request(format!(
+                "未知 runtime control action '{other}'"
+            ))
+            .hint("action = play | pause | step | reset | seek"));
+        }
+    };
+    if let Some(key) = object.keys().find(|key| !allowed.contains(&key.as_str())) {
+        return Err(StudioError::bad_request(format!(
+            "action '{action}' 不接受字段 '{key}'"
+        ))
+        .hint(format!("允许字段：{}", allowed.join(", "))));
+    }
+    match action {
+        "play" => Ok(RuntimeControlAction::Play),
+        "pause" => Ok(RuntimeControlAction::Pause),
+        "reset" => Ok(RuntimeControlAction::Reset),
+        "step" => match object.get("ticks") {
+            None | Some(Value::Null) => Ok(RuntimeControlAction::Step { ticks: 1 }),
+            Some(Value::Number(number)) => {
+                let Some(ticks) = number.as_u64() else {
+                    return Err(StudioError::bad_request("ticks 必须是 1..=600 的整数"));
+                };
+                if !(1..=600).contains(&ticks) {
+                    return Err(StudioError::bad_request(format!(
+                        "ticks 必须在 1..=600 之间，实际为 {ticks}"
+                    )));
+                }
+                Ok(RuntimeControlAction::Step {
+                    ticks: ticks as u32,
+                })
+            }
+            Some(_) => Err(StudioError::bad_request("ticks 必须是 1..=600 的整数")),
+        },
+        "seek" => match object.get("time_s") {
+            Some(Value::Number(number)) => {
+                let Some(time_s) = number.as_f64() else {
+                    return Err(StudioError::bad_request("time_s 必须是有限非负数字"));
+                };
+                if !time_s.is_finite() || !(0.0..=86400.0).contains(&time_s) {
+                    return Err(StudioError::bad_request(
+                        "time_s 必须是 0..=86400 的有限秒数",
+                    ));
+                }
+                Ok(RuntimeControlAction::Seek { time_s })
+            }
+            _ => Err(StudioError::bad_request("seek 需要有限非负数字 time_s")),
+        },
+        _ => unreachable!(),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -611,5 +702,49 @@ mod tests {
             assert_eq!(error.status, 400, "value: {value}");
             assert_eq!(error.code, "E_BAD_REQUEST", "value: {value}");
         }
+    }
+
+    #[test]
+    fn runtime_control_body_parses_the_five_actions_strictly() {
+        assert_eq!(
+            parse_runtime_control_body(Some(&json!({"action":"play"}))).unwrap(),
+            RuntimeControlAction::Play
+        );
+        assert_eq!(
+            parse_runtime_control_body(Some(&json!({"action":"pause"}))).unwrap(),
+            RuntimeControlAction::Pause
+        );
+        assert_eq!(
+            parse_runtime_control_body(Some(&json!({"action":"reset"}))).unwrap(),
+            RuntimeControlAction::Reset
+        );
+        assert_eq!(
+            parse_runtime_control_body(Some(&json!({"action":"step"}))).unwrap(),
+            RuntimeControlAction::Step { ticks: 1 }
+        );
+        assert_eq!(
+            parse_runtime_control_body(Some(&json!({"action":"step","ticks":60}))).unwrap(),
+            RuntimeControlAction::Step { ticks: 60 }
+        );
+        assert_eq!(
+            parse_runtime_control_body(Some(&json!({"action":"seek","time_s":1.0}))).unwrap(),
+            RuntimeControlAction::Seek { time_s: 1.0 }
+        );
+        for bad in [
+            json!({}),
+            json!({"action":"warp"}),
+            json!({"action":"play","ticks":1}),
+            json!({"action":"step","ticks":0}),
+            json!({"action":"step","ticks":601}),
+            json!({"action":"step","ticks":1.5}),
+            json!({"action":"seek","time_s":-1}),
+            json!({"action":"seek"}),
+            json!(null),
+            json!([]),
+        ] {
+            let error = parse_runtime_control_body(Some(&bad)).unwrap_err();
+            assert_eq!(error.status, 400, "value: {bad}");
+        }
+        assert!(parse_runtime_control_body(None).is_err());
     }
 }

@@ -77,6 +77,13 @@ const SCENE_TABS = ['entities', 'materials', 'settings', 'assets'];
     runtimeScrubLabel: $('#runtime-scrub-label'),
     runtimeMsg: $('#runtime-msg'),
     runtimeStepBtn: $('#runtime-step-btn'),
+    simBar: $('#sim-bar'),
+    simInfo: $('#sim-info'),
+    simMsg: $('#sim-msg'),
+    simPlayBtn: $('#sim-play-btn'),
+    simPauseBtn: $('#sim-pause-btn'),
+    simStepBtn: $('#sim-step-btn'),
+    simResetBtn: $('#sim-reset-btn'),
     sceneMeta: $('#scene-meta'),
     mediaNote: $('#media-note'),
     scenePanel: $('#scene-panel'),
@@ -150,6 +157,10 @@ const SCENE_TABS = ['entities', 'materials', 'settings', 'assets'];
     runtimeFrame: 0, // 0-based current frame index
     runtimePlaying: false,
     runtimeTimer: null,
+    // P2-5 fixed-step 60 Hz simulation clock (GET /api/runtime/query, POST /api/runtime/control)
+    simData: null,
+    simBusy: false,
+    simError: null,
     sceneTab: 'entities',
     sceneSelection: { entityId: null, materialId: null },
     sceneFilter: { query: '', type: 'all' },
@@ -1058,6 +1069,81 @@ const SCENE_TABS = ['entities', 'materials', 'settings', 'assets'];
     renderViewport();
     for (const shot of $$('.shot')) {
       shot.setAttribute('aria-pressed', String(shot.dataset.shot === mode));
+    }
+  }
+
+  // ── P2-5 fixed-step simulation clock (separate from baked preview frames) ─
+
+  function simEnabled() {
+    return (
+      state.connected &&
+      !!state.server &&
+      state.server.server?.mode !== 'mock' &&
+      state.runtime?.available === true
+    );
+  }
+
+  function updateSimUi() {
+    const bar = els.simBar;
+    if (!bar) return;
+    const q = state.simData;
+    const show = simEnabled() && !!q;
+    bar.hidden = !show;
+    if (!show) return;
+    const channels = Object.entries(q.channels ?? {})
+      .slice(0, 2)
+      .map(([name, entry]) => {
+        const value = Number(entry?.value ?? 0);
+        return `${name} ${Number.isInteger(value) ? value : value.toFixed(1)}${entry?.unit ? ` ${entry.unit}` : ''}`;
+      })
+      .join(' · ');
+    if (els.simInfo) {
+      els.simInfo.textContent = `${q.playing ? 'PLAY' : 'PAUSE'} · tick ${q.tick} · t ${Number(q.time_s).toFixed(2)}s · ${q.tick_rate_hz} Hz${channels ? ` · ${channels}` : ''}${q.frame_url ? ` · preview frame ${q.frame}` : ''}`;
+    }
+    if (els.simMsg) {
+      els.simMsg.textContent = state.simBusy
+        ? '控制中…'
+        : state.simError
+          ? state.simError.message
+          : '模拟时钟独立于烘焙帧';
+    }
+    if (els.simPlayBtn) els.simPlayBtn.disabled = state.simBusy || q.playing === true;
+    if (els.simPauseBtn) els.simPauseBtn.disabled = state.simBusy || q.playing !== true;
+    if (els.simStepBtn) els.simStepBtn.disabled = state.simBusy;
+    if (els.simResetBtn) els.simResetBtn.disabled = state.simBusy;
+  }
+
+  async function refreshSimQuiet() {
+    if (!simEnabled()) {
+      if (state.simData) {
+        state.simData = null;
+        updateSimUi();
+      }
+      return;
+    }
+    try {
+      const q = await api('GET', '/api/runtime/query');
+      state.simData = q;
+      state.simError = null;
+    } catch (error) {
+      state.simData = null;
+      state.simError = error instanceof ApiError ? { message: error.message } : { message: String(error?.message || error) };
+    }
+    updateSimUi();
+  }
+
+  async function simControl(body) {
+    if (state.simBusy) return;
+    state.simBusy = true;
+    updateSimUi();
+    try {
+      state.simData = await api('POST', '/api/runtime/control', body);
+      state.simError = null;
+    } catch (error) {
+      state.simError = error instanceof ApiError ? { message: error.message } : { message: String(error?.message || error) };
+    } finally {
+      state.simBusy = false;
+      updateSimUi();
     }
   }
 
@@ -5931,6 +6017,13 @@ const SCENE_TABS = ['entities', 'materials', 'settings', 'assets'];
     initTranscript();
     autoGrow();
     updateCharCount();
+    if (els.simPlayBtn) els.simPlayBtn.addEventListener('click', () => void simControl({ action: 'play' }));
+    if (els.simPauseBtn) els.simPauseBtn.addEventListener('click', () => void simControl({ action: 'pause' }));
+    if (els.simStepBtn) els.simStepBtn.addEventListener('click', () => void simControl({ action: 'step', ticks: 1 }));
+    if (els.simResetBtn) els.simResetBtn.addEventListener('click', () => void simControl({ action: 'reset' }));
+    setInterval(() => {
+      if (!document.hidden) void refreshSimQuiet();
+    }, 500);
     renderAll();
     loadInitial();
   }

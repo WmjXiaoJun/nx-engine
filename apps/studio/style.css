@@ -4266,3 +4266,22 @@ details.raw-details {
     height: 96px;
   }
 }
+
+/* P2-5 fixed-step simulation bar (separate from baked runtime preview) */
+.sim-bar {
+  margin-top: 6px;
+  border-color: rgba(255, 190, 100, 0.28);
+}
+.sim-bar .runtime-tag {
+  color: #ffcf8a;
+}
+.sim-bar .sim-actions {
+  margin-left: auto;
+  display: inline-flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+.sim-bar .sim-actions .btn {
+  padding: 3px 8px !important;
+  font-size: 11px !important;
+}

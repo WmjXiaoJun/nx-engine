@@ -159,6 +159,18 @@
                 <span class="runtime-msg" id="runtime-msg"></span>
               </div>
 
+              <div class="runtime-bar sim-bar" id="sim-bar" hidden>
+                <span class="runtime-tag mono">FIXED-STEP SIM · 60 HZ</span>
+                <span class="runtime-info mono" id="sim-info">—</span>
+                <span class="transport sim-actions">
+                  <button type="button" class="btn btn-sm" id="sim-play-btn" title="启动服务端固定步长模拟时钟（不改变烘焙预览帧）">SIM 播放</button>
+                  <button type="button" class="btn btn-sm" id="sim-pause-btn" title="暂停服务端模拟时钟">SIM 暂停</button>
+                  <button type="button" class="btn btn-sm" id="sim-step-btn" title="暂停并精确前进 1 个 60 Hz tick">+1 tick</button>
+                  <button type="button" class="btn btn-sm" id="sim-reset-btn" title="tick=0 / time=0">SIM 重置</button>
+                </span>
+                <span class="runtime-msg" id="sim-msg"></span>
+              </div>
+
               <div class="viewport-foot">
                 <span class="scene-meta" id="scene-meta">—</span>
                 <span class="media-note" id="media-note">—</span>

@@ -1,5 +1,10 @@
 # P2-4 Report — Cinematic render stack, live HUD text, alpha blending, and the Studio asset browser
 
+> **Follow-up:** P2-5 adds a fixed-step 60 Hz simulation clock + play/query/measure
+> (+ SIM bar; 4 MCP play tools) and extends the asset E2E from 14 to 18 checks.
+> Rendering is still the baked preview — no real-time 60 fps renderer yet. See
+> `P2_5_RUNTIME_CLOCK_AND_PLAY_QUERY_REPORT.md` and RFC 0017.
+
 - Date: 2026-12-20
 - Previous baseline: `2862c56` (P2-3 docs; code `440727c`; 548 Rust passed / 5 ignored;
   GPU 4/4; mock smoke 332; `nx-mcp` 33-check smoke; legacy browser E2E 58/58 on

@@ -68,6 +68,10 @@ scene JSON / PNG files / preview frames
 | `nx_get_diagnostics` | `GET /api/diagnostics` | |
 | `nx_get_usage` | `GET /api/usage` | |
 | `nx_list_assets` | `GET /api/assets` | P2-4 addition: read-only asset inventory (300 assets / 30 NX-first) |
+| `nx_play_query` | `GET /api/runtime/query` | P2-5 fixed-step clock/telemetry/transforms |
+| `nx_play_control` | `POST /api/runtime/control` | P2-5 play/pause/step/reset/seek (simulation clock only) |
+| `nx_play_tick` | `POST /api/runtime/control` | P2-5 shortcut for step `{ticks}` |
+| `nx_play_measure` | `GET /api/runtime/measure` | P2-5 tick budget + preview bake timings (not live GPU) |
 
 No arbitrary URL fetch, file upload/delete, shell/command execution, or
 credentials. Only scene command batches through Studio can mutate the scene.
@@ -91,8 +95,8 @@ credentials. Only scene command batches through Studio can mutate the scene.
 
 ## 5. Validation
 
-- Unit tests (in `crates/nx_mcp/src/lib.rs`), `cargo test -q -p nx_mcp` — **9
-  passed**: initialize/protocol echo/notification; tool catalogue and schemas;
+- Unit tests (in `crates/nx_mcp/src/lib.rs`), `cargo test -q -p nx_mcp` — **10
+  passed** (P2-5 adds play-proxy coverage): initialize/protocol echo/notification; tool catalogue and schemas;
   scene read + structuredContent; apply auto-CAS snapshot and explicit CAS
   preservation; stale CAS error text; undo/checkpoint/restore/model payloads;
   screenshot base64 image content and preview path; unknown tool/method/ping;

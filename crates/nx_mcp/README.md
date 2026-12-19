@@ -76,6 +76,10 @@ version `2025-06-18` (the client's requested version is echoed).
 | `nx_get_diagnostics` | `GET /api/diagnostics`. |
 | `nx_get_usage` | `GET /api/usage`. |
 | `nx_list_assets` | `GET /api/assets`: read-only inventory of `assets/**` models/textures (path, kind, bytes, dimensions or GLB node/mesh/material counts; NX assets first). Writing still goes through `nx_apply`. |
+| `nx_play_query` | `GET /api/runtime/query`: fixed-step 60 Hz clock (`playing`, `tick`, `sim_time_s`, `time_s`), preview frame mapping, telemetry values and motion/animator transforms at `time_s`. |
+| `nx_play_control` | `POST /api/runtime/control`: `{action: play\|pause\|step\|reset\|seek, ticks?, time_s?}`. `step` pauses then advances exact whole ticks (1..=600); returns query shape + `ok`. Does not touch the scene. |
+| `nx_play_tick` | Shortcut for `step`: `{ticks?}` (default 1). |
+| `nx_play_measure` | `GET /api/runtime/measure`: 16.667 ms tick budget, last preview bake ms / avg per baked frame, render resolution/fps/frame count and transaction timings (not live GPU timing). |
 
 There is deliberately **no** tool to delete files, upload, execute commands, or
 call arbitrary URLs. Writes are only scene command batches through Studio.
@@ -95,7 +99,7 @@ Recommended agent loop:
 cargo test -q -p nx_mcp
 ```
 
-The nine unit tests use an in-memory fake Studio: initialize, catalogue,
+The ten unit tests use an in-memory fake Studio: initialize, catalogue,
 read/structuredContent, apply CAS snapshotting, stale-CAS error text, undo /
 checkpoint / restore payloads, MCP image content and preview paths, JSON-RPC
 errors, and the stdio loop with a parse error.
@@ -115,6 +119,8 @@ frame. During this iteration the full smoke passed against the real backend
 ## Limits / next slice
 
 - Loopback, single Studio session, no auth/TLS (use only on a local machine).
+- `nx_play_*` control a **simulation clock only**; rendering stays the baked
+  preview (`nx_runtime_preview`) — no real-time 60 fps frame rendering exists.
 - `nx_list_assets` is read-only; asset uploads/shared library and dedicated
   insert/replace helpers are still next (the Studio `资产` tab does insert via
   `nx_apply`-equivalent set ops).

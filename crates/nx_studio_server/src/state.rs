@@ -41,7 +41,7 @@ use nx_image_diff::ImageDiff;
 use nx_scene::{Light, Scene, SceneDiff};
 use serde_json::{json, Value};
 
-use crate::body::{ApplyRequest, CheckpointRequest};
+use crate::body::{ApplyRequest, CheckpointRequest, RuntimeControlAction};
 use crate::config::{
     Config, API_VERSION, CHECKPOINT_LIMIT, CONTRACT, LOG_LIMIT, SERVER_VERSION, UNDO_LIMIT,
     WARM_BATCH_LABEL,
@@ -530,6 +530,122 @@ pub struct RuntimePreview {
     pub preview_ms: Option<f64>,
 }
 
+/// Default fixed simulation rate for the play/tick/query clock (Hz).
+pub const RUNTIME_TICK_RATE_HZ: u32 = 60;
+
+/// In-memory **fixed-step simulation clock** for `/api/runtime/{control,query,measure}`
+/// (P2-5). This is deliberately separate from the baked preview frames: the
+/// clock advances in exact 1/60 s steps and exposes telemetry + animated
+/// transforms; the preview rasterises frames at its own `runtime.fps`.
+///
+/// `tick` is monotonic since reset; `sim_time_s = tick / 60`; `time_s` is the
+/// wrapped/clamped playback time inside `[0, duration_s]`. While `playing`,
+/// wall-clock time determines how many whole 60 Hz ticks elapsed (no fractional
+/// ticks); pausing, stepping and seeking are exact and deterministic.
+/// Never persisted; reset by scene mutations and startup.
+#[derive(Clone, Debug)]
+pub struct RuntimeClock {
+    pub playing: bool,
+    pub tick: u64,
+    pub tick_rate_hz: u32,
+    pub sim_time_s: f64,
+    pub time_s: f64,
+    last_wall: Option<Instant>,
+}
+
+impl Default for RuntimeClock {
+    fn default() -> Self {
+        Self {
+            playing: false,
+            tick: 0,
+            tick_rate_hz: RUNTIME_TICK_RATE_HZ,
+            sim_time_s: 0.0,
+            time_s: 0.0,
+            last_wall: None,
+        }
+    }
+}
+
+impl RuntimeClock {
+    fn advance_ticks(&mut self, ticks: u64, duration_s: f64, looping: bool) {
+        self.tick = self.tick.saturating_add(ticks);
+        self.sim_time_s = self.tick as f64 / self.tick_rate_hz.max(1) as f64;
+        let duration = duration_s.max(0.001);
+        self.time_s = if looping {
+            self.sim_time_s.rem_euclid(duration)
+        } else {
+            self.sim_time_s.min(duration)
+        };
+        if !looping && self.sim_time_s >= duration {
+            self.playing = false;
+            self.last_wall = None;
+        }
+    }
+
+    fn advance_wall(&mut self, now: Instant, duration_s: f64, looping: bool) {
+        if !self.playing {
+            return;
+        }
+        let Some(last) = self.last_wall else {
+            self.last_wall = Some(now);
+            return;
+        };
+        if now <= last {
+            return;
+        }
+        let elapsed_s = now.duration_since(last).as_secs_f64();
+        let steps = (elapsed_s * self.tick_rate_hz.max(1) as f64).floor() as u64;
+        if steps == 0 {
+            return;
+        }
+        self.advance_ticks(steps, duration_s, looping);
+        if self.playing {
+            self.last_wall = Some(
+                last + Duration::from_secs_f64(steps as f64 / self.tick_rate_hz.max(1) as f64),
+            );
+        }
+    }
+
+    fn play(&mut self, now: Instant) {
+        if !self.playing {
+            self.playing = true;
+            self.last_wall = Some(now);
+        }
+    }
+
+    fn pause(&mut self, now: Instant, duration_s: f64, looping: bool) {
+        self.advance_wall(now, duration_s, looping);
+        self.playing = false;
+        self.last_wall = None;
+    }
+
+    fn reset(&mut self) {
+        let rate = self.tick_rate_hz;
+        *self = Self {
+            tick_rate_hz: rate,
+            ..Self::default()
+        };
+    }
+
+    fn seek(&mut self, time_s: f64, now: Instant, duration_s: f64, looping: bool) {
+        let duration = duration_s.max(0.001);
+        let clamped = if looping {
+            time_s.rem_euclid(duration)
+        } else {
+            time_s.clamp(0.0, duration)
+        };
+        let rate = self.tick_rate_hz.max(1) as f64;
+        self.tick = (clamped * rate).round() as u64;
+        self.sim_time_s = self.tick as f64 / rate;
+        self.time_s = if looping {
+            self.sim_time_s.rem_euclid(duration)
+        } else {
+            self.sim_time_s.min(duration)
+        };
+        self.last_wall = if self.playing { Some(now) } else { None };
+    }
+}
+
 // ── StudioState ──────────────────────────────────────────────────────────────
 
 /// Everything behind one `Mutex` in the HTTP server: the real store plus
@@ -587,6 +703,8 @@ pub struct StudioState {
     /// Runtime-preview (baked frame sequence) state — in memory only, never
     /// persisted; invalidated by every committed scene change and at startup.
     pub runtime_preview: RuntimePreview,
+    /// Fixed-step 60 Hz play/tick/query clock (P2-5); in memory only.
+    pub runtime_clock: RuntimeClock,
 }
 
 impl StudioState {
@@ -621,6 +739,7 @@ impl StudioState {
             errors_total: 0,
             last_error: None,
             runtime_preview: RuntimePreview::default(),
+            runtime_clock: RuntimeClock::default(),
         };
         let source = format!("已加载 {}", state.config.scene_label);
         state.log_startup(&source);
@@ -1121,6 +1240,9 @@ impl StudioState {
     pub fn invalidate_runtime_preview(&mut self) {
         self.runtime_preview.active = false;
         self.runtime_preview.frame_count = 0;
+        // P2-5: a scene change (or a fresh preview bake) resets the fixed-step
+        // simulation clock; it is never carried across different scene states.
+        self.runtime_clock.reset();
         media::clear_preview_frames(&self.config.out_path("preview"));
     }
 
@@ -1180,6 +1302,164 @@ impl StudioState {
             "rendered_generation": rendered_generation,
             "rendered_at": rendered_at,
             "preview_ms": preview_ms,
+        })
+    }
+
+    // ── P2-5 fixed-step simulation clock / play-query ───────────────────────
+
+    fn advance_runtime_clock(&mut self) {
+        let settings = self.store.scene().runtime_settings();
+        self.runtime_clock.advance_wall(
+            Instant::now(),
+            settings.duration_s as f64,
+            settings.looping,
+        );
+    }
+
+    /// `POST /api/runtime/control`: apply one fixed-step action, then return
+    /// the same shape as `GET /api/runtime/query` plus `ok: true`. No scene,
+    /// revision, generation, preview frames or persistence are changed.
+    pub fn runtime_control(&mut self, action: RuntimeControlAction) -> Value {
+        let settings = self.store.scene().runtime_settings();
+        let duration = settings.duration_s as f64;
+        let now = Instant::now();
+        match action {
+            RuntimeControlAction::Play => self.runtime_clock.play(now),
+            RuntimeControlAction::Pause => {
+                self.runtime_clock.pause(now, duration, settings.looping)
+            }
+            RuntimeControlAction::Step { ticks } => {
+                // Stepping first settles any time accumulated while playing,
+                // then pauses and advances exact whole 60 Hz ticks.
+                self.runtime_clock
+                    .advance_wall(now, duration, settings.looping);
+                self.runtime_clock.playing = false;
+                self.runtime_clock.last_wall = None;
+                self.runtime_clock
+                    .advance_ticks(ticks as u64, duration, settings.looping);
+            }
+            RuntimeControlAction::Reset => self.runtime_clock.reset(),
+            RuntimeControlAction::Seek { time_s } => {
+                self.runtime_clock
+                    .seek(time_s, now, duration, settings.looping)
+            }
+        }
+        let mut payload = self.runtime_query();
+        if let Value::Object(map) = &mut payload {
+            map.insert("ok".to_string(), json!(true));
+        }
+        payload
+    }
+
+    /// `GET /api/runtime/query`: current fixed-step clock state, telemetry
+    /// channel values at `time_s`, and transforms of entities that have
+    /// `motion` or an `animator` at `time_s`. Preview frame URL is included
+    /// only when the current baked preview is valid.
+    pub fn runtime_query(&mut self) -> Value {
+        self.advance_runtime_clock();
+        let scene = self.store.scene();
+        let settings = scene.runtime_settings();
+        let clock = &self.runtime_clock;
+        let descriptor = self.runtime_json();
+        let frame_count = descriptor["frame_count"].as_u64().unwrap_or(1).max(1);
+        let fps = settings.fps.max(1) as f64;
+        let raw_frame = (clock.time_s * fps).floor() as u64;
+        let frame = if settings.looping {
+            raw_frame % frame_count
+        } else {
+            raw_frame.min(frame_count.saturating_sub(1))
+        };
+        let rendered = descriptor["rendered"].as_bool().unwrap_or(false);
+        let mut channels = serde_json::Map::new();
+        for (id, channel) in &scene.telemetry {
+            channels.insert(
+                id.clone(),
+                json!({
+                    "value": channel.value_at(clock.time_s as f32).unwrap_or(0.0),
+                    "unit": &channel.unit,
+                }),
+            );
+        }
+        let mut animated = serde_json::Map::new();
+        for (id, entity) in &scene.entities {
+            if entity.motion.is_none() && entity.animator.is_none() {
+                continue;
+            }
+            if let Some(transform) = scene.entity_transform_at(id, clock.time_s as f32) {
+                animated.insert(
+                    id.clone(),
+                    json!({
+                        "translation": transform.translation,
+                        "rotation_euler_deg": transform.rotation_euler_deg,
+                        "scale": transform.scale,
+                    }),
+                );
+            }
+        }
+        let round6 = |value: f64| (value * 1_000_000.0).round() / 1_000_000.0;
+        json!({
+            "available": scene.supports_runtime_preview(),
+            "playing": clock.playing,
+            "tick": clock.tick,
+            "tick_rate_hz": clock.tick_rate_hz,
+            "sim_time_s": round6(clock.sim_time_s),
+            "time_s": round6(clock.time_s),
+            "duration_s": json_f32(settings.duration_s),
+            "loop": settings.looping,
+            "fps": settings.fps,
+            "frame": frame,
+            "frame_count": settings.frame_count(),
+            "preview_rendered": rendered,
+            "frame_url": if rendered {
+                json!(format!("/files/preview/frame-{frame:03}.png"))
+            } else {
+                Value::Null
+            },
+            "channels": channels,
+            "animated_entities": animated,
+            "entity_count": scene.entities.len(),
+            "note": "fixed-step 60 Hz simulation clock; preview rasterisation is separate (POST /api/runtime/preview) and is not a real-time 60 fps renderer",
+        })
+    }
+
+    /// `GET /api/runtime/measure`: P2-5 measurement payload. `preview_ms` is
+    /// the wall-clock time to bake the last preview (all frames), not a live
+    /// per-frame 60 fps cost. Also returns recent scene transaction timings.
+    pub fn runtime_measure(&mut self) -> Value {
+        self.advance_runtime_clock();
+        let scene = self.store.scene();
+        let settings = scene.runtime_settings();
+        let descriptor = self.runtime_json();
+        let frame_count = settings.frame_count().max(1);
+        let preview_ms = descriptor["preview_ms"].as_f64();
+        let avg_preview_ms = preview_ms.map(|ms| ms / frame_count as f64);
+        json!({
+            "tick_rate_hz": self.runtime_clock.tick_rate_hz,
+            "tick_budget_ms": (1000.0 / self.runtime_clock.tick_rate_hz.max(1) as f64 * 1000.0).round() / 1000.0,
+            "tick": self.runtime_clock.tick,
+            "time_s": (self.runtime_clock.time_s * 1_000_000.0).round() / 1_000_000.0,
+            "playing": self.runtime_clock.playing,
+            "render": {
+                "width": scene.settings.width,
+                "height": scene.settings.height,
+                "preview_fps": settings.fps,
+                "preview_frame_count": frame_count,
+                "preview_ms": preview_ms,
+                "avg_ms_per_preview_frame": avg_preview_ms,
+                "preview_rendered": descriptor["rendered"],
+                "dirty": descriptor["dirty"],
+                "rendered_revision": descriptor["rendered_revision"],
+                "rendered_generation": descriptor["rendered_generation"],
+                "rendered_at": descriptor["rendered_at"],
+            },
+            "timings": {
+                "last_apply_ms": self.last_apply_ms,
+                "last_render_ms": self.last_render_ms,
+                "last_undo_ms": self.last_undo_ms,
+                "last_redo_ms": self.last_redo_ms,
+                "last_restore_ms": self.last_restore_ms,
+            },
+            "note": "tick_budget_ms is 1000/60 (simulation budget). preview_ms / avg_ms_per_preview_frame describe the last baked preview, not a live 60 fps renderer.",
         })
     }
 
@@ -3836,5 +4116,96 @@ mod tests {
         // The audit log was restored (including the old runtime.preview entry),
         // but that never implies valid frames.
         assert!(resumed.log.iter().any(|entry| entry.event == "runtime.preview"));
+    }
+
+    fn runtime_state_for_tests() -> StudioState {
+        let text = include_str!("../../../demos/scenes/digital-twin-showcase.json");
+        let scene = Scene::from_json_str(text).expect("digital twin showcase validates");
+        StudioState::new(
+            Arc::new(config_for(EnvInputs::default(), &["--no-persist"])),
+            SceneStore::new(scene),
+        )
+    }
+
+    #[test]
+    fn runtime_clock_steps_seeks_loops_and_queries_telemetry() {
+        let mut state = runtime_state_for_tests();
+        let q = state.runtime_query();
+        assert_eq!(q["available"], true);
+        assert_eq!(q["playing"], false);
+        assert_eq!(q["tick"], 0);
+        assert_eq!(q["tick_rate_hz"], 60);
+        assert_eq!(q["time_s"], 0.0);
+        assert_eq!(q["frame"], 0);
+        assert_eq!(q["frame_count"], 20);
+        assert_eq!(q["preview_rendered"], false);
+        assert_eq!(q["frame_url"], Value::Null);
+        assert_eq!(q["channels"]["bearing_temp"]["value"], 40.0);
+        assert_eq!(q["channels"]["valve_state"]["value"], 0.0);
+        assert!(q["animated_entities"].get("scanner_ring").is_some());
+
+        // Exactly one second of simulation time = 60 fixed ticks.
+        let q = state.runtime_control(RuntimeControlAction::Step { ticks: 60 });
+        assert_eq!(q["ok"], true);
+        assert_eq!(q["tick"], 60);
+        assert_eq!(q["sim_time_s"], 1.0);
+        assert_eq!(q["time_s"], 1.0);
+        assert_eq!(q["frame"], 10);
+        assert_eq!(q["channels"]["valve_state"]["value"], 1.0);
+        assert_eq!(q["channels"]["bearing_temp"]["value"], 94.0);
+        assert!(q["animated_entities"].get("scanner_ring").is_some());
+
+        // Loop: 3.0 s simulation wraps to 1.0 s inside a 2.0 s loop.
+        let q = state.runtime_control(RuntimeControlAction::Step { ticks: 120 });
+        assert_eq!(q["tick"], 180);
+        assert_eq!(q["sim_time_s"], 3.0);
+        assert_eq!(q["time_s"], 1.0);
+        assert_eq!(q["frame"], 10);
+
+        let q = state.runtime_control(RuntimeControlAction::Seek { time_s: 0.5 });
+        assert_eq!(q["tick"], 30);
+        assert_eq!(q["time_s"], 0.5);
+        assert_eq!(q["frame"], 5);
+
+        let q = state.runtime_control(RuntimeControlAction::Reset);
+        assert_eq!(q["tick"], 0);
+        assert_eq!(q["time_s"], 0.0);
+        assert_eq!(q["playing"], false);
+        assert_eq!(q["frame"], 0);
+
+        let measure = state.runtime_measure();
+        assert_eq!(measure["tick_rate_hz"], 60);
+        assert_eq!(measure["tick_budget_ms"], 16.667);
+        assert_eq!(measure["render"]["preview_frame_count"], 20);
+        assert_eq!(measure["render"]["preview_rendered"], false);
+        assert!(measure["note"].as_str().unwrap().contains("not a live 60 fps"));
+    }
+
+    #[test]
+    fn runtime_clock_plays_on_wall_time_pauses_and_resets_on_scene_change() {
+        let mut state = runtime_state_for_tests();
+        let q = state.runtime_control(RuntimeControlAction::Play);
+        assert_eq!(q["playing"], true);
+        std::thread::sleep(Duration::from_millis(80));
+        let q = state.runtime_query();
+        assert_eq!(q["playing"], true);
+        assert!(
+            q["tick"].as_u64().unwrap() >= 1,
+            "wall-clock play should advance whole 60 Hz ticks: {q}"
+        );
+        let q = state.runtime_control(RuntimeControlAction::Pause);
+        assert_eq!(q["playing"], false);
+        let paused_tick = q["tick"].as_u64().unwrap();
+        std::thread::sleep(Duration::from_millis(30));
+        let q = state.runtime_query();
+        assert_eq!(q["tick"].as_u64().unwrap(), paused_tick);
+
+        // Every committed scene change (and preview invalidation) resets the
+        // non-persisted simulation clock.
+        state.invalidate_runtime_preview();
+        let q = state.runtime_query();
+        assert_eq!(q["tick"], 0);
+        assert_eq!(q["time_s"], 0.0);
+        assert_eq!(q["playing"], false);
     }
 }

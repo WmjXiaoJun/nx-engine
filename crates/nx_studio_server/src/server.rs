@@ -29,7 +29,7 @@ use serde_json::{json, Value};
 
 use crate::body::{
     parse_apply_body, parse_checkpoint_body, parse_model_body, parse_prompt_body, parse_restore_body,
-    parse_runtime_preview_body,
+    parse_runtime_control_body, parse_runtime_preview_body,
 };
 use crate::config::{
     Config, MAX_ATTEMPTS, MAX_BODY_BYTES, MAX_HEADER_BYTES, SERVER_VERSION, WARM_BATCH_LABEL,
@@ -407,6 +407,26 @@ fn route_api(req: &HttpRequest, shared: &Shared) -> Result<HttpResponse, StudioE
             require_method(method, "POST")?;
             handle_runtime_preview(req, shared)
         }
+        "/api/runtime/control" => {
+            require_method(method, "POST")?;
+            handle_runtime_control(req, shared)
+        }
+        "/api/runtime/query" => {
+            require_method(method, "GET")?;
+            let payload = {
+                let mut guard = lock_state(&shared.state);
+                guard.runtime_query()
+            };
+            Ok(HttpResponse::json(200, &payload))
+        }
+        "/api/runtime/measure" => {
+            require_method(method, "GET")?;
+            let payload = {
+                let mut guard = lock_state(&shared.state);
+                guard.runtime_measure()
+            };
+            Ok(HttpResponse::json(200, &payload))
+        }
         "/api/prompt" => {
             require_method(method, "POST")?;
             handle_prompt(req, shared)
@@ -598,6 +618,18 @@ fn handle_model(req: &HttpRequest, shared: &Shared) -> Result<HttpResponse, Stud
     let payload = {
         let mut guard = lock_state(&shared.state);
         guard.switch_model(&id)?
+    };
+    Ok(HttpResponse::json(200, &payload))
+}
+
+/// `POST /api/runtime/control`: fixed-step play/pause/step/reset/seek for the
+/// P2-5 simulation clock. Does not touch scene/revision/preview/persistence.
+fn handle_runtime_control(req: &HttpRequest, shared: &Shared) -> Result<HttpResponse, StudioError> {
+    let value = parse_json_body(&req.body)?;
+    let action = parse_runtime_control_body(value.as_ref())?;
+    let payload = {
+        let mut guard = lock_state(&shared.state);
+        guard.runtime_control(action)
     };
     Ok(HttpResponse::json(200, &payload))
 }

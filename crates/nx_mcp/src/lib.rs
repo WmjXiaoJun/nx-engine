@@ -316,6 +316,41 @@ pub fn tool_definitions() -> Vec<Value> {
             "List the read-only Studio asset inventory (`assets/**` models and textures) with path, kind, bytes, image dimensions or glTF node/mesh/material counts. Paths are the refs to use in scene fields; writing an asset still needs nx_apply.",
             empty_object_schema(),
         ),
+        tool(
+            "nx_play_query",
+            "Query the fixed-step 60 Hz simulation clock: tick, sim_time_s, wrapped time_s, frame/frame_count, preview_rendered/frame_url, telemetry channel values at time_s, and transforms of motion/animator-driven entities. Does not touch the scene.",
+            empty_object_schema(),
+        ),
+        tool(
+            "nx_play_control",
+            "Control the fixed-step 60 Hz simulation clock: action play | pause | step | reset | seek. `step` first pauses then advances exactly `ticks` (1..=600, default 1); `seek` takes time_s (0..=86400). Returns the same shape as nx_play_query. This is a simulation clock, NOT a real-time 60 fps renderer; preview frames are separate.",
+            json!({
+                "type": "object",
+                "properties": {
+                    "action": {"type": "string", "enum": ["play", "pause", "step", "reset", "seek"]},
+                    "ticks": {"type": "integer", "minimum": 1, "maximum": 600, "description": "For action=step: whole 60 Hz ticks to advance."},
+                    "time_s": {"type": "number", "minimum": 0, "maximum": 86400, "description": "For action=seek: target simulation time in seconds."}
+                },
+                "required": ["action"],
+                "additionalProperties": false
+            }),
+        ),
+        tool(
+            "nx_play_tick",
+            "Shortcut for nx_play_control action=step: pause and advance exactly `ticks` fixed 60 Hz ticks (default 1), then return the query state (telemetry + animated transforms).",
+            json!({
+                "type": "object",
+                "properties": {
+                    "ticks": {"type": "integer", "minimum": 1, "maximum": 600, "default": 1}
+                },
+                "additionalProperties": false
+            }),
+        ),
+        tool(
+            "nx_play_measure",
+            "Measure the runtime stack: tick budget (1000/60), last preview bake ms and average ms per baked preview frame, resolution/fps/frame_count, preview rendered/dirty state, and recent apply/render/undo/redo/restore timings. Clearly separates simulation budget from preview render cost.",
+            empty_object_schema(),
+        ),
     ]
 }
 
@@ -431,6 +466,28 @@ impl<C: StudioApi> McpServer<C> {
             "nx_get_diagnostics" => Ok(self.get_json("/api/diagnostics")),
             "nx_get_usage" => Ok(self.get_json("/api/usage")),
             "nx_list_assets" => Ok(self.get_json("/api/assets")),
+            "nx_play_query" => Ok(self.get_json("/api/runtime/query")),
+            "nx_play_measure" => Ok(self.get_json("/api/runtime/measure")),
+            "nx_play_control" => {
+                let mut body = serde_json::Map::new();
+                if let Some(action) = arguments.get("action") {
+                    body.insert("action".to_string(), action.clone());
+                }
+                for key in ["ticks", "time_s"] {
+                    if let Some(value) = arguments.get(key) {
+                        body.insert(key.to_string(), value.clone());
+                    }
+                }
+                Ok(self.post_json(
+                    "/api/runtime/control",
+                    Some(&Value::Object(body)),
+                ))
+            }
+            "nx_play_tick" => {
+                let ticks = arguments.get("ticks").cloned().unwrap_or(json!(1));
+                let body = json!({"action": "step", "ticks": ticks});
+                Ok(self.post_json("/api/runtime/control", Some(&body)))
+            }
             other => Err(format!("Unknown tool: {other}")),
         }
     }
@@ -688,6 +745,7 @@ mod tests {
             "nx_checkpoint", "nx_restore", "nx_get_runtime", "nx_runtime_preview",
             "nx_get_screenshot", "nx_list_models", "nx_select_model",
             "nx_get_diagnostics", "nx_get_usage", "nx_list_assets",
+            "nx_play_query", "nx_play_control", "nx_play_tick", "nx_play_measure",
         ] {
             assert!(names.contains(&expected), "missing tool {expected}");
         }
@@ -805,6 +863,40 @@ mod tests {
             .handle_message(&json!({"jsonrpc": "2.0", "id": 15, "method": "ping"}))
             .unwrap();
         assert_eq!(ping["result"], json!({}));
+    }
+
+    #[test]
+    fn play_tools_proxy_the_fixed_step_clock_endpoints() {
+        let mut server = McpServer::new(FakeStudio::new(vec![
+            json_response(200, json!({"ok": true, "tick": 60, "time_s": 1.0})),
+            json_response(200, json!({"tick": 60, "time_s": 1.0, "channels": {}})),
+            json_response(200, json!({"tick_budget_ms": 16.667})),
+            json_response(200, json!({"ok": true, "tick": 61})),
+        ]));
+        let control = call(
+            &mut server,
+            20,
+            "nx_play_control",
+            json!({"action": "step", "ticks": 60}),
+        );
+        assert!(control["result"].get("isError").is_none());
+        assert_eq!(server.client.calls[0].0, "POST");
+        assert_eq!(server.client.calls[0].1, "/api/runtime/control");
+        assert_eq!(
+            server.client.calls[0].2,
+            Some(json!({"action": "step", "ticks": 60}))
+        );
+
+        call(&mut server, 21, "nx_play_query", json!({}));
+        assert_eq!(server.client.calls[1].1, "/api/runtime/query");
+        call(&mut server, 22, "nx_play_measure", json!({}));
+        assert_eq!(server.client.calls[2].1, "/api/runtime/measure");
+        call(&mut server, 23, "nx_play_tick", json!({"ticks": 1}));
+        assert_eq!(server.client.calls[3].1, "/api/runtime/control");
+        assert_eq!(
+            server.client.calls[3].2,
+            Some(json!({"action": "step", "ticks": 1}))
+        );
     }
 
     #[test]

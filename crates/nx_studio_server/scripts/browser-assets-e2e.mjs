@@ -193,11 +193,14 @@ try {
   let scene = await waitRevision(cdp, 1, 'texture apply');
   check('texture apply writes materials.<id>.base_color_texture', scene.scene.materials?.[materialId]?.base_color_texture === 'assets/textures/nx/facility/hud_unit_a.png', JSON.stringify(scene.scene.materials?.[materialId] ?? {}).slice(0, 240));
   await waitFor(cdp, 'after.png after texture apply', `document.querySelector('#viewport-source-label')?.textContent.trim() === 'files/after.png'`, 30000);
+  await waitFor(cdp, 'idle after texture apply', `document.querySelector('#scene-lock-note')?.hidden === true`, 30000);
+  await waitFor(cdp, 'undo enabled after texture apply', `document.querySelector('#undo-btn')?.disabled === false`, 10000);
   screenshots.assetsApplied = await cdp.screenshot('assets-texture-applied.png');
   await click(cdp, '#undo-btn');
   scene = await waitScene((value) => value.revision === 0 && value.scene.materials?.[materialId]?.base_color_texture === undefined, 'texture undo');
   check('undo clears base_color_texture', scene.scene.materials?.[materialId]?.base_color_texture === undefined, JSON.stringify(scene.scene.materials?.[materialId] ?? {}).slice(0, 160));
   await waitFor(cdp, 'undo button disabled again', `document.querySelector('#undo-btn')?.disabled === true`, 15000);
+  await waitFor(cdp, 'idle after texture undo', `document.querySelector('#scene-lock-note')?.hidden === true`, 30000);
 
   // 2) Model -> selected entity hero_cube.
   await waitFor(cdp, 'assets tab restored after undo', `document.querySelector('#scene-tab-assets') !== null`, 10000);
@@ -209,9 +212,28 @@ try {
   scene = await waitScene((value) => value.scene.entities?.hero_cube?.model?.path === 'assets/models/nx/facility/north_booster_hall.glb', 'model apply', 90000);
   check('model apply writes entities.hero_cube.model.path', scene.scene.entities?.hero_cube?.model?.path === 'assets/models/nx/facility/north_booster_hall.glb', JSON.stringify(scene.scene.entities?.hero_cube?.model ?? {}));
   await waitFor(cdp, 'after.png after model apply', `document.querySelector('#viewport-source-label')?.textContent.trim() === 'files/after.png'`, 60000);
+  await waitFor(cdp, 'idle after model apply', `document.querySelector('#scene-lock-note')?.hidden === true`, 60000);
+  await waitFor(cdp, 'undo enabled after model apply', `document.querySelector('#undo-btn')?.disabled === false`, 10000);
   await click(cdp, '#undo-btn');
   scene = await waitScene((value) => value.revision === 0 && value.scene.entities?.hero_cube?.model === undefined, 'model undo');
   check('undo removes hero_cube model field', scene.scene.entities?.hero_cube?.model === undefined, JSON.stringify(scene.scene.entities?.hero_cube?.model ?? {}));
+  await waitFor(cdp, 'idle after model undo', `document.querySelector('#scene-lock-note')?.hidden === true`, 30000);
+
+  // 3) P2-5 fixed-step simulation bar (orbit scene has runtime/motion).
+  await waitFor(cdp, 'sim bar visible', `(() => { const bar = document.querySelector('#sim-bar'); return !!(bar && !bar.hidden && (document.querySelector('#sim-info')?.textContent || '').includes('60 Hz')); })()`, 15000);
+  check('fixed-step sim bar shows 60 Hz clock and channels', (await cdp.text('#sim-info')).includes('60 Hz'), await cdp.text('#sim-info'));
+  await click(cdp, '#sim-step-btn');
+  await waitFor(cdp, 'sim step one tick', `(() => { const t = document.querySelector('#sim-info')?.textContent || ''; const m = t.match(/tick (\\d+)/); return t.includes('PAUSE') && m && Number(m[1]) === 1 && t.includes('scanner_ring') === false; })()`, 5000);
+  check('SIM +1 tick advances the clock to tick 1', (await cdp.text('#sim-info')).includes('tick 1'), await cdp.text('#sim-info'));
+  await click(cdp, '#sim-play-btn');
+  await waitFor(cdp, 'sim plays on wall time', `(() => { const t = document.querySelector('#sim-info')?.textContent || ''; const m = t.match(/tick (\\d+)/); return t.includes('PLAY') && m && Number(m[1]) >= 2; })()`, 8000);
+  await click(cdp, '#sim-pause-btn');
+  await waitFor(cdp, 'sim paused', `(document.querySelector('#sim-info')?.textContent || '').includes('PAUSE')`, 5000);
+  check('SIM play advances whole ticks and pause stops', true);
+  await click(cdp, '#sim-reset-btn');
+  await waitFor(cdp, 'sim reset', `(document.querySelector('#sim-info')?.textContent || '').includes('tick 0')`, 5000);
+  check('SIM reset returns tick 0', (await cdp.text('#sim-info')).includes('tick 0'));
+  screenshots.sim = await cdp.screenshot('sim-bar.png');
 
   const exceptions = cdp.events.filter((e) => e.method === 'Runtime.exceptionThrown');
   const consoleErrors = cdp.events.filter((e) => e.method === 'Runtime.consoleAPICalled' && e.params.type === 'error');
