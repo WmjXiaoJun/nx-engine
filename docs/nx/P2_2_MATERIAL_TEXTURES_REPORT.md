@@ -76,6 +76,8 @@
   - `browser-model-e2e.mjs`（更新场景计数 14/7）→ **18/18**；`browser-animation-e2e.mjs` → **13/13**；
     旧 `browser-e2e.mjs` → **58/58**。
 - **Node mock smoke**：**271/271**；`node --check` app.js / E2E 脚本通过；无残留测试服务进程。
+- **GitHub Actions `nx-ci`**：push 后的 run `50511298537`（commit `c6bf1ff`）**5/5 jobs success**
+  （Studio mock smoke、Bevy integration crates、wasm32 check、core tests Ubuntu + Windows）。
 - **无回归**：旧场景（无新字段）渲染/测试不变；orbit sequence、pattern-gallery GPU 测试仍全绿。
 
 ## 6. 仍有限制 / 下一步
