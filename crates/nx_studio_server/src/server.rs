@@ -2178,7 +2178,7 @@ mod tests {
             ]
         );
         assert_eq!(runtime["available"], false);
-        assert_eq!(runtime["reason"], "scene has no runtime or motion");
+        assert_eq!(runtime["reason"], "scene has no runtime, motion or animation");
         assert_eq!(runtime["frames"], json!([]));
         assert_eq!(runtime["rendered"], false);
         assert_eq!(runtime["dirty"], false);
@@ -2212,8 +2212,8 @@ mod tests {
             let (status, _, error) = roundtrip(shared.clone(), &post("/api/runtime/preview", body));
             assert_eq!(status, 422, "body: {body:?}");
             assert_eq!(error["code"], "E_NO_RUNTIME");
-            assert_eq!(error["reason"], "scene has no runtime or motion");
-            assert!(error["error"].as_str().expect("error message").contains("scene has no runtime or motion"));
+            assert_eq!(error["reason"], "scene has no runtime, motion or animation");
+            assert!(error["error"].as_str().expect("error message").contains("scene has no runtime, motion or animation"));
             assert!(error["hint"].as_str().expect("hint").contains("/api/runtime/preview"));
         }
         // Non-empty / non-object bodies → 400; malformed JSON → 400 E_BAD_JSON; oversized → 413.
@@ -2376,5 +2376,44 @@ mod tests {
         let (_, _, state) = roundtrip(shared.clone(), &get("/api/state"));
         assert_eq!(state["runtime"]["dirty"], true);
         assert_eq!(state["runtime"]["frames"], json!([]));
+    }
+
+    #[test]
+    fn runtime_animator_only_scene_is_available_with_reason_null_over_http() {
+        // Animation showcase with the `runtime` block removed: only the entity
+        // animators make it previewable (no runtime block, no `motion`).
+        let mut scene = Scene::from_json_str(include_str!("../../../demos/scenes/animation-showcase.json"))
+            .expect("animation-showcase scene");
+        scene.runtime = None;
+        assert!(scene.has_animation());
+        assert!(!scene.has_motion());
+        assert!(scene.supports_runtime_preview(), "an animator alone enables runtime preview");
+        let shared = shared_with_scene(scene, "runtime_http_animator_only");
+
+        // GET /api/runtime: available=true, reason=null, default timing
+        // (8 fps, 2.0 s, loop, 16 frames) because there is no runtime block.
+        let (status, _, runtime) = roundtrip(shared.clone(), &get("/api/runtime"));
+        assert_eq!(status, 200);
+        assert_eq!(runtime["available"], true);
+        assert_eq!(runtime["reason"], Value::Null);
+        assert_eq!(runtime["fps"], 8);
+        assert_eq!(runtime["duration_s"].as_f64(), Some(2.0));
+        assert_eq!(runtime["loop"], true);
+        assert_eq!(runtime["frame_count"], 16);
+        assert_eq!(runtime["frames"], json!([]));
+        assert_eq!(runtime["rendered"], false);
+        assert_eq!(runtime["dirty"], true);
+        assert_eq!(runtime["scene_revision"], 0);
+        assert_eq!(runtime["scene_generation"], 0);
+
+        // /api/state embeds the same descriptor; /api/diagnostics agrees.
+        let (_, _, state) = roundtrip(shared.clone(), &get("/api/state"));
+        assert_eq!(state["runtime"], runtime);
+        let (_, _, diag) = roundtrip(shared.clone(), &get("/api/diagnostics"));
+        assert_eq!(diag["runtime"]["available"], true);
+        assert_eq!(diag["runtime"]["reason"], Value::Null);
+        assert_eq!(diag["runtime"]["frame_count"], 16);
+        assert_eq!(diag["runtime"]["frame_urls"], 0);
+        assert_eq!(diag["runtime"]["dirty"], true);
     }
 }

@@ -41,6 +41,7 @@ use bevy::{
     image::{Image, ImageSampler},
     prelude::*,
     render::{
+        mesh::{Indices, PrimitiveTopology, UvChannel},
         render_resource::{Extent3d, PollType, TextureDimension, TextureFormat},
         renderer::RenderDevice,
         view::screenshot::{save_to_disk, Screenshot, ScreenshotCaptured},
@@ -49,8 +50,8 @@ use bevy::{
     window::{ExitCondition, WindowPlugin},
 };
 use nx_scene::{
-    Entity as NxEntity, Light as NxLight, Material as NxMaterial, Pattern, PatternKind, Primitive,
-    Scene, Transform as NxTransform,
+    Entity as NxEntity, Light as NxLight, Material as NxMaterial, Pattern, PatternKind,
+    Primitive, Scene, Transform as NxTransform,
 };
 
 /// Number of frames pumped before the first screenshot to let asset upload,
@@ -265,6 +266,8 @@ fn validate_scene_for_render(scene: &Scene) -> Result<(String, u32, u32), String
                 .to_string(),
         );
     };
+    validate_model_assets(scene)?;
+    validate_material_textures(scene)?;
     Ok((
         camera_id.to_string(),
         scene.settings.width,
@@ -398,6 +401,468 @@ fn keep_lights_in_extract_query(
     }
     for mut light in &mut directional_lights {
         light.set_changed();
+    }
+}
+
+struct GltfAsset {
+    document: gltf::Document,
+    buffers: Vec<gltf::buffer::Data>,
+    images: Vec<gltf::image::Data>,
+}
+
+struct LoadedGltfPrimitive {
+    transform: Transform,
+    mesh: Handle<Mesh>,
+    material: Handle<StandardMaterial>,
+}
+
+/// Resolves an `assets/...` scene path relative to the process cwd (the CLI /
+/// Studio contract). During `cargo test -p nx_bevy_render` the cwd is the crate
+/// directory, so also accept the workspace root as a development-only fallback.
+fn resolve_asset_path(path: &str) -> PathBuf {
+    let direct = PathBuf::from(path);
+    if direct.is_file() {
+        direct
+    } else {
+        let workspace_relative = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../..")
+            .join(path);
+        if workspace_relative.is_file() {
+            workspace_relative
+        } else {
+            direct
+        }
+    }
+}
+
+/// Opens a glTF/GLB asset, imports its buffer views (external `.bin` files for
+/// `.gltf`, the embedded BIN chunk for `.glb`), decodes referenced images and
+/// requires a renderable scene.
+fn load_gltf_asset(path: &str) -> Result<GltfAsset, String> {
+    let resolved = resolve_asset_path(path);
+    let gltf::Gltf { document, blob } =
+        gltf::Gltf::open(&resolved).map_err(|error| error.to_string())?;
+    let buffers = gltf::import_buffers(&document, resolved.parent(), blob)
+        .map_err(|error| error.to_string())?;
+    let images = gltf::import_images(&document, resolved.parent(), &buffers)
+        .map_err(|error| format!("failed to decode glTF images: {error}"))?;
+    if document
+        .default_scene()
+        .or_else(|| document.scenes().next())
+        .is_none()
+    {
+        return Err("glTF document has no scene".to_string());
+    }
+    Ok(GltfAsset {
+        document,
+        buffers,
+        images,
+    })
+}
+
+/// Preflight before the headless app is built: any missing or malformed model
+/// is a render error with the owning nx entity and asset path. Path *syntax* is
+/// already validated by `nx_scene`; file existence/parse is a renderer concern.
+fn validate_model_assets(scene: &Scene) -> Result<(), String> {
+    let mut checked = BTreeSet::new();
+    for (id, entity) in &scene.entities {
+        if entity.hidden {
+            continue;
+        }
+        let Some(model) = &entity.model else {
+            continue;
+        };
+        if !checked.insert(model.path.as_str()) {
+            continue;
+        }
+        load_gltf_asset(&model.path).map_err(|error| {
+            format!(
+                "entity `{id}` failed to load model asset `{}`: {error}",
+                model.path
+            )
+        })?;
+    }
+    Ok(())
+}
+
+fn material_texture_slots(material: &NxMaterial) -> [(&'static str, Option<&str>); 5] {
+    [
+        ("base_color_texture", material.base_color_texture.as_deref()),
+        (
+            "metallic_roughness_texture",
+            material.metallic_roughness_texture.as_deref(),
+        ),
+        ("normal_texture", material.normal_texture.as_deref()),
+        ("occlusion_texture", material.occlusion_texture.as_deref()),
+        ("emissive_texture", material.emissive_texture.as_deref()),
+    ]
+}
+
+/// Preflight standalone scene-material textures: missing/corrupt image files are
+/// render errors naming the material, field and path (path syntax is checked by
+/// `nx_scene`). Mirrors the glTF model preflight.
+fn validate_material_textures(scene: &Scene) -> Result<(), String> {
+    for (id, material) in &scene.materials {
+        for (field, path) in material_texture_slots(material) {
+            let Some(path) = path else {
+                continue;
+            };
+            let resolved = resolve_asset_path(path);
+            image::open(&resolved).map_err(|error| {
+                format!("material `{id}` failed to load {field} `{path}`: {error}")
+            })?;
+        }
+    }
+    Ok(())
+}
+
+/// Decodes a standalone scene texture into a Bevy `Image` (sRGB for base-colour /
+/// emissive maps, linear for the data maps). Preflight has already verified the
+/// file; on an unexpected race/error the texture is skipped and a factor-only
+/// material remains.
+fn load_scene_texture(path: &str, srgb: bool, images: &mut Assets<Image>) -> Option<Handle<Image>> {
+    let resolved = resolve_asset_path(path);
+    let decoded = match image::open(&resolved) {
+        Ok(image) => image.to_rgba8(),
+        Err(error) => {
+            error!("failed to decode scene texture `{path}`: {error}");
+            return None;
+        }
+    };
+    let (width, height) = decoded.dimensions();
+    if width == 0 || height == 0 {
+        return None;
+    }
+    let mut image = Image::new(
+        Extent3d {
+            width,
+            height,
+            depth_or_array_layers: 1,
+        },
+        TextureDimension::D2,
+        decoded.into_raw(),
+        if srgb {
+            TextureFormat::Rgba8UnormSrgb
+        } else {
+            TextureFormat::Rgba8Unorm
+        },
+        RenderAssetUsages::default(),
+    );
+    image.sampler = ImageSampler::linear();
+    Some(images.add(image))
+}
+
+/// Converts decoded glTF image data (common 8-bit and 16-bit channel formats)
+/// into an RGBA8 buffer. Float image formats are not supported by this simple
+/// adapter; callers skip the texture and keep the factor values.
+fn gltf_rgba8_pixels(data: &gltf::image::Data) -> Option<Vec<u8>> {
+    use gltf::image::Format;
+    let count = (data.width as usize).checked_mul(data.height as usize)?;
+    if count == 0 || data.width == 0 || data.height == 0 {
+        return None;
+    }
+    let pixels = &data.pixels;
+    let channels = match data.format {
+        Format::R8 | Format::R16 => 1,
+        Format::R8G8 | Format::R16G16 => 2,
+        Format::R8G8B8 | Format::R16G16B16 | Format::R32G32B32FLOAT => 3,
+        Format::R8G8B8A8 | Format::R16G16B16A16 | Format::R32G32B32A32FLOAT => 4,
+    };
+    let bytes_per_channel = match data.format {
+        Format::R8 | Format::R8G8 | Format::R8G8B8 | Format::R8G8B8A8 => 1,
+        Format::R16
+        | Format::R16G16
+        | Format::R16G16B16
+        | Format::R16G16B16A16 => 2,
+        Format::R32G32B32FLOAT | Format::R32G32B32A32FLOAT => 4,
+    };
+    if pixels.len() < count * channels * bytes_per_channel {
+        return None;
+    }
+    let mut out = Vec::with_capacity(count * 4);
+    for index in 0..count {
+        let base = index * channels * bytes_per_channel;
+        let sample = |channel: usize| -> u8 {
+            match data.format {
+                Format::R8 | Format::R8G8 | Format::R8G8B8 | Format::R8G8B8A8 => {
+                    pixels[base + channel]
+                }
+                // Little-endian 16-bit: the high byte is the 8-bit approximation.
+                Format::R16
+                | Format::R16G16
+                | Format::R16G16B16
+                | Format::R16G16B16A16 => pixels[base + channel * 2 + 1],
+                _ => 0,
+            }
+        };
+        if matches!(
+            data.format,
+            Format::R32G32B32FLOAT | Format::R32G32B32A32FLOAT
+        ) {
+            return None;
+        }
+        let r = sample(0);
+        let g = if channels >= 2 { sample(1) } else { r };
+        let b = if channels >= 3 { sample(2) } else { r };
+        let a = if channels == 4 { sample(3) } else { 255 };
+        out.extend_from_slice(&[r, g, b, a]);
+    }
+    Some(out)
+}
+
+fn gltf_image_to_bevy(data: &gltf::image::Data, srgb: bool) -> Option<Image> {
+    if data.width == 0 || data.height == 0 {
+        return None;
+    }
+    let pixels = gltf_rgba8_pixels(data)?;
+    let mut image = Image::new(
+        Extent3d {
+            width: data.width,
+            height: data.height,
+            depth_or_array_layers: 1,
+        },
+        TextureDimension::D2,
+        pixels,
+        if srgb {
+            TextureFormat::Rgba8UnormSrgb
+        } else {
+            TextureFormat::Rgba8Unorm
+        },
+        RenderAssetUsages::default(),
+    );
+    image.sampler = ImageSampler::linear();
+    Some(image)
+}
+
+fn gltf_texture_handle(
+    image_index: usize,
+    srgb: bool,
+    image_data: &[gltf::image::Data],
+    images: &mut Assets<Image>,
+    cache: &mut HashMap<(usize, bool), Handle<Image>>,
+) -> Option<Handle<Image>> {
+    if let Some(handle) = cache.get(&(image_index, srgb)) {
+        return Some(handle.clone());
+    }
+    let image = gltf_image_to_bevy(image_data.get(image_index)?, srgb)?;
+    let handle = images.add(image);
+    cache.insert((image_index, srgb), handle.clone());
+    Some(handle)
+}
+
+fn gltf_uv_channel(tex_coord: u32) -> UvChannel {
+    if tex_coord == 1 {
+        UvChannel::Uv1
+    } else {
+        UvChannel::Uv0
+    }
+}
+
+/// Converts a glTF PBR material (factors plus base-colour / metallic-roughness /
+/// normal / occlusion / emissive maps) into a Bevy `StandardMaterial`.
+/// Required maps are decoded once and cached by `(image_index, srgb)`.
+fn gltf_material_to_standard(
+    material: &gltf::Material<'_>,
+    image_data: &[gltf::image::Data],
+    images: &mut Assets<Image>,
+    texture_cache: &mut HashMap<(usize, bool), Handle<Image>>,
+) -> StandardMaterial {
+    let pbr = material.pbr_metallic_roughness();
+    let [r, g, b, a] = pbr.base_color_factor();
+    let [er, eg, eb] = material.emissive_factor();
+    let mut standard = StandardMaterial {
+        base_color: Color::linear_rgba(r, g, b, a),
+        metallic: pbr.metallic_factor(),
+        perceptual_roughness: pbr.roughness_factor().max(0.04),
+        emissive: LinearRgba::rgb(er, eg, eb),
+        unlit: material.unlit(),
+        double_sided: material.double_sided(),
+        ..default()
+    };
+
+    if let Some(info) = pbr.base_color_texture() {
+        if let Some(handle) = gltf_texture_handle(
+            info.texture().source().index(),
+            true,
+            image_data,
+            images,
+            texture_cache,
+        ) {
+            standard.base_color_texture = Some(handle);
+            standard.base_color_channel = gltf_uv_channel(info.tex_coord());
+        }
+    }
+    if let Some(info) = pbr.metallic_roughness_texture() {
+        if let Some(handle) = gltf_texture_handle(
+            info.texture().source().index(),
+            false,
+            image_data,
+            images,
+            texture_cache,
+        ) {
+            standard.metallic_roughness_texture = Some(handle);
+            standard.metallic_roughness_channel = gltf_uv_channel(info.tex_coord());
+        }
+    }
+    if let Some(info) = material.normal_texture() {
+        if let Some(handle) = gltf_texture_handle(
+            info.texture().source().index(),
+            false,
+            image_data,
+            images,
+            texture_cache,
+        ) {
+            standard.normal_map_texture = Some(handle);
+            standard.normal_map_channel = gltf_uv_channel(info.tex_coord());
+        }
+    }
+    if let Some(info) = material.occlusion_texture() {
+        if let Some(handle) = gltf_texture_handle(
+            info.texture().source().index(),
+            false,
+            image_data,
+            images,
+            texture_cache,
+        ) {
+            standard.occlusion_texture = Some(handle);
+            standard.occlusion_channel = gltf_uv_channel(info.tex_coord());
+        }
+    }
+    if let Some(info) = material.emissive_texture() {
+        if let Some(handle) = gltf_texture_handle(
+            info.texture().source().index(),
+            true,
+            image_data,
+            images,
+            texture_cache,
+        ) {
+            standard.emissive_texture = Some(handle);
+            standard.emissive_channel = gltf_uv_channel(info.tex_coord());
+        }
+    }
+    standard
+}
+
+/// Flattens a glTF node tree into renderable primitive children with world
+/// transforms relative to the owning nx entity. This keeps the nx entity as the
+/// single scene-level transform (and motion/animation parent) while preserving
+/// node hierarchy transforms inside the asset.
+#[allow(clippy::too_many_arguments)]
+fn collect_gltf_node_primitives(
+    node: gltf::Node<'_>,
+    parent: Mat4,
+    buffers: &[gltf::buffer::Data],
+    image_data: &[gltf::image::Data],
+    override_material: Option<&Handle<StandardMaterial>>,
+    meshes: &mut Assets<Mesh>,
+    materials: &mut Assets<StandardMaterial>,
+    images: &mut Assets<Image>,
+    texture_cache: &mut HashMap<(usize, bool), Handle<Image>>,
+    out: &mut Vec<LoadedGltfPrimitive>,
+) {
+    let world = parent * Mat4::from_cols_array_2d(&node.transform().matrix());
+    if let Some(mesh) = node.mesh() {
+        for primitive in mesh.primitives() {
+            if primitive.mode() != gltf::mesh::Mode::Triangles {
+                continue;
+            }
+            let reader = primitive.reader(|buffer| Some(buffers[buffer.index()].0.as_slice()));
+            let Some(positions) = reader.read_positions() else {
+                continue;
+            };
+            let positions: Vec<[f32; 3]> = positions.collect();
+            let vertex_count = positions.len();
+            if vertex_count < 3 {
+                continue;
+            }
+            let normals = reader
+                .read_normals()
+                .map(|values| values.collect::<Vec<[f32; 3]>>());
+            let uvs = reader
+                .read_tex_coords(0)
+                .map(|values| values.into_f32().collect::<Vec<[f32; 2]>>());
+            let uvs1 = reader
+                .read_tex_coords(1)
+                .map(|values| values.into_f32().collect::<Vec<[f32; 2]>>());
+            let tangents = reader
+                .read_tangents()
+                .map(|values| values.collect::<Vec<[f32; 4]>>());
+            let indices = reader
+                .read_indices()
+                .map(|values| values.into_u32().collect::<Vec<u32>>());
+            if indices.is_none() && vertex_count % 3 != 0 {
+                continue;
+            }
+
+            let mut bevy_mesh =
+                Mesh::new(PrimitiveTopology::TriangleList, RenderAssetUsages::default());
+            bevy_mesh.insert_attribute(Mesh::ATTRIBUTE_POSITION, positions);
+            let has_normals = normals
+                .as_ref()
+                .is_some_and(|values| values.len() == vertex_count);
+            let has_uvs = uvs
+                .as_ref()
+                .is_some_and(|values| values.len() == vertex_count);
+            let has_tangents = tangents
+                .as_ref()
+                .is_some_and(|values| values.len() == vertex_count);
+            if let Some(normals) = normals.filter(|values| values.len() == vertex_count) {
+                bevy_mesh.insert_attribute(Mesh::ATTRIBUTE_NORMAL, normals);
+            }
+            if let Some(uvs) = uvs.filter(|values| values.len() == vertex_count) {
+                bevy_mesh.insert_attribute(Mesh::ATTRIBUTE_UV_0, uvs);
+            }
+            if let Some(uvs1) = uvs1.filter(|values| values.len() == vertex_count) {
+                bevy_mesh.insert_attribute(Mesh::ATTRIBUTE_UV_1, uvs1);
+            }
+            if let Some(tangents) = tangents.filter(|values| values.len() == vertex_count) {
+                bevy_mesh.insert_attribute(Mesh::ATTRIBUTE_TANGENT, tangents);
+            }
+            if let Some(indices) = indices {
+                bevy_mesh.insert_indices(Indices::U32(indices));
+            }
+            if !has_normals {
+                bevy_mesh.compute_normals();
+            }
+            // Normal maps need tangents. Many exported glTFs omit TANGENT:
+            // generate them from normals + UV0 when the material uses a normal map.
+            if primitive.material().normal_texture().is_some()
+                && !has_tangents
+                && has_normals
+                && has_uvs
+            {
+                let _ = bevy_mesh.generate_tangents();
+            }
+
+            let material = match override_material {
+                Some(handle) => handle.clone(),
+                None => materials.add(gltf_material_to_standard(
+                    &primitive.material(),
+                    image_data,
+                    images,
+                    texture_cache,
+                )),
+            };
+            out.push(LoadedGltfPrimitive {
+                transform: Transform::from_matrix(world),
+                mesh: meshes.add(bevy_mesh),
+                material,
+            });
+        }
+    }
+    for child in node.children() {
+        collect_gltf_node_primitives(
+            child,
+            world,
+            buffers,
+            image_data,
+            override_material,
+            meshes,
+            materials,
+            images,
+            texture_cache,
+            out,
+        );
     }
 }
 
@@ -615,6 +1080,7 @@ fn spawn_nx_scene(
         );
     }
     let default_material = materials.add(Color::WHITE);
+    let mut gltf_texture_cache: HashMap<(usize, bool), Handle<Image>> = HashMap::new();
 
     // Unit-sized primitives; entity transforms scale them. Cube / sphere /
     // plane are unchanged from P0/P1; the P2-2 primitives are normalized to
@@ -641,13 +1107,35 @@ fn spawn_nx_scene(
             .longitudes(32)
             .latitudes(24),
     );
+    // Normal maps on built-in primitives need tangents too. Generate them once
+    // (best effort) when any scene material references a normal_texture.
+    if scene
+        .materials
+        .values()
+        .any(|material| material.normal_texture.is_some())
+    {
+        for handle in [&cube, &sphere, &plane, &cylinder, &cone, &torus, &capsule] {
+            if let Some(mut mesh) = meshes.get_mut(handle) {
+                if !mesh.contains_attribute(Mesh::ATTRIBUTE_TANGENT) {
+                    let _ = mesh.generate_tangents();
+                }
+            }
+        }
+    }
 
     for (id, nx_entity) in &scene.entities {
         if nx_entity.hidden {
             continue;
         }
         let transform = nx_transform(nx_entity);
-        let mut entity_commands = commands.spawn((Name::new(id.clone()), transform));
+        let mut entity_commands = commands.spawn((
+            Name::new(id.clone()),
+            transform,
+            GlobalTransform::default(),
+            Visibility::default(),
+            InheritedVisibility::default(),
+            ViewVisibility::default(),
+        ));
 
         if let Some(mesh) = &nx_entity.mesh {
             let mesh_handle = match mesh.primitive {
@@ -664,6 +1152,57 @@ fn spawn_nx_scene(
                 .cloned()
                 .unwrap_or_else(|| default_material.clone());
             entity_commands.insert((Mesh3d(mesh_handle), MeshMaterial3d(material)));
+        }
+
+        if let Some(model) = &nx_entity.model {
+            let override_material = model
+                .material
+                .as_ref()
+                .and_then(|material_id| material_handles.get(material_id))
+                .cloned();
+            match load_gltf_asset(&model.path) {
+                Ok(asset) => {
+                    if let Some(scene) = asset
+                        .document
+                        .default_scene()
+                        .or_else(|| asset.document.scenes().next())
+                    {
+                        let mut children = Vec::new();
+                        for node in scene.nodes() {
+                            collect_gltf_node_primitives(
+                                node,
+                                Mat4::IDENTITY,
+                                &asset.buffers,
+                                &asset.images,
+                                override_material.as_ref(),
+                                &mut meshes,
+                                &mut materials,
+                                &mut images,
+                                &mut gltf_texture_cache,
+                                &mut children,
+                            );
+                        }
+                        if !children.is_empty() {
+                            entity_commands.with_children(|parent| {
+                                for child in children {
+                                    parent.spawn((
+                                        Mesh3d(child.mesh),
+                                        MeshMaterial3d(child.material),
+                                        child.transform,
+                                        GlobalTransform::default(),
+                                    ));
+                                }
+                            });
+                        }
+                    }
+                }
+                Err(error) => {
+                    error!(
+                        "entity `{id}` failed to load model asset `{}`: {error}",
+                        model.path
+                    );
+                }
+            }
         }
 
         if let Some(light) = &nx_entity.light {
@@ -906,14 +1445,30 @@ fn nx_material_to_standard(material: &NxMaterial) -> StandardMaterial {
     }
 }
 
-/// Builds the Bevy `StandardMaterial` for an nx material, generating and
-/// registering the procedural pattern texture when the material has a
-/// `pattern`. The texture becomes `base_color_texture` (Bevy multiplies it by
-/// `base_color`); `unlit` maps directly to `StandardMaterial::unlit`.
+/// Builds the Bevy `StandardMaterial` for an nx material: optional standalone
+/// scene image textures (RFC-0011) and/or the procedural `pattern` texture fill
+/// `base_color_texture` (Bevy multiplies it by `base_color`); `unlit` maps
+/// directly to `StandardMaterial::unlit`.
 fn nx_material_to_bevy(material: &NxMaterial, images: &mut Assets<Image>) -> StandardMaterial {
     let mut standard = nx_material_to_standard(material);
-    if let Some(pattern) = &material.pattern {
+    if let Some(path) = &material.base_color_texture {
+        if let Some(handle) = load_scene_texture(path, true, images) {
+            standard.base_color_texture = Some(handle);
+        }
+    } else if let Some(pattern) = &material.pattern {
         standard.base_color_texture = Some(images.add(pattern_texture(pattern)));
+    }
+    if let Some(path) = &material.metallic_roughness_texture {
+        standard.metallic_roughness_texture = load_scene_texture(path, false, images);
+    }
+    if let Some(path) = &material.normal_texture {
+        standard.normal_map_texture = load_scene_texture(path, false, images);
+    }
+    if let Some(path) = &material.occlusion_texture {
+        standard.occlusion_texture = load_scene_texture(path, false, images);
+    }
+    if let Some(path) = &material.emissive_texture {
+        standard.emissive_texture = load_scene_texture(path, true, images);
     }
     standard
 }
@@ -1363,5 +1918,325 @@ mod tests {
             }
             assert!(unique.len() > 1, "pattern `{id}` is not a solid colour");
         }
+    }
+
+    // ---- P2-2 scene material image textures (RFC-0011, pure CPU) ----
+
+    #[test]
+    fn scene_material_textures_load_and_wire_all_five_pbr_slots() {
+        let doc = serde_json::json!({
+            "version": 1,
+            "revision": 0,
+            "materials": {
+                "textured": {
+                    "base_color": [1.0, 1.0, 1.0, 1.0],
+                    "metallic": 1.0,
+                    "roughness": 1.0,
+                    "emissive": [1.0, 1.0, 1.0],
+                    "base_color_texture": "assets/textures/nx/twin_deck_albedo.png",
+                    "metallic_roughness_texture": "assets/textures/nx/twin_deck_mr.png",
+                    "normal_texture": "assets/textures/nx/twin_deck_normal.png",
+                    "occlusion_texture": "assets/textures/nx/twin_deck_ao.png",
+                    "emissive_texture": "assets/textures/nx/twin_telemetry_screen.png"
+                }
+            },
+            "entities": {
+                "camera": {"camera": {"active": true}},
+                "body": {"mesh": {"primitive": "cube", "material": "textured"}}
+            }
+        });
+        let scene = Scene::from_json_str(&doc.to_string()).expect("textured material scene is valid");
+        assert!(scene.validate().is_empty(), "{:?}", scene.validate());
+        validate_material_textures(&scene).expect("all referenced texture files exist and decode");
+
+        let mut images = Assets::<Image>::default();
+        let material = nx_material_to_bevy(&scene.materials["textured"], &mut images);
+        let base = material.base_color_texture.expect("baseColor wired");
+        let mr = material.metallic_roughness_texture.expect("metallicRoughness wired");
+        let normal = material.normal_map_texture.expect("normal wired");
+        let occlusion = material.occlusion_texture.expect("occlusion wired");
+        let emissive = material.emissive_texture.expect("emissive wired");
+        let check = |handle: &Handle<Image>, width: u32, height: u32, srgb: bool| {
+            let image = images.get(handle).expect("texture registered in Assets<Image>");
+            assert_eq!(image.texture_descriptor.size.width, width);
+            assert_eq!(image.texture_descriptor.size.height, height);
+            assert_eq!(
+                image.texture_descriptor.format,
+                if srgb {
+                    TextureFormat::Rgba8UnormSrgb
+                } else {
+                    TextureFormat::Rgba8Unorm
+                }
+            );
+        };
+        check(&base, 512, 288, true);
+        check(&mr, 512, 288, false);
+        check(&normal, 512, 288, false);
+        check(&occlusion, 512, 288, false);
+        check(&emissive, 128, 128, true);
+        assert!(!material.unlit, "textured scene materials still use the regular PBR path");
+    }
+
+    #[test]
+    fn missing_material_texture_is_reported_by_render_preflight_with_material_field_path() {
+        let doc = serde_json::json!({
+            "version": 1,
+            "revision": 0,
+            "materials": {
+                "bad_texture": {
+                    "base_color_texture": "assets/textures/nx/definitely_missing.png"
+                }
+            },
+            "entities": {
+                "camera": {"camera": {"active": true}}
+            }
+        });
+        let scene = Scene::from_json_str(&doc.to_string()).expect("path syntax is valid");
+        assert!(scene.validate().is_empty(), "{:?}", scene.validate());
+        let error = validate_material_textures(&scene).expect_err("missing texture must fail preflight");
+        assert!(error.contains("material `bad_texture`"), "{error}");
+        assert!(error.contains("base_color_texture"), "{error}");
+        assert!(error.contains("assets/textures/nx/definitely_missing.png"), "{error}");
+    }
+
+    // ---- P2-2 model assets: glTF / GLB loading (pure CPU, no GPU needed) ----
+
+    #[test]
+    fn gltf_model_assets_load_and_flatten_into_renderable_primitives() {
+        // Both existing Bevy assets (external .gltf buffer and embedded .glb)
+        // and the generated digital-twin GLB must load through the same path.
+        for path in [
+            "assets/models/cube/cube.gltf",
+            "assets/models/GltfPrimitives/gltf_primitives.glb",
+            "assets/models/nx/twin_pump_station.glb",
+            "assets/models/FlightHelmetLowPoly/FlightHelmetLowPoly.gltf",
+        ] {
+            let asset =
+                load_gltf_asset(path).unwrap_or_else(|error| panic!("{path} should load: {error}"));
+            assert!(
+                asset.document.default_scene().is_some(),
+                "{path} has a default scene"
+            );
+            assert!(!asset.buffers.is_empty(), "{path} carries buffer data");
+        }
+
+        let scene = Scene::from_json_str(include_str!(
+            "../../../demos/scenes/digital-twin-showcase.json"
+        ))
+        .expect("digital-twin-showcase validates");
+        assert!(scene.validate().is_empty(), "{:?}", scene.validate());
+        validate_model_assets(&scene).expect("twin model preflight succeeds");
+        assert_eq!(
+            scene.entities["pump_station"]
+                .model
+                .as_ref()
+                .expect("pump_station has a model")
+                .path,
+            "assets/models/nx/twin_pump_station.glb"
+        );
+
+        let mut meshes = Assets::<Mesh>::default();
+        let mut materials = Assets::<StandardMaterial>::default();
+        let mut images = Assets::<Image>::default();
+        let mut texture_cache = HashMap::new();
+        let asset = load_gltf_asset("assets/models/nx/twin_pump_station.glb")
+            .expect("generated twin GLB loads");
+        let scene_node = asset.document.default_scene().expect("default scene");
+        let mut primitives = Vec::new();
+        for node in scene_node.nodes() {
+            collect_gltf_node_primitives(
+                node,
+                Mat4::IDENTITY,
+                &asset.buffers,
+                &asset.images,
+                None,
+                &mut meshes,
+                &mut materials,
+                &mut images,
+                &mut texture_cache,
+                &mut primitives,
+            );
+        }
+        assert_eq!(
+            primitives.len(),
+            22,
+            "the twin GLB has 22 primitive-bearing nodes"
+        );
+        assert!(
+            primitives
+                .iter()
+                .any(|p| p.transform.translation.length() > 0.5),
+            "nested glTF node translations survive flattening"
+        );
+        assert!(
+            primitives
+                .iter()
+                .any(|p| (p.transform.rotation * Vec3::Y).distance(Vec3::Y) > 0.1),
+            "nested glTF rotations survive flattening"
+        );
+
+        // A scene material override must replace every imported primitive
+        // material (the scene materials are built before the model children).
+        let override_handle = materials.add(StandardMaterial::default());
+        let mut override_meshes = Assets::<Mesh>::default();
+        let mut override_materials = Assets::<StandardMaterial>::default();
+        let mut override_images = Assets::<Image>::default();
+        let mut override_texture_cache = HashMap::new();
+        let mut overridden = Vec::new();
+        for node in scene_node.nodes() {
+            collect_gltf_node_primitives(
+                node,
+                Mat4::IDENTITY,
+                &asset.buffers,
+                &asset.images,
+                Some(&override_handle),
+                &mut override_meshes,
+                &mut override_materials,
+                &mut override_images,
+                &mut override_texture_cache,
+                &mut overridden,
+            );
+        }
+        assert!(!overridden.is_empty());
+        assert!(
+            overridden
+                .iter()
+                .all(|p| p.material == override_handle),
+            "override material applies to every primitive"
+        );
+    }
+
+    #[test]
+    fn gltf_textures_decode_and_wire_base_normal_orm_and_emissive_slots() {
+        let asset = load_gltf_asset("assets/models/FlightHelmetLowPoly/FlightHelmetLowPoly.gltf")
+            .expect("textured glTF loads");
+        assert_eq!(asset.images.len(), 15, "all FlightHelmet images decode");
+        let scene = asset.document.default_scene().expect("default scene");
+        let mut meshes = Assets::<Mesh>::default();
+        let mut materials = Assets::<StandardMaterial>::default();
+        let mut images = Assets::<Image>::default();
+        let mut texture_cache = HashMap::new();
+        let mut primitives = Vec::new();
+        for node in scene.nodes() {
+            collect_gltf_node_primitives(
+                node,
+                Mat4::IDENTITY,
+                &asset.buffers,
+                &asset.images,
+                None,
+                &mut meshes,
+                &mut materials,
+                &mut images,
+                &mut texture_cache,
+                &mut primitives,
+            );
+        }
+        let (mut base, mut normal, mut metallic_roughness, mut occlusion) = (0, 0, 0, 0);
+        for primitive in &primitives {
+            let material = materials
+                .get(&primitive.material)
+                .expect("material handle is registered");
+            if let Some(handle) = &material.base_color_texture {
+                base += 1;
+                assert_eq!(
+                    images.get(handle).expect("image exists").texture_descriptor.format,
+                    TextureFormat::Rgba8UnormSrgb,
+                    "baseColor is sRGB"
+                );
+            }
+            if let Some(handle) = &material.normal_map_texture {
+                normal += 1;
+                assert_eq!(
+                    images.get(handle).expect("image exists").texture_descriptor.format,
+                    TextureFormat::Rgba8Unorm,
+                    "normal map is linear"
+                );
+            }
+            if let Some(handle) = &material.metallic_roughness_texture {
+                metallic_roughness += 1;
+                assert_eq!(
+                    images.get(handle).expect("image exists").texture_descriptor.format,
+                    TextureFormat::Rgba8Unorm
+                );
+            }
+            if let Some(handle) = &material.occlusion_texture {
+                occlusion += 1;
+                assert_eq!(
+                    images.get(handle).expect("image exists").texture_descriptor.format,
+                    TextureFormat::Rgba8Unorm
+                );
+            }
+        }
+        assert!(
+            base > 0 && normal > 0 && metallic_roughness > 0 && occlusion > 0,
+            "FlightHelmet materials should wire all four PBR texture slots: \
+             base={base} normal={normal} metallic_roughness={metallic_roughness} occlusion={occlusion}"
+        );
+        assert!(
+            texture_cache.len() >= 4,
+            "decoded textures are cached per (image,color-space): {}",
+            texture_cache.len()
+        );
+
+        // A model with an emissive map (PalmTree) exercises the fifth slot.
+        let emissive_asset =
+            load_gltf_asset("assets/models/PalmTree/PalmTree.gltf").expect("PalmTree loads");
+        let emissive_scene = emissive_asset
+            .document
+            .default_scene()
+            .or_else(|| emissive_asset.document.scenes().next())
+            .expect("PalmTree scene");
+        let mut emissive_meshes = Assets::<Mesh>::default();
+        let mut emissive_materials = Assets::<StandardMaterial>::default();
+        let mut emissive_images = Assets::<Image>::default();
+        let mut emissive_cache = HashMap::new();
+        let mut emissive_primitives = Vec::new();
+        for node in emissive_scene.nodes() {
+            collect_gltf_node_primitives(
+                node,
+                Mat4::IDENTITY,
+                &emissive_asset.buffers,
+                &emissive_asset.images,
+                None,
+                &mut emissive_meshes,
+                &mut emissive_materials,
+                &mut emissive_images,
+                &mut emissive_cache,
+                &mut emissive_primitives,
+            );
+        }
+        assert!(
+            emissive_primitives.iter().any(|primitive| {
+                emissive_materials
+                    .get(&primitive.material)
+                    .is_some_and(|material| material.emissive_texture.is_some())
+            }),
+            "PalmTree should wire at least one emissive texture"
+        );
+    }
+
+    #[test]
+    fn missing_model_asset_is_reported_by_render_preflight_with_entity_path() {
+        let doc = serde_json::json!({
+            "version": 1,
+            "revision": 0,
+            "settings": {"width": 64, "height": 36, "active_camera": "camera"},
+            "materials": {},
+            "entities": {
+                "camera": {
+                    "camera": {"active": true},
+                    "transform": {"translation": [0.0, 1.0, 4.0]}
+                },
+                "missing_asset": {
+                    "model": {"path": "assets/models/nx/definitely_not_here.glb"}
+                }
+            }
+        });
+        let scene =
+            Scene::from_json_str(&doc.to_string()).expect("valid path syntax / scene schema");
+        assert!(scene.validate().is_empty(), "{:?}", scene.validate());
+        let error = validate_model_assets(&scene).expect_err("missing file must fail preflight");
+        assert!(error.contains("missing_asset"), "{error}");
+        assert!(error.contains("assets/models/nx/definitely_not_here.glb"), "{error}");
     }
 }

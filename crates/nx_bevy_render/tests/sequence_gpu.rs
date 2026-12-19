@@ -40,6 +40,13 @@ fn pattern_gallery() -> Scene {
     Scene::from_json_str(&text).expect("pattern-gallery demo validates")
 }
 
+fn digital_twin_showcase() -> Scene {
+    let path = engine_root().join("demos/scenes/digital-twin-showcase.json");
+    let text = std::fs::read_to_string(&path)
+        .unwrap_or_else(|e| panic!("failed to read {}: {e}", path.display()));
+    Scene::from_json_str(&text).expect("digital-twin-showcase demo validates")
+}
+
 /// Reads width/height straight from the PNG IHDR chunk (no image dependency).
 fn png_dimensions(path: &Path) -> (u32, u32) {
     let bytes = std::fs::read(path).unwrap_or_else(|e| panic!("read {}: {e}", path.display()));
@@ -232,5 +239,76 @@ fn pattern_gallery_renders_new_primitives_patterns_and_unlit() {
         colourful_share > 0.015,
         "patterned / unlit objects should contribute saturated colours \
          (colourful share {colourful_share:.3})"
+    );
+}
+
+/// P2-2: the digital-twin showcase must render its imported GLB through the
+/// real renderer, and removing the model must visibly change the screenshot.
+#[test]
+#[ignore = "requires a GPU / wgpu adapter; run manually with --ignored --nocapture"]
+fn digital_twin_showcase_renders_imported_glb_model() {
+    let out_dir = engine_root().join("out/visual_check");
+    std::fs::create_dir_all(&out_dir).unwrap();
+    let out = out_dir.join("digital-twin-gpu-test.png");
+    let without_model_out = out_dir.join("digital-twin-gpu-test-without-model.png");
+
+    let scene = digital_twin_showcase();
+    let frames = render_scene_to_png(&scene, &out).expect("digital-twin showcase renders");
+    eprintln!(
+        "digital-twin static render pumped {frames} frames -> {}",
+        out.display()
+    );
+    assert!(frames >= 25);
+    assert_eq!(png_dimensions(&out), (960, 540));
+
+    let image = image::open(&out).expect("digital-twin PNG decodes").to_rgb8();
+    let total = image.pixels().count() as u64;
+    let mut unique = std::collections::HashSet::new();
+    let mut counts = std::collections::HashMap::new();
+    let mut brightness_sum = 0u64;
+    let mut colourful = 0u64;
+    for pixel in image.pixels() {
+        let [r, g, b] = pixel.0;
+        unique.insert([r, g, b]);
+        *counts.entry([r, g, b]).or_insert(0u64) += 1;
+        brightness_sum += r as u64 + g as u64 + b as u64;
+        if r.max(g).max(b).saturating_sub(r.min(g).min(b)) >= 60 {
+            colourful += 1;
+        }
+    }
+    let mean_brightness = brightness_sum as f64 / (total as f64 * 3.0);
+    let dominant_share = counts.values().copied().max().unwrap_or(0) as f64 / total as f64;
+    let colourful_share = colourful as f64 / total as f64;
+    eprintln!(
+        "digital-twin: 960x540, unique_colours={} mean_brightness={mean_brightness:.2} \
+         dominant_colour_share={dominant_share:.3} colourful_share={colourful_share:.3}",
+        unique.len()
+    );
+    assert!(unique.len() > 200, "scene should have many colours");
+    assert!(mean_brightness > 8.0, "scene should not be black");
+    assert!(
+        dominant_share < 0.8,
+        "scene should not be mostly one flat background colour \
+         (dominant share {dominant_share:.3})"
+    );
+    assert!(colourful_share > 0.01, "the twin station should add colour");
+
+    // Removing only the imported model must change a large portion of pixels.
+    let mut without_model = scene.clone();
+    without_model
+        .entities
+        .get_mut("pump_station")
+        .expect("pump_station entity")
+        .model = None;
+    render_scene_to_png(&without_model, &without_model_out)
+        .expect("digital-twin scene without its model still renders");
+    let diff = pixel_diff(&out, &without_model_out);
+    eprintln!(
+        "digital-twin without imported GLB: changed_pixels={} ratio={:.4} MAE={:.2}",
+        diff.changed_pixels, diff.changed_ratio, diff.mean_abs_error
+    );
+    assert!(
+        diff.changed_pixels > 2_000,
+        "the imported GLB must visibly contribute to the render: {diff:?}"
     );
 }

@@ -36,6 +36,8 @@ cd D:\BaiduSyncdisk\wmj_work\XJ\Wgpu\engine
 | `-Fresh` | 忽略并覆盖已保存的项目状态，回到初始场景（或 `-Scene` 指定场景） |
 | `-Scene demos\scenes\neon-tidal.json` | 用某个 demo 场景全新启动（隐含 `-Fresh`）；可玩 `demos/scenes/` 里的原创场景 |
 | `-Scene demos\scenes\orbit-showcase.json` | **运行时预览 demo**（16 帧 orbit 相机/自转/绕场，带 runtime + motion）——进去点「播放」 |
+| `-Scene demos\scenes\animation-showcase.json` | **属性动画 demo**（24 帧：bounce / orbit / pulse / wobble / float，带 runtime + animations + animator）——播放、拖动 scrub、编辑实体动画 |
+| `-Scene demos\scenes\digital-twin-showcase.json` | **数字孪生 demo**：GLB 泵站模型（26 节点/22 primitive，含内嵌遥测屏贴图）+ 外置甲板四贴图 + 外置 emissive 状态屏 + 蓝图网格地面 + 传感器标记 + 旋转扫描环；可在 Studio 改 MODEL / 材质贴图并播放 20 帧运行时预览 |
 | `-Scene demos\scenes\pattern-gallery.json` | **表现层 demo**：4 种新 primitive（圆柱/圆锥/圆环/胶囊）+ 程序化图案（checker/stripes/grid/dots）+ unlit 霓虹方块 + chrome 球（960×540） |
 | `-NoPersist` | 本次不读也不写项目状态文件（纯内存，`autosave=关`） |
 
@@ -47,9 +49,9 @@ cd D:\BaiduSyncdisk\wmj_work\XJ\Wgpu\engine
 
 ### 01 Viewport 视口 / 场景
 
-- 左上图像：**Before / After / Diff** 三个切换按钮；`播放` 只是 before/after 静态图对比演示（不是实时 3D 运行），`重置` 回到 Before。
+- 左上图像：**Before / After / Diff** 三个切换按钮；有 `runtime` / `motion` / `animator` 的场景，`播放` / `单步` / 帧滑块进入烘焙运行时预览（见 §3.D、§3.F）；其它场景仍是 before/after 静态图对，`重置` 回到 frame 0 或 Before。
 - 右侧 **SCENE 场景操作**（三个标签页，都是真正修改引擎场景）：
-  - **实体**：搜索框（name / id / 标签）、类型筛选、实体列表（点选可编辑）；属性编辑：名称、transform 平移/旋转/缩放、light 颜色/强度、mesh primitive/material、camera fov/near/far/active_camera；底部 **应用更改**（提交这组编辑）/ **重置**。顶部按钮：`+ 立方体 / + 球 / + 平面 / + 方向光 / + 点光 / + 相机`；实体下方有 **复制**、**删除**。
+  - **实体**：搜索框（name / id / 标签）、类型筛选、实体列表（点选可编辑）；属性编辑：名称、transform 平移/旋转/缩放、light 颜色/强度、mesh primitive/material、camera fov/near/far/active_camera、**MOTION** 与 **ANIMATION**（clip / speed / loop）；底部 **应用更改**（提交这组编辑）/ **重置**。顶部按钮：`+ 立方体 / + 球 / + 平面 / + 圆柱 / + 圆锥 / + 圆环 / + 胶囊 / + 方向光 / + 点光 / + 相机`；实体下方有 **复制**、**删除**。
   - **材质**：选择已有材质，编辑 `base_color / metallic / roughness / emissive`，**应用更改**；可**新建材质**（输入名称/参数；通过替换整个 `materials` 映射创建）。
   - **设置**：`width` / `height`（1..8192）、`active_camera`，**应用设置**。改分辨率时真实后端会用新尺寸重渲染 before/after（diff 同尺寸，不再报错）。
 - 直接编辑**立即生效**（没有单独的审核步骤）；每次“应用更改”都会产生一条 revision，可撤销。
@@ -82,7 +84,7 @@ cd D:\BaiduSyncdisk\wmj_work\XJ\Wgpu\engine
 - 服务状态：API 在线、渲染 files、校验 `nx_scene` 校验、服务端 engine·Rust（mock 模式会是 mock 规划器）；
 - 指标：APPLIES / UNDOS / REDOS / RESTORES、APPLY MS、PLAN MS；
 - USAGE：requests、attempts、prompt_tokens、completion_tokens、reasoning_tokens、cached_tokens（自动保存，重启保留；`-NoPersist` / `--no-persist` 时不落盘）；
-- **RUNTIME PREVIEW（烘焙帧）**：有 runtime/motion 的场景会显示 `frame k / N · t s · fps · loop` 与「单步」按钮；更详细的玩法见 §3.D。
+- **RUNTIME PREVIEW（烘焙帧）**：有 runtime/motion/animator 的场景会显示 `frame k / N · t s · fps · loop`、「单步」按钮与帧滑块（scrub）；更详细的玩法见 §3.D、§3.F。
 - 顶部 `刷新` 重新拉取 state/scene/models/usage/files。
 
 ## 3. 三个典型玩法
@@ -114,9 +116,10 @@ cd D:\BaiduSyncdisk\wmj_work\XJ\Wgpu\engine
 1. 打开 demo：`.\start-studio.ps1 -Scene demos\scenes\orbit-showcase.json`（或 `-Stop` 后换这个参数）。页面 01 视口下方会出现 **RUNTIME PREVIEW（烘焙帧）** 状态条、`播放`、`单步`、`重置`。
 2. 点 **播放**：若还没烘焙，会先显示「渲染运行预览…」约 4.3–4.7 秒（16 帧 640×360），然后按 8 fps 播放 orbit 动画；`loop=true` 循环播放。再点一次暂停（停留在当前帧）。
 3. **单步**：暂停并前进 1 帧（无预览/场景改动后会先烘焙，显示 frame 0）；**重置**：停止并回到 frame 0。
-4. 修改运动：在 01 右侧 **SCENE → 实体** 选一个实体（如 `Hero Cube`）→ 下方 **MOTION**：勾选启用/移除，改 `spin_deg_per_s`（每轴度/秒）或 `orbit`（center + speed）→ **应用更改**。也可在 **SCENE → 设置 → RUNTIME PREVIEW** 改 fps（1–12）、duration_s（1–4）、loop、启用/移除 → **应用设置**。
-5. 应用会让旧预览失效（`dirty`，视口提示「重新烘焙」）；再点播放/单步会重新渲染并播放新运动。动画只是确定性的 Transform（spin 自转 + 绕 Y 轴的 orbit），没有物理/输入/动画 clip；这是**烘焙帧预览**，不是实时 60fps 的 3D 运行时。
-6. 也可不开 Studio 单独烘焙帧：`cargo run -q -p nx_bevy_render --bin nx_render_sequence -- demos\scenes\orbit-showcase.json out\runtime_preview_check`（输出 `frame-000.png`…）；忽略 `--render-sequence-only` 等内部参数。
+4. **时间轴 scrub**：runtime 条新增帧滑块（`0..N-1`，旁边的标签是 `frame k / N · t s`，与 `runtime-info` 一样从 0 开始）。拖动会暂停播放；已有可用预览时直接显示对应的预烘焙帧。若预览还没烘焙或已 dirty，松手（change）时先烘焙一次，然后停在你选的那一帧（不是回到 frame 0）。滑块在烘焙期间禁用；单步/播放仍先暂停。
+5. 修改运动：在 01 右侧 **SCENE → 实体** 选一个实体（如 `Hero Cube`）→ 下方 **MOTION**：勾选启用/移除，改 `spin_deg_per_s`（每轴度/秒）或 `orbit`（center + speed）→ **应用更改**。也可在 **SCENE → 设置 → RUNTIME PREVIEW** 改 fps（1–12）、duration_s（1–4）、loop、启用/移除 → **应用设置**。
+6. 应用会让旧预览失效（`dirty`，视口提示「重新烘焙」）；再点播放/单步/scrub 会重新渲染并播放新运动。motion 只是确定性的 Transform（spin 自转 + 绕 Y 轴的 orbit），没有物理/输入；属性动画见 §3.F。这是**烘焙帧预览**，不是实时 60fps 的 3D 运行时。
+7. 也可不开 Studio 单独烘焙帧：`cargo run -q -p nx_bevy_render --bin nx_render_sequence -- demos\scenes\orbit-showcase.json out\runtime_preview_check`（输出 `frame-000.png`…）；忽略 `--render-sequence-only` 等内部参数。
 
 ### E. 新几何 / 程序化图案 / unlit（P2-2 起步）
 
@@ -124,16 +127,73 @@ cd D:\BaiduSyncdisk\wmj_work\XJ\Wgpu\engine
 2. 在 **SCENE → 实体** 里，顶部添加按钮有 `+ 立方体 / + 球 / + 平面 / + 圆柱 / + 圆锥 / + 圆环 / + 胶囊 / + 方向光 / + 点光 / + 相机`；实体 mesh 的 primitive 下拉也可在 7 种几何间切换；复制/删除保留完整 mesh。
 3. 在 **SCENE → 材质** 选中材质 → 下方 **PATTERN / UNLIT**：启用/移除图案；`kind` = checker（棋盘）/ stripes（竖条）/ grid（网格线）/ dots（圆点）；`color_a`、`color_b` 各 RGBA 四个 0–1 数值；`scale` 2–64（每 UV 轴单元数）；`unlit` 复选框（不受光照的霓虹/平面效果）。改完点 **应用更改** → 真实重渲染；After/Diff 可见变化。新建材质表单也支持 pattern/unlit。
 4. 后端 `/api/apply` 走标准 ops：`set_material`（base_color/metallic/roughness/emissive/pattern/unlit）与 `set materials.<id>.pattern`（整体对象或 null）/`.unlit`；`E008` 校验错误（如 `pattern.scale must be in 2..=64, got 99 at materials.checker_floor.pattern.scale`）会显示并整体回滚，不改变 revision。LLM prompt 也列出了新 primitive 和 pattern/unlit 字段。
-5. 图案纹理是**引擎内程序化生成**的 256×256 贴图（无需图片文件）；颜色会与 `base_color` 相乘（想精确呈现图案色时把 base_color 设为白色）。限制：单 mip、每材质一张，无图片文件/glTF 资产管线；图案在球/柱等 UV 上可能随 UV 拉伸；`cast_shadow` 仍未生效。严格 JSON：现在数组不能用来“位置填充”对象字段（如 `set settings []` 会被拒绝），重复对象 key 也会报 E000——见 KNOWN_ISSUES。
+5. 图案纹理是**引擎内程序化生成**的 256×256 贴图（无需图片文件）；颜色会与 `base_color` 相乘（想精确呈现图案色时把 base_color 设为白色）。限制：单 mip、每材质一张；图案在球/柱等 UV 上可能随 UV 拉伸；`cast_shadow` 仍未生效。glTF/GLB 外部模型见 §G。严格 JSON：现在数组不能用来“位置填充”对象字段（如 `set settings []` 会被拒绝），重复对象 key 也会报 E000——见 KNOWN_ISSUES。
+
+### F. 属性动画：clip / animator / scrub（P2-2）
+
+1. 打开 demo：`.\start-studio.ps1 -Scene demos\scenes\animation-showcase.json`（640×360、12 fps、2 s → 24 帧，5 个 clip / 5 个带动画实体）。点「播放」烘焙；runtime 条的帧滑块可拖到任意帧。
+2. 选择实体（如 `Bouncing Cube` / `hero_cube`）→ 右侧 **ANIMATION**：`clip` 下拉（None 或 `clip id · duration · track count`）、`speed`（0.01–20）、`loop` → **应用更改**。有 animator 时写入 `set entities.<id>.animator = {clip,speed,loop}`；选 None 发 `set entities.<id>.animator = null`。选 clip 即绑定；没有 clip 时提示用 JSON / LLM 的 `set animations = {...}` 添加。
+3. 动画 clip 本体用 JSON 或 LLM `set animations = {...}` 编辑：`duration_s` 0.1–600；track `target` + `property`（`transform.translation` / `transform.rotation_euler_deg` / `transform.scale`）；`keys` 的 `at` 严格递增且在 0..duration，`value` 为 [x,y,z]，`easing` = linear / step / smooth（从该 key 到下一个 key 的区间）。`set animations.<new>` 不会创建新 clip，整体替换 `animations` map 才能新增或 `{}` 清空；已有 clip 的子路径（如 `animations.bounce.tracks.0.keys.1.value.0`、`animations.bounce.tracks.0.keys.1.easing`）可直接 `set`。
+4. 校验错误 `E012`（未知 clip/target、空 keys、at 顺序/超界、非有限 value、重复 track、speed 越界等）会整体回滚并显示具体 path，例如 `animations.bounce.duration_s`、`entities.hero_cube.animator.speed`。静态渲染仍画 authored transform；只有运行时预览采样动画（t=0 的替换通道也可能与静态不同）。
+5. 单独烘焙：`cargo run -q -p nx_bevy_render --bin nx_render_sequence -- demos\scenes\animation-showcase.json out\animation_preview_check`（输出 24 帧）。限制：只有 transform 三通道、Euler 分量插值、每实体一个 clip，无混合/状态机/骨骼；仍是烘焙帧，不是实时 60fps。
+
+### G. 数字孪生模型资产：Entity.model（glTF / GLB，P2-2）
+
+1. 打开 demo：`.\start-studio.ps1 -Scene demos\scenes\digital-twin-showcase.json`。它会载入
+   `assets/models/nx/twin_pump_station.glb`（base / pump / motor / twin tanks / control cabinet，含
+   内嵌遥测屏幕 PNG 贴图的 emissive screen、beacon、管道），外加地面、扫描环、悬浮传感器和
+   runtime 10fps 2s（20 帧）。
+2. 在 Scene → 实体 里选 **Twin Pump Station**（id `pump_station`）→ 下方 **MODEL · glTF / GLB**：
+   - `path`：`assets/` 下相对路径，必须 `.glb` 或 `.gltf`、正斜杠、无 `..` / 反斜杠 / 盘符，最多 240 字节
+     （例如 `assets/models/nx/twin_pump_station.glb`）；空 path 表示移除模型。
+   - `material`：留空 → 用 glTF PBR 系数（baseColor / metallic / roughness / emissive / unlit / double-sided）；
+     选一个 scene material → 覆盖该模型所有 primitive（可配合已有 pattern / unlit）。
+   - `cast_shadow`：默认 true（与旧 mesh 一样目前只存字段，阴影开关尚未生效）。
+   改完点「应用更改」，是一次整体 `set entities.<id>.model = {path, material?, cast_shadow}`；清空 path → `null`。
+3. 非法 path 会报 `E013`（精确 `entities.<id>.model.path`）并整体回滚；`material` 引用不存在会报
+   `E004`。错误显示在 Scene 面板上方，revision/generation/场景不变；重置后回到服务端值。
+   文件不存在/坏 glTF 属于**渲染失败**（校验只检查 path 语法），错误消息包含实体 id 和 path；
+   回滚/不提交；`nx_render_scene`/`nx_render_sequence` 同样返回错误（不留半套帧）。
+4. 渲染：每个 primitive 成为 owning 实体的 Bevy children，保留 glTF 节点层级变换；实体 transform 是
+   父变换（motion 会带动整个模型）。仅 Triangles；缺 normals 自动计算；`TEXCOORD_0/1` 与 `TANGENT`
+   导入（有法线贴图但缺切线时尝试生成 tangents）。
+   **glTF 材质贴图已支持**：baseColor / metallicRoughness（G=roughness、B=metallic）/ normal / occlusion /
+   emissive；baseColor/emissive 用 sRGB，其余 linear；GLB 内嵌与 `.gltf` 外部图片均可（坏图会导致渲染失败）。
+   仍不支持 glTF sampler 参数（统一线性）、KHR_texture_transform、UV2+、浮点图像、alphaMode；没有
+   骨骼/蒙皮/形态键/glTF 动画、Draco/KTX2。独立 scene material 图片字段见下面 §H。
+5. 生成器 / 单独渲染：`node tools/generate-twin-model.mjs` 可复现（确定性）生成 GLB；
+   `cargo run -q -p nx_bevy_render --bin nx_render_scene -- demos\scenes\digital-twin-showcase.json out\visual_check\digital-twin-showcase.png`；
+   `nx_render_sequence` 可烘焙 20 帧。模型与 demo 也是游戏/其它 3D 场景的同一资产路径。
+
+### H. 场景材质图片贴图：Material.*_texture（P2-2）
+
+1. 打开 demo：`.\start-studio.ps1 -Scene demos\scenes\digital-twin-showcase.json`（14 实体 / 7 材质）。
+   `plinth` 用四张外置贴图（`base_color_texture` / `metallic_roughness_texture` / `normal_texture` /
+   `occlusion_texture` 都指向 `assets/textures/nx/twin_deck_*.png`）；新增 `telemetry_board` 的
+   `base_color_texture` + `emissive_texture` 都指向 `assets/textures/nx/twin_telemetry_screen.png`，
+   场景右侧悬浮屏显示同一张遥测图。
+2. 切到 Scene → **材质**，选材质（如 `plinth` / `telemetry_board`）→ 下方 **IMAGE TEXTURES · PBR** 五个输入：
+   `baseColor`、`metal/rough`、`normal`、`occlusion`、`emissive`。已设值时预填；改完点「应用更改」。
+   非空 = `set materials.<id>.<field> = "assets/..."`；清空 = `set ... = null`。
+3. 字段与语义（与 glTF 对齐）：`base_color_texture`（sRGB，×base_color）与 `pattern` **互斥**；
+   `metallic_roughness_texture`（linear；G=roughness、B=metallic）；`normal_texture`（linear，需切线）；
+   `occlusion_texture`（linear，R=AO）；`emissive_texture`（sRGB，×`emissive`，**emissive 为 0 时不发光**）。
+4. 路径规则：`assets/` 相对、正斜杠、无 `..`/空段/反斜杠/盘符/前导斜杠，≤240 字节，后缀 `.png`/`.jpg`/`.jpeg`
+   （不区分大小写）。非法 → `E013`（`materials.<id>.<field>`）整体回滚；`pattern` + `base_color_texture`
+   同时存在 → `E008`（`materials.<id>.base_color_texture`）回滚（先取消 pattern 或清空贴图）。
+   语法合法但文件缺失/坏图 → renderer preflight 报错（含材质 id/字段/路径），不留半套帧。
+5. 生成器：`node tools/generate-twin-model.mjs` 同时写出 GLB 与 `assets/textures/nx/` 5 张原创 PNG（确定性）；
+   静态/序列渲染命令同上（把 scene 换成 digital-twin-showcase）。限制：无 sampler 参数（统一线性）、
+   KHR_texture_transform、UV2+、alphaMode/透明、浮点图像、mip/压缩/热重载；也没有资产面板/缩略图/上传。
 
 ## 4. 现在能做到 / 还不能做到
 
-**能（已实测）**：场景 JSON 实体/材质/灯光/相机/分辨率直接编辑；Before/After/Diff PNG 渲染与像素差异；prompt → 审核 → apply 闭环（真实 DeepSeek / 离线 mock / DeepSeek V4 Pro）；undo/redo；检查点创建/恢复；模型列表与切换（local 仅占位不可选）；usage 统计；409 冲突处理；完整四区响应式页面（桌面 + 移动窄屏）；**状态自动保存并在重启后恢复（场景/revision/检查点/日志/usage/选中模型）**，顶部有恢复提示；诊断端点 `/api/diagnostics`；在线 demo 画廊；**烘焙运行时预览（有 runtime/motion 的场景：Play/Pause/Step/Reset，16 帧 demo ~4.5s 烘焙；可编辑 motion 与 runtime）**；**新 primitive（圆柱/圆锥/圆环/胶囊）、程序化材质图案（checker/stripes/grid/dots）与 unlit，可编辑并实时看渲染变化；严格场景 JSON（拒绝数组式 struct 与重复 key）**。
+**能（已实测）**：场景 JSON 实体/材质/灯光/相机/分辨率直接编辑；Before/After/Diff PNG 渲染与像素差异；prompt → 审核 → apply 闭环（真实 DeepSeek / 离线 mock / DeepSeek V4 Pro）；undo/redo；检查点创建/恢复；模型列表与切换（local 仅占位不可选）；usage 统计；409 冲突处理；完整四区响应式页面（桌面 + 移动窄屏）；**状态自动保存并在重启后恢复（场景/revision/检查点/日志/usage/选中模型）**，顶部有恢复提示；诊断端点 `/api/diagnostics`；在线 demo 画廊；**烘焙运行时预览（有 runtime/motion/animator 的场景：Play/Pause/Step/Reset/scrub，16 帧 orbit demo ~4.5s 烘焙；可编辑 motion、runtime 与 animator）**；**属性动画（transform clip + animator + 时间轴 scrub；24 帧 animation-showcase demo ~6s 烘焙）**；**glTF/GLB 模型资产（Entity.model + Studio MODEL 编辑 + material 覆盖 + PBR factors + baseColor/metallicRoughness/normal/occlusion/emissive 贴图 + 数字孪生 20 帧 demo）**；**scene material 独立图片贴图（Material 五类 `_texture` 字段 + 材质面板五输入 + E013/E008 + 真实重渲染 + 20 帧 demo）**；**新 primitive（圆柱/圆锥/圆环/胶囊）、程序化材质图案（checker/stripes/grid/dots）与 unlit，可编辑并实时看渲染变化；严格场景 JSON（拒绝数组式 struct 与重复 key）**。
 
 **不能（下一步 P2-1 起，见 `DESIGN_V4.md`）**：
 
-- 运行时目前是**烘焙帧预览**：有 runtime/motion 的场景可 Play/Pause/Step/Reset；无运动场景的播放仍是 before/after 静态对比。还没有实时 60 fps 循环 / PIE、输入、物理、脚本、动画 clip、音频、运行时 UI、网络；烘焙 16 帧约 4.3–4.7s（持状态锁），预览不持久化（重启/改动后需重新烘焙）。
-- 没有资产管线（glTF/贴图/字体/音频）、没有 2D/VFX/粒子/地形/后处理/IBL；渲染仅 cube/sphere/plane + 标准材质 + 方向/点光 + 透视相机。
+- 运行时目前是**烘焙帧预览**：有 runtime/motion/animator 的场景可 Play/Pause/Step/Reset/scrub；无运动场景的播放仍是 before/after 静态对比。还没有实时 60 fps 循环 / PIE、输入、物理、脚本、骨骼/状态机/混合动画、音频、运行时 UI、网络；烘焙 16 帧约 4.3–4.7s、24 帧约 6s（持状态锁），预览不持久化（重启/改动后需重新烘焙）。
+- 已有 glTF/GLB 几何 + PBR 系数 + glTF 贴图 + scene material 图片贴图；仍没有字体/音频资产、资产 manifest/面板/缩略图/上传/热重载、glTF sampler/alphaMode、纹理压缩/mip、glTF 骨骼/蒙皮/动画；没有 2D/VFX/粒子/地形/后处理/IBL。
 - 持久化是**部分**：只保存当前场景、检查点快照、最近日志、usage、选中的模型；**undo/redo 栈、generation（恢复后从 0）、待审核批、计时/错误统计不保存**（重启后 generation 变化，旧待审核批会 409）；没有多存档槽/项目切换/页面内 load/检查点删除或重命名、无备份/迁移；损坏文件会被启动时回退并覆盖。多用户/鉴权/公网 Gateway 仍没有。
 - 没有流式输出（prompt 等整段返回）；没有本地 LLM 推理（`nx_llm_local` 仅接口占位，`local/*` 不可选；按你的要求本轮不测试本地）；没有 Bevy 引擎 wasm 实测（只通过核心 crate 的 wasm32 编译检查）；GitHub Actions 的 `nx-ci` 已真跑通过（5/5）。
 - 模型 readiness 在服务启动时确定：先启动再设置 key 不会生效，需 `-Stop` 后重新 `.\start-studio.ps1`。新增 key 不会在页面输入（避免浏览器侧存密钥）。
@@ -153,6 +213,11 @@ cd D:\BaiduSyncdisk\wmj_work\XJ\Wgpu\engine
 - 本阶段报告：`P2_1_REPORT.md`（持久化/诊断/demo/发布）、`P2_REPORT.md`（Studio v2）
 - 运行时预览：`P2_1_RUNTIME_REPORT.md`、`../rfcs/0006-runtime-preview.md`
 - 表现层（P2-2 起步）：`P2_2_REPORT.md`、`../rfcs/0007-materials-and-primitives.md`
+- 属性动画（P2-2）：`P2_2_ANIMATION_REPORT.md`、`../rfcs/0008-property-animation.md`
+- 数字孪生模型资产（P2-2）：`P2_2_MODEL_ASSETS_REPORT.md`、`../rfcs/0009-model-assets.md`
+- glTF 材质贴图（P2-2）：`P2_2_TEXTURES_REPORT.md`、`../rfcs/0010-gltf-textures.md`
+- scene material 图片贴图（P2-2）：`P2_2_MATERIAL_TEXTURES_REPORT.md`、`../rfcs/0011-material-textures.md`
+- 产品方向：`../design/DIGITAL_TWIN.md`（数字孪生优先、同时服务游戏）
 - Demo 画廊：`../demos/README.md`（在线：<https://wmjxiaojun.github.io/nx-engine/>）
 - 设计基线：`../design/DESIGN_V4.md`（仓库内副本；工作区根也有同一份）
 - 契约：`../rfcs/0004-studio-operable-api.md`、`../rfcs/0005-local-llm-interface.md`

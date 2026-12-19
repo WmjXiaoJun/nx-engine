@@ -174,11 +174,11 @@ impl StudioError {
             .hint("nx_image_diff 计算 before/after 差异失败；场景、revision、generation、undo 与已有渲染图均未改变。")
     }
 
-    /// `422 E_NO_RUNTIME`: the current scene has neither a `runtime` block nor
-    /// any entity `motion`, so there is nothing to preview.
+    /// `422 E_NO_RUNTIME`: the current scene has no `runtime` block, no entity
+    /// `motion` and no entity `animator`, so there is nothing to preview.
     pub fn runtime_unavailable(reason: &str) -> Self {
         Self::new(422, "E_NO_RUNTIME", format!("当前场景不支持运行时预览：{reason}"))
-            .hint("为场景添加 runtime 块或给实体添加 motion（例如 demos/scenes/orbit-showcase.json）后重试 POST /api/runtime/preview。")
+            .hint("为场景添加 runtime 块，或给实体添加 motion / animator（例如 demos/scenes/orbit-showcase.json、demos/scenes/animation-showcase.json）后重试 POST /api/runtime/preview。")
             .with_extra("reason", json!(reason))
     }
 

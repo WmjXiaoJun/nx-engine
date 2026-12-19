@@ -3,7 +3,11 @@
 - 日期：2026-12-17
 - 状态：**P2 起点设计基线**。§1 是"现在到底有什么"的唯一口径；`engine/docs/rfcs/0004-studio-operable-api.md`、`0005-local-llm-interface.md` 与 `0006-runtime-preview.md` 是本文的契约附件。
 - **P2-1 进展（2026-12-17 晚）**：持久化/诊断（`P2_1_REPORT.md`）与**烘焙运行时预览**（`RFC-0006` / `P2_1_RUNTIME_REPORT.md`：`runtime` + `motion` 数据、单 App 序列帧烘焙、Studio Play/Pause/Step、Motion/Runtime 编辑）已落地；§3.1 的“运行时循环”当前为 baked frames，**不是**实时固定步长模拟/60fps；其余 planned 项不变。
-- **P2-2 起步（2026-12-18）**：严格场景 JSON（拒绝数组式 struct / 重复 key；`RFC-0002`/P2_2_REPORT）；§3.2 渲染新增 4 primitives（cylinder/cone/torus/capsule）、**程序化 Pattern 纹理**（checker/stripes/grid/dots）、unlit（`RFC-0007`）；Studio 可编辑；图片/glTF 资产管线、动画 clip、音频、运行时 UI、2D/VFX 仍 planned。
+- **P2-2 起步（2026-12-18）**：严格场景 JSON（拒绝数组式 struct / 重复 key；`RFC-0002`/P2_2_REPORT）；§3.2 渲染新增 4 primitives（cylinder/cone/torus/capsule）、**程序化 Pattern 纹理**（checker/stripes/grid/dots）、unlit（`RFC-0007`）；Studio 可编辑；图片/glTF 资产管线、音频、运行时 UI、2D/VFX 仍 planned（属性动画见下条）。
+- **P2-2 属性动画（2026-12-19）**：`RFC-0008` 第一增量落地：transform clip（3 通道 / linear·step·smooth / loop·speed）、per-entity animator、`E012` 校验、schema-aware `set`、Studio ANIMATION 编辑器与帧 scrub、`animation-showcase` 24 帧烘焙、动画浏览器 E2E 与文档（`P2_2_ANIMATION_REPORT.md`）。仍为烘焙帧预览；骨骼/状态机/混合/IK/实时循环等仍 planned。
+- **P2-2 模型资产（2026-12-19）**：`RFC-0009` 第一增量落地：`Entity.model` glTF/GLB 路径 + `E013`、可选 material 覆盖、`set`、真实渲染器节点层级/PBR 因子、Studio MODEL 编辑器、prompt/mock、`digital-twin-showcase` 与 GPU/browser E2E（`P2_2_MODEL_ASSETS_REPORT.md`）。产品方向改为**数字孪生优先、同时服务游戏**，见 [`DIGITAL_TWIN.md`](DIGITAL_TWIN.md)。
+- **P2-2 glTF 材质贴图（2026-12-19）**：`RFC-0010` 落地：解码 glTF 图片并接入 `StandardMaterial` 的 baseColor / metallicRoughness / normal / occlusion / emissive 贴图（sRGB/linear、UV0/UV1、TANGENT 导入/生成、缓存）；generated twin GLB 内嵌原创遥测屏幕 PNG，数字孪生截图更新（`P2_2_TEXTURES_REPORT.md`）。仍无独立 scene-material 图片字段、sampler 参数或 alphaMode 映射。
+- **P2-2 scene-material 图片贴图（2026-12-20）**：`RFC-0011` 落地：`Material` 新增 baseColor / metallicRoughness / normal / occlusion / emissive 五个 `assets/...` 图片路径字段（E013 校验、pattern 冲突 E008、`set`/null），renderer preflight/加载、primitive 切线生成、Studio 五个贴图输入、prompt/mock、生成 5 张外置 PNG + demo 扩到 14 实体/7 材质、新材质贴图浏览器 E2E 23/23（`P2_2_MATERIAL_TEXTURES_REPORT.md`）。仍无资产面板/sampler/alphaMode/压缩/热重载。
 - 继承：`DESIGN_V3.md`（产品定位：LLM 就是编辑器）、`DESIGN_V2.md` §4（完整运行时能力愿景）、`MODEL_LAYER.md`（模型接入层）、`DECISIONS.md`、`engine/docs/rfcs/0001..0003`。
 - 证据来源：`engine/docs/nx/P0_REPORT.md`、`P1_REPORT.md`、`KNOWN_ISSUES.md`、`crates/nx_*`、`apps/studio` 的实际代码与测试；测试数字取自 P1 报告与本轮代码基线，**本轮未在文档写作中重跑全部测试**（以 P2 报告的复跑结果为准）。
 - 用户最新要求（2026-12-17）："**本地的先不用测试，接口留好了就行；我需要的是全部的功能、我能操作看效果的功能；设计如果不完善请完善。**"
@@ -62,7 +66,7 @@
 | 共享 RenderDevice GEMV spike | `nx_llm_compute` | 仅 spike | RenderWorld 的 `RenderDevice` 上 f32 GEMV 微内核，分块 7 帧 + 异步回读；8×16 对照 CPU 最大误差 ~3e-8；**不是 LLM 运行时** |
 | 本地 LLM 接口占位 | `nx_llm_local` | interface | `LocalProvider`（`id = "local-wgpu"`）、`LocalRuntimeStatus::InterfaceOnly`、`LocalModelSpec`、`default_models()`、`inspect_model_file()`；`chat_stream` 返回 `UnsupportedCapability`；**本轮不测试** |
 
-**当前能端到端做到的事**（且只有这些）：在有 `DEEPSEEK_API_KEY` 时用自然语言让 `deepseek-flash` 产出 `apply` 批次 → dry-run 预检 → 人审核 → `apply` → 渲染/图像 diff → undo。无 key 时走确定性 mock 规划器（固定 warm-light 批）。没有运行时循环、没有资产、没有动画/物理/音频/UI/网络/脚本/构建。
+**当前能端到端做到的事**（P1 基线，且只有这些）：在有 `DEEPSEEK_API_KEY` 时用自然语言让 `deepseek-flash` 产出 `apply` 批次 → dry-run 预检 → 人审核 → `apply` → 渲染/图像 diff → undo。无 key 时走确定性 mock 规划器（固定 warm-light 批）。在 P1 基线之上，P2-1/P2-2 顶部进展已补充烘焙运行时预览、属性动画、额外几何/材质与 Studio 编辑；实时运行时循环、资产/物理/音频/UI/网络/脚本/构建仍没有。
 
 ### 1.2 interface（接口存在或本轮已冻结，真实能力未完成）
 
@@ -76,7 +80,7 @@
 
 ### 1.3 planned（未开始，仅设计）
 
-运行时循环与时间；输入/相机控制；贴图/PBR/IBL/后处理/2D/VFX/地形；资产管线；动画；物理；音频；导航/传统 AI；运行时 UI；网络；脚本 VM；诊断/回放；构建/烘焙/发布；Web/WASM 引擎构建；模型目录/角色/路由/Gateway/成本账本；本地 LLM tokenizer/KV/sampler/量化 kernel。全部见 §3–§5。
+运行时循环与时间；输入/相机控制；贴图/PBR/IBL/后处理/2D/VFX/地形；资产管线；动画（骨骼/状态机/混合；属性动画第一增量已落地上表）；物理；音频；导航/传统 AI；运行时 UI；网络；脚本 VM；诊断/回放；构建/烘焙/发布；Web/WASM 引擎构建；模型目录/角色/路由/Gateway/成本账本；本地 LLM tokenizer/KV/sampler/量化 kernel。全部见 §3–§5。
 
 ### 1.4 与旧设计的偏差纠正（必须按本表读旧文档）
 
@@ -151,8 +155,8 @@
 |---|---|---|---|---|
 | 核心 / 场景 / 时间 | `implemented (L2)` 数据+事务 | 运行时循环、暂停/步进、存档、预制体 | 流送、多场景、迁移 | P2-1 |
 | 渲染 | `implemented (L2)` 最小 | 贴图/相机/画质档/曝光/渲染解释 | IBL/后处理/2D/粒子/地形/可选路径追踪 | P2-1 → P2-2 |
-| 资产管线 | `planned (Bevy base)` | glTF/贴图/音频/字体导入 + 引用校验 + 资产面板 | DDC、烘焙、热重载、语义搜索、生成资产 | P2-2 |
-| 动画 | `planned (Bevy base)` | 属性 clip + animator + 时间轴预览/scrub | 骨骼/状态机/IK/Sequencer/重定向 | P2-2 → P3 |
+| 资产管线 | `implemented (L2, 前三增量)` glTF/GLB + PBR 贴图 + scene-material 图片贴图 | glTF/贴图/音频/字体导入 + 引用校验 + 资产面板 | DDC、烘焙、热重载、语义搜索、生成资产 | P2-2 |
+| 动画 | `implemented (L2, 第一增量)` transform clip + animator + scrub | 属性 clip + animator + 时间轴预览/scrub（第一增量已落地，见 RFC-0008） | 骨骼/状态机/IK/Sequencer/重定向 | P2-2 → P3 |
 | 物理 | `planned`（选型待 spike） | 刚体/碰撞/查询 + 步进测试 | 关节/角色控制器/CCD/确定性文档 | P2-3 → P3 |
 | 音频 | `planned (Bevy base)` | clip 播放 + 事件 + 面板 | 总线/空间/动态音乐/TTS | P2-2 → P3 |
 | 导航 / 传统 AI | `planned` | 网格/寻路 + FSM/BT + 调试路径 | 避障/群体/GOAP/感知 | P2-3 → P3 |
@@ -203,8 +207,8 @@
 
 ### 3.3 资产管线（glTF 等）
 
-- **现状**：`planned (Bevy base)`；`bevy_gltf`/`bevy_asset`/`bevy_image` 在 fork 里，nx 层没有导入器、没有资产引用；场景只能用 3 种程序化 primitive。
-- **数据草稿**：
+- **现状**：`implemented (L2, 前三增量)` — 2026-12-19/20 落地 RFC-0009 + RFC-0010 + RFC-0011：`Entity.model` glTF 2.0 / GLB 模型（路径规则 + E013、可选 scene material 覆盖、PBR 因子/unlit/double-sided、渲染器压平节点层级、五类 glTF 贴图；sRGB/linear、UV0/UV1、法线切线）；`Material` 五个独立图片字段（E013/E008、`set`/null、renderer preflight、Studio 五个贴图输入、prompt/mock）；数字孪生 demo 14 实体/7 材质（内嵌遥测屏幕 + 甲板四张外置贴图 + 外置 emissive 状态屏）。glTF 动画/蒙皮、资产 manifest/面板/上传、sampler/alphaMode/压缩/热重载仍待做。
+- **数据草稿（早期草稿；实际字段为 entity.model，见 RFC-0009）**：
 ```toml
 # project.toml
 [assets]
@@ -226,8 +230,8 @@ scale = 1.0
 
 ### 3.4 动画
 
-- **现状**：`planned (Bevy base)`。优先做**属性 clip**（不依赖骨骼资源，LLM 可直接写 JSON），再做骨骼。
-- **数据草稿**：
+- **现状**：`implemented (L2, 第一增量)` — 2026-12-19 落地 RFC-0008：`Scene.animations`（transform.translation / rotation_euler_deg / scale 三通道、linear/step/smooth、loop/speed）、`Entity.animator`、`E012` 校验、`set` 与 Studio scrub/ANIMATION 编辑。仍只做**属性 clip**；骨骼/混合/状态机/IK/Sequencer 仍待做。
+- **数据草稿（早先草稿；字段名以 RFC-0008 为准）**：
 ```json
 // animations/wave.json
 { "clips": { "wave": { "duration": 2.0, "loop": true, "tracks": [
@@ -235,9 +239,9 @@ scale = 1.0
 ] } } }
 ```
 场景实体加 `"animator": { "clip": "wave", "speed": 1.0, "loop": true }`；后续扩展 `state` 状态机（`{state, transitions:[{to, when}]}`）、骨骼/蒙皮、IK、Sequencer 时间线（`timelines/*.json`）。
-- **命令**：`set`（`animator.*`）、新 typed op `set_animator`；运行时 `anim.play/pause` 走运行控制；Sequencer 事件触发见 §3.10。
-- **观察**：`GET /api/scene` 读 animator；`nx render --at <t>`、`--frames N` 逐帧；查询 `anim.state`（计划）；Studio 动画区提供 clip 选择、播放/暂停、时间拖动（**不做关键帧曲线编辑器**，关键帧在 JSON 里写）。
-- **阶段**：P2-2（属性 clip + animator + scrub）；P3（状态机、骨骼/混合、IK、重定向、Sequencer）。
+- **命令**：`set animations = {...}`（整体 clip map）、已有 clip 子路径、`entities.<id>.animator[.clip|.speed|.loop]`（详见 RFC-0008 §5）；`set_animator` typed op 仍是未来便利项。
+- **观察**：`GET /api/scene` 读 animations/animator；`POST /api/runtime/preview` 烘焙序列帧；Studio runtime bar 的 frame scrub + 实体的 ANIMATION 编辑（**不做关键帧曲线编辑器**，关键帧在 JSON / LLM `set animations` 里写）；`nx_render_sequence` 输出 `frame-NNN.png`。
+- **阶段**：P2-2 第一增量（属性 clip + animator + scrub）**已完成**；后续：更多通道/混合、状态机、骨骼/IK、重定向、Sequencer。
 - **验收**：固定 t 的帧与 golden 一致；播放/暂停/重开确定；坏 track 报 schema 错误带 path。
 
 ### 3.5 物理

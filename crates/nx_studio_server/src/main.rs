@@ -117,7 +117,8 @@ fn load_scene(config: &Config) -> Result<Scene, String> {
 /// `--render-sequence-only <scene.json> <out_dir>`: headless runtime-preview
 /// frame sequence render in a child process. Calls the frozen renderer API
 /// `nx_bevy_render::render_scene_sequence` (one Bevy `App`, sampling
-/// `Scene::preview_times()` with per-entity `motion` transforms) and writes
+/// `Scene::preview_times()` with per-entity `motion` + attribute-animation
+/// (`animator`/`animations`) transforms) and writes
 /// `frame-000.png` … into `<out_dir>`. Used only by the server itself (the
 /// parent clears old frames, enforces the timeout and removes the key env).
 fn render_sequence_only(args: &[String]) -> ExitCode {

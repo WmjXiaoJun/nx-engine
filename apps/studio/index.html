@@ -151,6 +151,11 @@
               <div class="runtime-bar" id="runtime-bar" hidden>
                 <span class="runtime-tag mono" id="runtime-tag">RUNTIME PREVIEW（烘焙帧）</span>
                 <span class="runtime-info mono" id="runtime-info">—</span>
+                <label class="runtime-scrub" for="runtime-scrub">
+                  <span class="sr-only">运行时预览帧</span>
+                  <input type="range" id="runtime-scrub" min="0" max="0" step="1" value="0" aria-label="运行时预览帧（scrub）" disabled />
+                  <span class="runtime-scrub-label mono" id="runtime-scrub-label">—</span>
+                </label>
                 <span class="runtime-msg" id="runtime-msg"></span>
               </div>
 

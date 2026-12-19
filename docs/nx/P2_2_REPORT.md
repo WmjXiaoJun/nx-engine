@@ -3,6 +3,8 @@
 - 日期：2026-12-18
 - 本轮回应："解决遗留然后下一步"：先清掉 KNOWN_ISSUES 里与场景解析/材质有关的遗留，再开始 P2-2（内容与表现）的第一块：**新 primitive、程序化 Pattern 纹理、unlit、Studio 可编辑、pattern demo**；顺手修掉一个偶发测试 flake。
 - 规格：[RFC-0007](../rfcs/0007-materials-and-primitives.md)；证据图：[pattern-gallery.png](screenshots/pattern-gallery.png)（纯渲染）、[pattern-gallery-studio.png](screenshots/pattern-gallery-studio.png)（Studio 改 pattern 后）。
+- 后续（2026-12-19）：同属 P2-2 的**属性动画第一增量**已落地，见 [RFC-0008](../rfcs/0008-property-animation.md) / [P2_2_ANIMATION_REPORT.md](P2_2_ANIMATION_REPORT.md)；本报告末尾"尚未做动画 clip"的描述只代表 12-18 当时状态。
+- 后续（2026-12-19）：**glTF/GLB 模型资产第一增量**已落地，见 [RFC-0009](../rfcs/0009-model-assets.md) / [P2_2_MODEL_ASSETS_REPORT.md](P2_2_MODEL_ASSETS_REPORT.md)；产品方向见 [DIGITAL_TWIN.md](../design/DIGITAL_TWIN.md)。
 
 ![Pattern Gallery — 960×540 rendered by nx_bevy_render](screenshots/pattern-gallery.png)
 

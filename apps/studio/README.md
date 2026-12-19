@@ -34,6 +34,31 @@
 > 输入任一 pattern 字段自动勾选启用。Node mock 同步支持新 primitive、pattern/unlit 整体与子路径/null、`set_material` 可选字段、
 > E008 校验回滚。真实后端验证见 §7.8。
 >
+> **P2-2 属性动画（2026-12-19，RFC-0008）**：实体面板新增 **ANIMATION** 区块（`#animator-clip` 下拉：
+> None 或 `clip · duration · track count`，`#animator-speed` 0.01–20，`#animator-loop`）；应用时整体
+> `set entities.<id>.animator = {clip,speed,loop}`，None → `null`。Runtime bar 新增 **帧滑块**
+> `#runtime-scrub`（0..N-1，0-based 的 `frame k / N · t` 标签）：拖动暂停播放；已有帧时直接显示；
+> dirty/未烘焙时只在 `change` 提交时烘焙一次并停在所选帧。diff 摘要支持 `animations_changed`；设置页
+> 的 Runtime 说明新增 animator 实体数与动画片段数。Node mock 同步 E012 校验、animations/animator set、
+> 严格类型错误、diff 与 animator-only runtime 支持。**真实后端 + animation-showcase 浏览器 E2E
+> 13/13**（`crates/nx_studio_server/scripts/browser-animation-e2e.mjs`）；旧 v2 E2E 58/58；mock smoke 199/199。
+>
+> **P2-2 模型资产（2026-12-19，RFC-0009）**：实体面板新增 **MODEL · glTF / GLB** 区块
+> （`#entity-model-section`）：`#model-path` 文本框、`#model-material`（glTF 内置材质 / scene material 覆盖）、
+> `#model-cast-shadow` 复选框。有 path 时整体 `set entities.<id>.model = {path,material?,cast_shadow}`，
+> 空 path → `null`；`entityType` 把 model-only 实体当 mesh 类型、标签 `model`。E013 路径错误会显示在
+> `#scene-error` 并回滚。Node mock 同步 E013/E004 校验、whole/null/子路径 set 与 default 物化；
+> 真实后端 + digital-twin-showcase 的 **browser-model-e2e 18/18**（`crates/nx_studio_server/scripts/browser-model-e2e.mjs`）；
+> mock smoke **234/234**。
+>
+> **P2-2 scene-material 图片贴图（2026-12-20，RFC-0011）**：材质编辑器新增 **IMAGE TEXTURES · PBR** 区块
+> （`#material-textures-section`）：`#material-base-color-texture`、`#material-metallic-roughness-texture`、
+> `#material-normal-texture`、`#material-occlusion-texture`、`#material-emissive-texture` 五个文本输入；
+> 已设值预填、空 → `set materials.<id>.<field> = null`、非空 → `set ... = "assets/..."`。材质列表显示
+> `tex:base` / `tex:emissive` / `tex:normal` 标签。`pattern` + `base_color_texture` 冲突由服务端 E008 回滚并显示；
+> 贴图文件缺失为渲染 preflight 错误。真实后端 + digital-twin-showcase 的 **browser-material-texture-e2e
+> 23/23**（`crates/nx_studio_server/scripts/browser-material-texture-e2e.mjs`）；mock smoke **271/271**。
+>
 > 本轮已用真实 `nx-studio-server` 做集成走查：**studio-backend 自带的 v2 browser E2E（58 条断言）对
 > 「本前端 + 真实后端」全部通过**；另外对 Scene 直接编辑（含 800×450 分辨率修改后的真实重渲染、CAS 冲突）
 > 做了 23 条断言的一次性浏览器走查，全部通过（见 §7.3）。
@@ -248,7 +273,7 @@ mock 与真实后端都提供。`/api/scene` 缺失（P1 后端）时面板显�
   用户核对后重试。**有待审核批次、请求中或离线时**添加/编辑/复制/删除按钮全部禁用，面板顶部 `#scene-lock-note` 说明原因。
 
 **材质（materials）**
-- 材质列表（色块 + id + 被引用实体数 + `pattern:<kind>` / `unlit` 标记；有 pattern 时色块显示 color_a→color_b 渐变）；
+- 材质列表（色块 + id + 被引用实体数 + `pattern:<kind>` / `unlit` / `tex:base` / `tex:emissive` / `tex:normal` 标记；有 pattern 时色块显示 color_a→color_b 渐变）；
   新建：`#new-material-name`（留空自动 `material_N`，可自定义 id，需匹配 `[A-Za-z_][A-Za-z0-9_-]{0,63}` 且不重复）
   → `set` **整个 `materials` 映射**追加材质。**P2-2 新建材质选项**（`#new-material-options`）：`pattern` kind（none / checker /
   stripes / grid / dots；选非 none 时带 `pattern:{kind,color_a,color_b,scale}`）、`color_a`/`color_b` RGBA（`[name="new-mat-pattern-color-a-*"]`）、
@@ -266,6 +291,11 @@ mock 与真实后端都提供。`/api/scene` 缺失（P1 后端）时面板显�
     服务端校验错误（如 `C_VALIDATION` + details `[E008] materials.<id>.pattern.scale`）会显示在 `#material-form-error` +
     `#scene-error` + 系统行，草稿保留、场景/revision 回滚不变（按 E008 path 定位）；成功后 `changed_materials` 计数、真实后端重渲染。
   - mock 不重渲染（见下）；真实后端由 `set`/`set_material` 触发重渲染。
+  - **IMAGE TEXTURES · PBR（P2-2，`#material-textures-section`）**：五个文本输入 `baseColor` / `metal/rough` / `normal` /
+    `occlusion` / `emissive`（`mat-base-color-texture` … `mat-emissive-texture`；ID 带 `material-` 前缀）。
+    每个输入与当前材质对应字段比较：空 = `set materials.<id>.<field> = null`（清除），非空 = `set ... = "assets/..."`；
+    改几个发几个，未改不发。提示中说明 `assets/` 相对路径、`.png/.jpg/.jpeg`、≤240 字节、sRGB/linear、pattern 与
+    baseColor 互斥、emissive_texture 需非零 emissive；服务端 E013/E008 显示在 `#material-form-error`/`#scene-error` 并回滚。
 
 **设置（settings）**
 - `width` / `height`（1..8192 整数）→ `set settings.width` / `set settings.height`；
@@ -385,9 +415,9 @@ mock 与真实后端都提供。`/api/scene` 缺失（P1 后端）时面板显�
 | --- | --- |
 | `index.html` | 静态骨架：顶栏 + 恢复横幅 + 四区 + Viewport 内的 Scene 面板（tabs / 搜索 / 列表 / 编辑器 / 设置）+ 页脚外链，无内联脚本/样式 |
 | `style.css` | 深色视觉、四区网格、Scene 面板、历史/检查点、模型目录、usage、持久化块、恢复横幅、页脚外链、响应式（≤1180 / ≤760）与 reduced-motion |
-| `app.js` | 全部客户端逻辑：fetch、Scene 表单 → ops（新 primitive / motion / runtime / 材质 pattern+unlit / 新建材质）、审阅/历史/检查点、模型切换、usage、持久化展示/恢复提示、**运行时预览播放/单步/重置 + 帧预加载/竞态/错误**、分步回放、离线/错误处理（vanilla JS，无框架） |
-| `server.mjs` | v2 mock server（Node 内置模块）：静态/媒体/API；内存场景 + revision/generation + undo/redo/checkpoint/restore + 模型目录 + usage + `persistence` 模拟 + `/api/runtime`（available:false 形状）与 preview 422；`set runtime` / `set entities.<id>.motion`；**P2-2** 新 primitive、`set materials.<id>.pattern`（整体/子路径/null）与 `.unlit`、`set_material` 可选 pattern/unlit、E008 校验 |
-| `smoke-test.mjs` | 零依赖冒烟测试（随机端口自起临时 server，跑完停止；**172 条断言**，v2 全量契约 + persistence + runtime/motion + P2-2 primitive/pattern/unlit） |
+| `app.js` | 全部客户端逻辑：fetch、Scene 表单 → ops（新 primitive / motion / runtime / **animator 动画绑定** / **Entity.model glTF 引用** / 材质 pattern+unlit / 新建材质）、审阅/历史/检查点、模型切换、usage、持久化展示/恢复提示、**运行时预览播放/单步/重置/scrub + 帧预加载/竞态/错误**、分步回放、离线/错误处理（vanilla JS，无框架） |
+| `server.mjs` | v2 mock server（Node 内置模块）：静态/媒体/API；内存场景 + revision/generation + undo/redo/checkpoint/restore + 模型目录 + usage + `persistence` 模拟 + `/api/runtime`（available:false 形状）与 preview 422；`set runtime` / `set entities.<id>.motion` / **`set animations` 与 animator 路径** / **`set entities.<id>.model`**；**P2-2** 新 primitive、`set materials.<id>.pattern`（整体/子路径/null）与 `.unlit`、`set_material` 可选 pattern/unlit、E008 校验、**E012 动画校验**、**E013 模型路径校验** |
+| `smoke-test.mjs` | 零依赖冒烟测试（随机端口自起临时 server，跑完停止；**234 条断言**，v2 全量契约 + persistence + runtime/motion + P2-2 primitive/pattern/unlit + 属性动画校验/set/diff/runtime + **Entity.model 校验/set/ref/diff**） |
 | `README.md` | 本文档 |
 
 **不修改** `engine/apps/studio/` 之外的任何文件。`server.mjs` 只读 `engine/examples/nx/{minimal_scene,warm_light_batch}.json`
@@ -731,11 +761,11 @@ P2-2 走查截图与证据保留在 `out/studio/verify/p22-*`（见 §7.8），�
 ```powershell
 cd engine/apps/studio
 node smoke-test.mjs
-# ... RESULT pass=172 fail=0
+# ... RESULT pass=234 fail=0
 # Server stopped. (started on http://127.0.0.1:<随机空闲端口>)
 ```
 
-`smoke-test.mjs` 自起随机端口 mock server（跑完停止），**172 条断言全过**。覆盖：静态/媒体/回退、state/scene v2 字段、
+`smoke-test.mjs` 自起随机端口 mock server（跑完停止），**234 条断言全过**。覆盖：静态/媒体/回退、state/scene v2 字段、
 模型目录（ready / not_configured / interface_only / 未知 / 切换隔离 / 日志）、usage（prompt 计数、失败 attempts、state 对账）、
 prompt 不改状态（batch 含 expected_revision+expected_generation、plan 双守卫、usage 累加）、apply（batch/direct、CAS rev→gen、
 stale 409、空 ops、dry_run、原子回滚、嵌套 set、set_transform/set_light/set_material、整块 materials）、
@@ -1032,7 +1062,7 @@ mock 真正校验/存储）。**44 条断言全过**，无意外 JS 异常/conso
 - P1 四区 / 既有选择器（`#conn-label`、`#scene-name`、`#viewport-rev-chip`、`#viewport-media-chip`、
   `#viewport-source-label`、`#scene-meta`、`#review-body`、`#accept-btn`、`#undo-btn`、`#status-body`、`.plan-item`、`.tool-call`、
   `#review-body .shot`、`#review-status-chip` 等）；P1 的提示/审核/undo 语义；静态白名单 4 文件；P1 后端缺 v2 端点时优雅降级。
-- `smoke-test.mjs` 由 56 条 → **141 条**（v2 全量）→ **144 条**（P2-1 persistence）→ **158 条**（P2-1 runtime/motion）→ **172 条**（P2-2 primitive/pattern/unlit）。
+- `smoke-test.mjs` 由 56 条 → **141 条**（v2 全量）→ **144 条**（P2-1 persistence）→ **158 条**（P2-1 runtime/motion）→ **172 条**（P2-2 primitive/pattern/unlit）→ **199 条**（P2-2 属性动画）→ **234 条**（P2-2 模型资产）。
 
 **验证记录（v2 轮，P2-1 之前）**
 - `node smoke-test.mjs` → 141 pass / 0 fail；

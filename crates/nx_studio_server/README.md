@@ -22,11 +22,26 @@
 - **P2-1 运行时预览（烘焙帧序列，task-17）**：`GET /api/runtime` 描述符（`available/reason/.../fps/duration_s/loop/
   frame_count/frames/rendered/dirty/rendered_revision/rendered_generation/rendered_at/preview_ms`）；
   `POST /api/runtime/preview` 用自子进程（`--render-sequence-only` → `nx_bevy_render::render_scene_sequence`，一个
-  Bevy App、180 s 超时、子进程 env 去掉 key）把当前场景的 `runtime`/`motion` 采样烘焙为 `<out-dir>/preview/
+  Bevy App、180 s 超时、子进程 env 去掉 key）把当前场景的 `runtime`/`motion`/`animations`（`entity_transform_at`）采样烘焙为 `<out-dir>/preview/
   frame-000.png…`；`GET /files/preview/frame-NNN.png` 只服务**当前有效**预览的帧；**不改** scene/revision/generation/
   undo/checkpoint；**不持久化**帧。任何场景变更（apply/undo/redo/restore）或重启后预览失效：`dirty=true`、
-  `rendered=false`、`frames=[]`、旧帧被删/404；只有再次 `POST /api/runtime/preview` 才恢复。无 runtime/motion 的
+  `rendered=false`、`frames=[]`、旧帧被删/404；只有再次 `POST /api/runtime/preview` 才恢复。无 runtime/motion/animator 的
   场景 `available=false`，preview → `422 E_NO_RUNTIME`；渲染失败/超时/缺帧 → `500 E_RUNTIME_RENDER`。详见 §5.13、§6.7。
+- **P2-2 属性动画（2026-12-19，RFC-0008）**：LLM prompt + `apply` schema 已涵盖
+  `animations` / `animator` 数据模型、easing/loop/speed 语义、`set` 路径与 `E012`；animator-only
+  （无 `runtime`/`motion`）场景的 `GET /api/runtime` 返回 `available=true, reason=null`（默认 8 fps /
+  2 s / 16 帧），`POST /api/runtime/preview` 通过原先的 `E_NO_RUNTIME` gate 并走同一烘焙路径。
+  新增 prompt/状态/HTTP 测试覆盖；动画浏览器 E2E：`scripts/browser-animation-e2e.mjs`。
+- **P2-2 模型资产（2026-12-19，RFC-0009）**：prompt + `apply` schema 文档化 `Entity.model`
+  （glTF/GLB `path`、`material` 覆盖、`cast_shadow`、`E013`/`E004`、`set` 整体/null/子路径、
+  `spawn` 带 model）；真实渲染器预检并加载 `assets/` 下模型，场景变更/回滚/归因沿用
+  `nx_commands`；新增 3 个 prompt/schema tests（server lib 126）。模型浏览器 E2E：
+  `scripts/browser-model-e2e.mjs`（digital-twin-showcase，18/18）。
+- **P2-2 scene-material 图片贴图（2026-12-20，RFC-0011）**：prompt + `apply` schema 文档化
+  `Material.{base_color_texture, metallic_roughness_texture, normal_texture, occlusion_texture,
+  emissive_texture}` 的 `assets/...` 路径规则、E013、pattern 冲突 E008、sRGB/linear 语义、
+  `set`/null（不新增 op）；新增 3 个 prompt/schema tests（server lib **129**）。材质浏览器 E2E：
+  `scripts/browser-material-texture-e2e.mjs`（digital-twin-showcase，23/23）。
 
 > **前端归属**：`apps/studio/`（v2 前端、mock server、其 smoke）由 `studio-web` 并行维护，本 crate 不改它。
 > 后端按 task-8/task-9 的 v2 契约 + task-12 的 P2-1 持久化契约 + task-17 的 runtime 契约实现，并兼容 P1 前端：
@@ -63,6 +78,9 @@
 | `scripts/runtime-smoke.ps1` | **P2-1 runtime 真 GPU 验证**（自起停隔离 server：orbit-showcase 16 帧烘焙、16 帧互异 640×360、apply→dirty→再 preview、checkpoint 保持/undo/redo/restore 失效、重启不恢复、minimal 422/白名单/405；**62** 条断言，见 §8.7）。`-Port 4187`（占用时自动找空闲端口，本轮用 4192）；不碰默认 state |
 | `scripts/live.ps1` | 真实 DeepSeek v2 验证：models/probe → flash prompt→apply→undo/redo → checkpoint → 切 v4-pro prompt→apply → restore → undo/redo → 切 mock prompt → 切回 flash → usage（**38** 条断言，保存证据；P2 前实测；启动命令见 §8.4） |
 | `scripts/browser-e2e.mjs` | headless Chrome（CDP，零 npm 依赖）驱动 v2 前端走完整 UI 流程（**58** 条断言 + 5 张截图；P2 后重跑通过） |
+| `scripts/browser-animation-e2e.mjs` | headless Chrome（CDP，零 npm 依赖）跑 fresh 真实后端 + `animation-showcase.json`：scrub 烘焙/暂停在目标帧、改 animator speed→apply→dirty、dirty scrub 再烘焙、移除 animator；**13** 条断言 + 2 张截图（2026-12-19 通过） |
+| `scripts/browser-model-e2e.mjs` | headless Chrome（CDP，零 npm 依赖）跑 fresh 真实后端 + `digital-twin-showcase.json`：MODEL 字段初值、material override 真实重渲染、非法 path E013 回滚、cast_shadow 切换、清空 path 移除 model；**18** 条断言 + 5 张截图（2026-12-19 通过） |
+| `scripts/browser-material-texture-e2e.mjs` | headless Chrome（CDP，零 npm 依赖）跑 fresh 真实后端 + `digital-twin-showcase.json`：五贴图输入预填、pattern+texture E008 回滚、pattern→texture 切换（rev1，真实渲染变化）、emissive_texture 清除（rev2）、非法路径 E013 回滚；**23** 条断言 + 6 张截图（2026-12-20 通过） |
 | `README.md` | 本文档 |
 
 运行时产物（`--out-dir` 默认 `engine/out/studio`）：`before.png` / `after.png` / `diff.png` / `scene_after.json`；
@@ -591,7 +609,7 @@ revision/generation；模型乱写的 `expected_revision`/`expected_generation` 
 | 413 | `E_BODY_TOO_LARGE` | 请求体 > 64 KiB |
 | 422 | `C_MISSING`/`C_EXISTS`/`C_ID`/`C_NO_CHANGES`/`C_NO_COMPONENT`/`C_FORBIDDEN_PATH`/`C_PATH_NOT_FOUND`/`C_VALIDATION`/`C_DESERIALIZE` | 命令执行/场景校验失败；`C_VALIDATION` 的 `details` 为 `[{code,message,path?,hint?}]`，`op_index` 由 `nx_commands` 归因；`set revision`/`version` → `C_FORBIDDEN_PATH`，`set generation` → `C_PATH_NOT_FOUND`（generation 是 store 本地量、不在场景 JSON 中，hint 说明） |
 | 422 | `E_PLAN_FAILED` | 模型 3 次尝试都未给出可通过预检的批（`attempts`、`last_tool_result`、`details`、hint） |
-| 422 | `E_NO_RUNTIME` | `POST /api/runtime/preview` 当前场景既无 `runtime` 块也无实体 `motion`（`reason: "scene has no runtime or motion"`；不渲染、不写日志、不改状态） |
+| 422 | `E_NO_RUNTIME` | `POST /api/runtime/preview` 当前场景既无 `runtime` 块，也无实体 `motion` 或 `animator`（`reason: "scene has no runtime, motion or animation"`；不渲染、不写日志、不改状态） |
 | 500 | `E_RUNTIME_RENDER` | 预览序列渲染失败：子进程非 0 退出/超时（180 s 杀子进程）/帧缺失或为空；`error` 为截断摘要、`detail` 为截断 stderr；scene/rev/gen/undo/cp 不变，旧帧已清、`dirty=true` |
 | 500 | `E_ASSET_MISSING` | 静态白名单文件缺失 |
 | 500 | `E_RENDER` / `E_IMAGE_DIFF` | 渲染子进程/差异计算失败（**提交前失败，状态不变**） |
@@ -647,8 +665,8 @@ revision/generation；模型乱写的 `expected_revision`/`expected_generation` 
 
 | 字段 | 含义 |
 | --- | --- |
-| `available` | `scene.supports_runtime_preview()`：场景有 `runtime` 块**或**任一实体有 `motion` |
-| `reason` | `available=false` 时为字符串 `"scene has no runtime or motion"`；可用时 `null` |
+| `available` | `scene.supports_runtime_preview()`：场景有 `runtime` 块**或**任一实体有 `motion` / `animator` |
+| `reason` | `available=false` 时为字符串 `"scene has no runtime, motion or animation"`；可用时 `null` |
 | `scene_revision` / `scene_generation` | 当前 store 的 revision / generation |
 | `fps` / `duration_s` / `loop` | 来自 `scene.runtime_settings()`（缺省 8 / 2.0 / true；`duration_s` 用 f32 短表示 JSON 数字，`2.0` 可能输出 `2`） |
 | `frame_count` | `runtime_settings().frame_count()` = `ceil(duration_s * fps).max(2)`（1..=4 s × 1..=12 fps → 2..=48 帧；orbit-showcase 16） |

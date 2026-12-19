@@ -1,0 +1,278 @@
+{
+  "version": 1,
+  "revision": 0,
+  "settings": {
+    "width": 640,
+    "height": 360,
+    "clear_color": [0.025, 0.03, 0.05],
+    "active_camera": "camera"
+  },
+  "runtime": {"fps": 12, "duration_s": 2.0, "loop": true},
+  "animations": {
+    "bounce": {
+      "duration_s": 2.0,
+      "loop": true,
+      "tracks": [
+        {
+          "target": "hero_cube",
+          "property": "transform.translation",
+          "keys": [
+            {"at": 0.0, "value": [0.0, 0.8, -0.1], "easing": "smooth"},
+            {"at": 0.5, "value": [0.0, 1.95, -0.1], "easing": "smooth"},
+            {"at": 1.0, "value": [0.0, 0.8, -0.1], "easing": "smooth"},
+            {"at": 1.5, "value": [0.0, 1.95, -0.1], "easing": "smooth"},
+            {"at": 2.0, "value": [0.0, 0.8, -0.1]}
+          ]
+        },
+        {
+          "target": "hero_cube",
+          "property": "transform.rotation_euler_deg",
+          "keys": [
+            {"at": 0.0, "value": [0.0, -20.0, 0.0], "easing": "smooth"},
+            {"at": 0.5, "value": [0.0, 70.0, 0.0], "easing": "smooth"},
+            {"at": 1.0, "value": [0.0, 160.0, 0.0], "easing": "smooth"},
+            {"at": 1.5, "value": [0.0, 250.0, 0.0], "easing": "smooth"},
+            {"at": 2.0, "value": [0.0, 340.0, 0.0]}
+          ]
+        }
+      ]
+    },
+    "orbit": {
+      "duration_s": 2.0,
+      "loop": true,
+      "tracks": [
+        {
+          "target": "steel_sphere",
+          "property": "transform.translation",
+          "keys": [
+            {"at": 0.0, "value": [-2.0, 1.0, -0.4]},
+            {"at": 0.25, "value": [-1.4142, 1.0, -1.8142]},
+            {"at": 0.5, "value": [0.0, 1.0, -2.4]},
+            {"at": 0.75, "value": [1.4142, 1.0, -1.8142]},
+            {"at": 1.0, "value": [2.0, 1.0, -0.4]},
+            {"at": 1.25, "value": [1.4142, 1.0, 1.0142]},
+            {"at": 1.5, "value": [0.0, 1.0, 1.6]},
+            {"at": 1.75, "value": [-1.4142, 1.0, 1.0142]},
+            {"at": 2.0, "value": [-2.0, 1.0, -0.4]}
+          ]
+        }
+      ]
+    },
+    "pulse": {
+      "duration_s": 2.0,
+      "loop": true,
+      "tracks": [
+        {
+          "target": "capsule",
+          "property": "transform.translation",
+          "keys": [
+            {"at": 0.0, "value": [1.6, 1.05, -0.4], "easing": "smooth"},
+            {"at": 0.5, "value": [1.6, 1.28, -0.4], "easing": "smooth"},
+            {"at": 1.0, "value": [1.6, 1.05, -0.4], "easing": "smooth"},
+            {"at": 1.5, "value": [1.6, 1.28, -0.4], "easing": "smooth"},
+            {"at": 2.0, "value": [1.6, 1.05, -0.4]}
+          ]
+        },
+        {
+          "target": "capsule",
+          "property": "transform.scale",
+          "keys": [
+            {"at": 0.0, "value": [1.0, 1.7, 1.0], "easing": "smooth"},
+            {"at": 0.5, "value": [1.32, 1.35, 1.32], "easing": "smooth"},
+            {"at": 1.0, "value": [1.0, 1.7, 1.0], "easing": "smooth"},
+            {"at": 1.5, "value": [1.32, 1.35, 1.32], "easing": "smooth"},
+            {"at": 2.0, "value": [1.0, 1.7, 1.0]}
+          ]
+        }
+      ]
+    },
+    "wobble": {
+      "duration_s": 2.0,
+      "loop": true,
+      "tracks": [
+        {
+          "target": "ring",
+          "property": "transform.rotation_euler_deg",
+          "keys": [
+            {"at": 0.0, "value": [90.0, 12.0, 0.0], "easing": "smooth"},
+            {"at": 0.5, "value": [90.0, -12.0, 0.0], "easing": "smooth"},
+            {"at": 1.0, "value": [90.0, 12.0, 0.0], "easing": "smooth"},
+            {"at": 1.5, "value": [90.0, -12.0, 0.0], "easing": "smooth"},
+            {"at": 2.0, "value": [90.0, 12.0, 0.0]}
+          ]
+        }
+      ]
+    },
+    "float": {
+      "duration_s": 2.0,
+      "loop": true,
+      "tracks": [
+        {
+          "target": "sign_cube",
+          "property": "transform.translation",
+          "keys": [
+            {"at": 0.0, "value": [2.85, 2.05, -1.2], "easing": "smooth"},
+            {"at": 1.0, "value": [2.85, 2.4, -1.2], "easing": "smooth"},
+            {"at": 2.0, "value": [2.85, 2.05, -1.2]}
+          ]
+        },
+        {
+          "target": "sign_cube",
+          "property": "transform.rotation_euler_deg",
+          "keys": [
+            {"at": 0.0, "value": [0.0, -24.0, 8.0], "easing": "smooth"},
+            {"at": 1.0, "value": [0.0, 10.0, 8.0], "easing": "smooth"},
+            {"at": 2.0, "value": [0.0, -24.0, 8.0]}
+          ]
+        }
+      ]
+    }
+  },
+  "materials": {
+    "checker_floor": {
+      "base_color": [1.0, 1.0, 1.0, 1.0],
+      "metallic": 0.05,
+      "roughness": 0.82,
+      "pattern": {
+        "kind": "checker",
+        "color_a": [0.17, 0.2, 0.26, 1.0],
+        "color_b": [0.085, 0.1, 0.135, 1.0],
+        "scale": 12
+      }
+    },
+    "stripes_coral": {
+      "base_color": [1.0, 1.0, 1.0, 1.0],
+      "metallic": 0.15,
+      "roughness": 0.38,
+      "pattern": {
+        "kind": "stripes",
+        "color_a": [0.92, 0.3, 0.22, 1.0],
+        "color_b": [0.97, 0.86, 0.68, 1.0],
+        "scale": 6
+      }
+    },
+    "dots_violet": {
+      "base_color": [1.0, 1.0, 1.0, 1.0],
+      "metallic": 0.1,
+      "roughness": 0.42,
+      "pattern": {
+        "kind": "dots",
+        "color_a": [0.2, 0.14, 0.42, 1.0],
+        "color_b": [0.98, 0.76, 0.3, 1.0],
+        "scale": 5
+      }
+    },
+    "grid_teal": {
+      "base_color": [1.0, 1.0, 1.0, 1.0],
+      "metallic": 0.08,
+      "roughness": 0.45,
+      "pattern": {
+        "kind": "grid",
+        "color_a": [0.08, 0.32, 0.34, 1.0],
+        "color_b": [0.74, 0.96, 0.82, 1.0],
+        "scale": 4
+      }
+    },
+    "neon_sign": {
+      "base_color": [1.0, 1.0, 1.0, 1.0],
+      "metallic": 0.0,
+      "roughness": 0.5,
+      "unlit": true,
+      "pattern": {
+        "kind": "stripes",
+        "color_a": [1.0, 0.38, 0.72, 1.0],
+        "color_b": [0.22, 0.88, 0.98, 1.0],
+        "scale": 5
+      }
+    },
+    "chrome": {
+      "base_color": [0.82, 0.86, 0.92, 1.0],
+      "metallic": 1.0,
+      "roughness": 0.12
+    },
+    "charcoal": {
+      "base_color": [0.085, 0.09, 0.11, 1.0],
+      "metallic": 0.05,
+      "roughness": 0.6
+    }
+  },
+  "entities": {
+    "sun": {
+      "description": "warm key light",
+      "light": {"type": "directional", "color": [1.0, 0.92, 0.82], "intensity": 8500.0},
+      "transform": {"rotation_euler_deg": [-44.0, 28.0, 0.0]}
+    },
+    "fill": {
+      "description": "cool rim point light",
+      "light": {"type": "point", "color": [0.55, 0.72, 1.0], "intensity": 380.0, "range": 14.0},
+      "transform": {"translation": [-3.4, 2.6, 2.8]}
+    },
+    "warm_lamp": {
+      "description": "warm point light near the right side",
+      "light": {"type": "point", "color": [1.0, 0.62, 0.32], "intensity": 260.0, "range": 10.0},
+      "transform": {"translation": [3.5, 2.2, 1.4]}
+    },
+    "camera": {
+      "description": "front three-quarter view of the animation stage",
+      "camera": {"fov_deg": 42.0, "near": 0.1, "far": 200.0, "active": true},
+      "transform": {"translation": [0.3, 2.4, 7.5], "rotation_euler_deg": [-7.0, 2.0, 0.0]}
+    },
+    "ground": {
+      "description": "checkerboard stage floor",
+      "mesh": {"primitive": "plane", "material": "checker_floor", "cast_shadow": false},
+      "transform": {"translation": [0.0, 0.0, 0.0], "scale": [18.0, 1.0, 12.0]}
+    },
+    "plinth": {
+      "description": "dark display plinth",
+      "mesh": {"primitive": "cube", "material": "charcoal", "cast_shadow": true},
+      "transform": {"translation": [0.0, 0.24, -0.2], "scale": [6.6, 0.48, 2.4]}
+    },
+    "ring": {
+      "name": "Wobbling Torus",
+      "description": "striped torus rocking left and right (clip wobble)",
+      "tags": ["animation", "torus"],
+      "mesh": {"primitive": "torus", "material": "stripes_coral", "cast_shadow": true},
+      "transform": {"translation": [-2.25, 1.4, -0.5], "rotation_euler_deg": [90.0, 12.0, 0.0], "scale": [1.55, 1.55, 1.55]},
+      "animator": {"clip": "wobble"}
+    },
+    "cone": {
+      "name": "Grid Cone",
+      "description": "static teal grid cone",
+      "tags": ["pattern", "cone"],
+      "mesh": {"primitive": "cone", "material": "grid_teal", "cast_shadow": true},
+      "transform": {"translation": [-0.95, 0.95, -0.8], "rotation_euler_deg": [0.0, 12.0, 0.0], "scale": [0.85, 1.35, 0.85]}
+    },
+    "hero_cube": {
+      "name": "Bouncing Cube",
+      "description": "striped cube bouncing and spinning (clip bounce)",
+      "tags": ["animation", "hero"],
+      "mesh": {"primitive": "cube", "material": "stripes_coral", "cast_shadow": true},
+      "transform": {"translation": [0.0, 0.8, -0.1], "rotation_euler_deg": [0.0, -20.0, 0.0], "scale": [1.2, 1.2, 1.2]},
+      "animator": {"clip": "bounce"}
+    },
+    "capsule": {
+      "name": "Pulsing Capsule",
+      "description": "violet capsule squashing and stretching (clip pulse)",
+      "tags": ["animation", "capsule"],
+      "mesh": {"primitive": "capsule", "material": "dots_violet", "cast_shadow": true},
+      "transform": {"translation": [1.6, 1.05, -0.4], "scale": [1.0, 1.7, 1.0]},
+      "animator": {"clip": "pulse"}
+    },
+    "steel_sphere": {
+      "name": "Orbiting Chrome Orb",
+      "description": "chrome sphere travelling around an ellipse (clip orbit)",
+      "tags": ["animation", "sphere"],
+      "mesh": {"primitive": "sphere", "material": "chrome", "cast_shadow": true},
+      "transform": {"translation": [-2.0, 1.0, -0.4], "scale": [1.1, 1.1, 1.1]},
+      "animator": {"clip": "orbit"}
+    },
+    "sign_cube": {
+      "name": "Floating Neon Sign",
+      "description": "unlit neon striped cube gently floating (clip float)",
+      "tags": ["animation", "unlit"],
+      "mesh": {"primitive": "cube", "material": "neon_sign", "cast_shadow": false},
+      "transform": {"translation": [2.85, 2.05, -1.2], "rotation_euler_deg": [0.0, -24.0, 8.0], "scale": [1.1, 1.1, 1.1]},
+      "animator": {"clip": "float"}
+    }
+  }
+}

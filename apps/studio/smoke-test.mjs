@@ -143,7 +143,7 @@ async function main() {
       'GET /api/runtime -> 200 available:false descriptor shape (mock, default scene)',
       runtime?.available === false &&
         typeof runtime?.reason === 'string' &&
-        /no runtime or motion/.test(runtime.reason) &&
+        runtime.reason.includes('scene has no runtime, motion or animation') &&
         runtime?.scene_revision === 0 &&
         runtime?.scene_generation === 0 &&
         runtime?.fps === 8 &&
@@ -648,7 +648,7 @@ async function main() {
         !Object.hasOwn(scene.scene, 'runtime') &&
         !Object.hasOwn(scene.scene.entities.hero_cube, 'motion') &&
         runtime.available === false &&
-        /no runtime or motion/.test(runtime.reason) &&
+        runtime.reason.includes('scene has no runtime, motion or animation') &&
         runtime.fps === 8 &&
         runtime.frame_count === 16,
       `status=${r.status} rev=${rev} gen=${gen} reason=${runtime.reason}`,
@@ -846,6 +846,1920 @@ async function main() {
       'P2-2 atomic rollback: valid unlit + invalid pattern batch → 422, no partial unlit change',
       r.status === 422 && scene.scene.materials.steel.unlit === false && !Object.hasOwn(scene.scene.materials.steel, 'pattern'),
       `unlit=${scene.scene.materials.steel.unlit} pattern=${JSON.stringify(scene.scene.materials.steel.pattern)}`,
+    );
+
+    // ── N. P2-2 property animation: animations map / animator / E012 ────────
+    const waveClipInput = {
+      duration_s: 2,
+      tracks: [
+        {
+          target: 'hero_cube',
+          property: 'transform.translation',
+          keys: [
+            { at: 0, value: [0, 1, 0], easing: 'step' },
+            { at: 1, value: [0, 2, 0], easing: 'smooth' },
+            { at: 2, value: [0, 1, 0], easing: 'linear' },
+          ],
+        },
+      ],
+    };
+    const expectedWaveAfterWhole = {
+      duration_s: 2,
+      loop: true,
+      tracks: [
+        {
+          target: 'hero_cube',
+          property: 'transform.translation',
+          keys: [
+            { at: 0, value: [0, 1, 0], easing: 'step' },
+            { at: 1, value: [0, 2, 0], easing: 'smooth' },
+            { at: 2, value: [0, 1, 0] },
+          ],
+        },
+      ],
+    };
+    const beforeAnimation = await getJson('/api/state');
+    const beforeAnimationScene = await getJson('/api/scene');
+    runtime = await getJson('/api/runtime');
+    check(
+      'P2-2 pre-animation: scene has no animations/animator, runtime reports no runtime/motion/animation',
+      !Object.hasOwn(beforeAnimationScene.scene, 'animations') &&
+        Object.values(beforeAnimationScene.scene.entities).every((entity) => !Object.hasOwn(entity, 'animator')) &&
+        runtime.available === false &&
+        runtime.reason.includes('scene has no runtime, motion or animation'),
+      `animations=${JSON.stringify(beforeAnimationScene.scene.animations)} reason=${runtime.reason}`,
+    );
+    r = await request('POST', '/api/apply', {
+      expected_revision: rev,
+      expected_generation: gen,
+      ops: [{ op: 'set', path: 'animations.wave', value: { duration_s: 1, tracks: [] } }],
+    });
+    check(
+      'P2-2 set animations.<new_clip> -> 422 C_PATH_NOT_FOUND (must replace whole animations map)',
+      r.status === 422 &&
+        r.json?.code === 'C_PATH_NOT_FOUND' &&
+        r.json?.path === 'animations.wave' &&
+        typeof r.json?.hint === 'string' &&
+        r.json.hint.includes('animations'),
+      `status=${r.status} code=${r.json?.code} path=${r.json?.path}`,
+    );
+
+    // whole animations map (adds clips; `{}` clears; works when the scene had none)
+    r = await applyOk([
+      { op: 'set', path: 'animations', value: { wave: waveClipInput, alt: { duration_s: 1, tracks: [] } } },
+    ]);
+    scene = await getJson('/api/scene');
+    state = await getJson('/api/state');
+    check(
+      'P2-2 set animations whole map accepted: animations_changed, clips sorted, defaults normalized',
+      r.status === 200 &&
+        r.json.outcome.diff.animations_changed === true &&
+        !r.json.outcome.diff.changed_entities.includes('hero_cube') &&
+        deepEq(scene.scene.animations.wave, expectedWaveAfterWhole) &&
+        deepEq(scene.scene.animations.alt, { duration_s: 1, loop: true, tracks: [] }) &&
+        deepEq(Object.keys(scene.scene.animations), ['alt', 'wave']) &&
+        state.scene_summary.animations === 2 &&
+        deepEq(state.scene_summary.animation_ids, ['alt', 'wave']) &&
+        deepEq(state.scene_summary.animated_entities, []),
+      `clip=${JSON.stringify(scene.scene.animations?.wave)} summary=${JSON.stringify({ animations: state.scene_summary.animations, ids: state.scene_summary.animation_ids })}`,
+    );
+    runtime = await getJson('/api/runtime');
+    check(
+      'P2-2 clips without any animator do NOT enable runtime preview (reason still missing runtime/motion/animation)',
+      runtime.available === false && runtime.reason.includes('scene has no runtime, motion or animation'),
+      `reason=${runtime.reason}`,
+    );
+
+    // whole existing clip object
+    r = await applyOk([
+      {
+        op: 'set',
+        path: 'animations.wave',
+        value: {
+          duration_s: 3,
+          loop: false,
+          tracks: [
+            {
+              target: 'hero_cube',
+              property: 'transform.scale',
+              keys: [
+                { at: 0, value: [1, 1, 1] },
+                { at: 3, value: [2, 2, 2] },
+              ],
+            },
+          ],
+        },
+      },
+    ]);
+    scene = await getJson('/api/scene');
+    check(
+      'P2-2 set animations.<clip> whole object replaces an existing clip (animations_changed, entities untouched)',
+      r.status === 200 &&
+        r.json.outcome.diff.animations_changed === true &&
+        r.json.outcome.diff.changed_entities.length === 0 &&
+        scene.scene.animations.wave.duration_s === 3 &&
+        scene.scene.animations.wave.loop === false &&
+        scene.scene.animations.wave.tracks.length === 1 &&
+        scene.scene.animations.wave.tracks[0].property === 'transform.scale' &&
+        scene.scene.animations.wave.tracks[0].keys[1].at === 3 &&
+        deepEq(scene.scene.animations.alt, { duration_s: 1, loop: true, tracks: [] }),
+      JSON.stringify(scene.scene.animations?.wave),
+    );
+
+    // clip scalar + track/key sub-paths (optional easing materialized/deleted)
+    r = await applyOk([
+      { op: 'set', path: 'animations.wave.duration_s', value: 2.5 },
+      { op: 'set', path: 'animations.wave.loop', value: true },
+      { op: 'set', path: 'animations.wave.tracks.0.property', value: 'transform.rotation_euler_deg' },
+      { op: 'set', path: 'animations.wave.tracks.0.keys.0.easing', value: 'smooth' },
+      { op: 'set', path: 'animations.wave.tracks.0.keys.1.at', value: 2.5 },
+      { op: 'set', path: 'animations.wave.tracks.0.keys.1.value.1', value: 90 },
+      { op: 'set', path: 'animations.wave.tracks.0.keys.0.value', value: [0, 0, 10] },
+    ]);
+    scene = await getJson('/api/scene');
+    check(
+      'P2-2 clip/track/key sub-paths accepted (duration_s/loop/property/keys.0.easing/keys.1.at/value/value.1)',
+      r.status === 200 &&
+        r.json.outcome.diff.animations_changed === true &&
+        deepEq(scene.scene.animations.wave, {
+          duration_s: 2.5,
+          loop: true,
+          tracks: [
+            {
+              target: 'hero_cube',
+              property: 'transform.rotation_euler_deg',
+              keys: [
+                { at: 0, value: [0, 0, 10], easing: 'smooth' },
+                { at: 2.5, value: [2, 90, 2] },
+              ],
+            },
+          ],
+        }),
+      JSON.stringify(scene.scene.animations?.wave),
+    );
+
+    // whole key object (at default/easing normalized) then keys array + target
+    r = await applyOk([
+      { op: 'set', path: 'animations.wave.tracks.0.keys.1', value: { at: 2, value: [0, 180, 0], easing: 'step' } },
+    ]);
+    scene = await getJson('/api/scene');
+    check(
+      'P2-2 set animations.<clip>.tracks.0.keys.1 whole object accepted',
+      r.status === 200 && deepEq(scene.scene.animations.wave.tracks[0].keys[1], { at: 2, value: [0, 180, 0], easing: 'step' }),
+      JSON.stringify(scene.scene.animations.wave.tracks[0].keys[1]),
+    );
+    r = await applyOk([
+      {
+        op: 'set',
+        path: 'animations.wave.tracks.0.keys',
+        value: [
+          { at: 0, value: [0, 0, 0], easing: 'linear' },
+          { at: 1, value: [0, 45, 0], easing: 'step' },
+          { at: 2.5, value: [0, 0, 0] },
+        ],
+      },
+      { op: 'set', path: 'animations.wave.tracks.0.target', value: 'p2_cylinder' },
+    ]);
+    scene = await getJson('/api/scene');
+    check(
+      'P2-2 set animations.wave.tracks.0.keys (whole array) + tracks.0.target accepted (linear easing omitted)',
+      r.status === 200 &&
+        scene.scene.animations.wave.tracks[0].target === 'p2_cylinder' &&
+        deepEq(scene.scene.animations.wave.tracks[0].keys, [
+          { at: 0, value: [0, 0, 0] },
+          { at: 1, value: [0, 45, 0], easing: 'step' },
+          { at: 2.5, value: [0, 0, 0] },
+        ]),
+      JSON.stringify(scene.scene.animations.wave.tracks[0]),
+    );
+
+    // whole track object then whole tracks array (two tracks on hero_cube)
+    r = await applyOk([
+      {
+        op: 'set',
+        path: 'animations.wave.tracks.0',
+        value: {
+          target: 'hero_cube',
+          property: 'transform.translation',
+          keys: [
+            { at: 0, value: [0, 1, 0], easing: 'smooth' },
+            { at: 2.5, value: [0, 2, 0] },
+          ],
+        },
+      },
+    ]);
+    scene = await getJson('/api/scene');
+    check(
+      'P2-2 set animations.wave.tracks.0 whole track object accepted',
+      r.status === 200 &&
+        scene.scene.animations.wave.tracks[0].target === 'hero_cube' &&
+        scene.scene.animations.wave.tracks[0].property === 'transform.translation' &&
+        scene.scene.animations.wave.tracks[0].keys[0].easing === 'smooth' &&
+        !Object.hasOwn(scene.scene.animations.wave.tracks[0].keys[1], 'easing'),
+      JSON.stringify(scene.scene.animations.wave.tracks[0]),
+    );
+    r = await applyOk([
+      {
+        op: 'set',
+        path: 'animations.wave.tracks',
+        value: [
+          {
+            target: 'hero_cube',
+            property: 'transform.translation',
+            keys: [
+              { at: 0, value: [0, 1, 0] },
+              { at: 2.5, value: [0, 2, 0] },
+            ],
+          },
+          {
+            target: 'hero_cube',
+            property: 'transform.scale',
+            keys: [
+              { at: 0, value: [1, 1, 1] },
+              { at: 2.5, value: [1.5, 1.5, 1.5] },
+            ],
+          },
+        ],
+      },
+    ]);
+    scene = await getJson('/api/scene');
+    check(
+      'P2-2 set animations.wave.tracks (whole array) replaces tracks; two different properties coexist',
+      r.status === 200 &&
+        scene.scene.animations.wave.tracks.length === 2 &&
+        deepEq(
+          scene.scene.animations.wave.tracks.map((track) => track.property),
+          ['transform.translation', 'transform.scale'],
+        ) &&
+        r.json.outcome.diff.animations_changed === true,
+      JSON.stringify(scene.scene.animations.wave.tracks.map((track) => track.property)),
+    );
+
+    // strict type / unknown-field errors are C_DESERIALIZE (or C_PATH_NOT_FOUND), all atomic
+    const beforeAnimationTypes = await getJson('/api/state');
+    const animationTypeCases = [
+      ['animations = []', { op: 'set', path: 'animations', value: [] }, 'C_DESERIALIZE', 'animations'],
+      ['clip = []', { op: 'set', path: 'animations', value: { wave: [] } }, 'C_DESERIALIZE', 'animations'],
+      ['track = array', { op: 'set', path: 'animations', value: { wave: { duration_s: 1, tracks: [[]] } } }, 'C_DESERIALIZE', 'animations'],
+      [
+        'key = array',
+        {
+          op: 'set',
+          path: 'animations',
+          value: {
+            wave: {
+              duration_s: 1,
+              tracks: [{ target: 'hero_cube', property: 'transform.translation', keys: [[]] }],
+            },
+          },
+        },
+        'C_DESERIALIZE',
+        'animations',
+      ],
+      ['whole clip = []', { op: 'set', path: 'animations.wave', value: [] }, 'C_DESERIALIZE', 'animations.wave'],
+      [
+        'clip unknown field',
+        { op: 'set', path: 'animations.wave', value: { duration_s: 1, tracks: [], nope: 1 } },
+        'C_DESERIALIZE',
+        'animations.wave',
+      ],
+      [
+        'clip missing duration_s',
+        { op: 'set', path: 'animations.wave', value: { tracks: [] } },
+        'C_DESERIALIZE',
+        'animations.wave',
+      ],
+      ['clip.loop string', { op: 'set', path: 'animations.wave.loop', value: 'yes' }, 'C_DESERIALIZE', 'animations.wave.loop'],
+      [
+        'unknown property string',
+        { op: 'set', path: 'animations.wave.tracks.0.property', value: 'transform.color' },
+        'C_DESERIALIZE',
+        'animations.wave.tracks.0.property',
+      ],
+      [
+        'unknown easing string',
+        { op: 'set', path: 'animations.wave.tracks.0.keys.0.easing', value: 'bounce' },
+        'C_DESERIALIZE',
+        'animations.wave.tracks.0.keys.0.easing',
+      ],
+      [
+        'keys.0.at string',
+        { op: 'set', path: 'animations.wave.tracks.0.keys.0.at', value: 'x' },
+        'C_DESERIALIZE',
+        'animations.wave.tracks.0.keys.0.at',
+      ],
+      [
+        'keys.0.value short',
+        { op: 'set', path: 'animations.wave.tracks.0.keys.0.value', value: [1, 2] },
+        'C_DESERIALIZE',
+        'animations.wave.tracks.0.keys.0.value',
+      ],
+      [
+        'keys.0.value.1 string',
+        { op: 'set', path: 'animations.wave.tracks.0.keys.0.value.1', value: 'x' },
+        'C_DESERIALIZE',
+        'animations.wave.tracks.0.keys.0.value.1',
+      ],
+      ['clip unknown sub-path', { op: 'set', path: 'animations.wave.nope', value: 1 }, 'C_PATH_NOT_FOUND', 'animations.wave.nope'],
+      ['animator = []', { op: 'set', path: 'entities.hero_cube.animator', value: [] }, 'C_DESERIALIZE', 'entities.hero_cube.animator'],
+      [
+        'animator unknown field',
+        { op: 'set', path: 'entities.hero_cube.animator', value: { clip: 'wave', extra: 1 } },
+        'C_DESERIALIZE',
+        'entities.hero_cube.animator',
+      ],
+      [
+        'animator missing clip',
+        { op: 'set', path: 'entities.hero_cube.animator', value: { speed: 2 } },
+        'C_DESERIALIZE',
+        'entities.hero_cube.animator',
+      ],
+      [
+        'animator.speed string',
+        { op: 'set', path: 'entities.hero_cube.animator.speed', value: 'fast' },
+        'C_DESERIALIZE',
+        'entities.hero_cube.animator.speed',
+      ],
+      [
+        'animator.loop number',
+        { op: 'set', path: 'entities.hero_cube.animator.loop', value: 1 },
+        'C_DESERIALIZE',
+        'entities.hero_cube.animator.loop',
+      ],
+      [
+        'animator unknown sub-path',
+        { op: 'set', path: 'entities.hero_cube.animator.bogus', value: 1 },
+        'C_PATH_NOT_FOUND',
+        'entities.hero_cube.animator.bogus',
+      ],
+    ];
+    let animationTypesOk = true;
+    const animationTypeInfo = [];
+    for (const [name, op, expectedCode, expectedPath] of animationTypeCases) {
+      const tr = await request('POST', '/api/apply', { expected_revision: rev, expected_generation: gen, ops: [op] });
+      const ok =
+        tr.status === 422 &&
+        tr.json?.code === expectedCode &&
+        tr.json?.path === expectedPath &&
+        tr.json?.op_index === 0;
+      if (!ok) {
+        animationTypesOk = false;
+        animationTypeInfo.push(`${name}:${tr.status}/${tr.json?.code}/${tr.json?.path}`);
+      }
+    }
+    const afterAnimationTypes = await getJson('/api/state');
+    check(
+      'P2-2 strict animation types -> 422 C_DESERIALIZE/C_PATH_NOT_FOUND with the set path (arrays, unknown fields/property/easing, wrong scalar types)',
+      animationTypesOk,
+      animationTypeInfo.join(' | '),
+    );
+    check(
+      'P2-2 failed animation type validation leaves rev/gen/log/undo/scene untouched',
+      afterAnimationTypes.revision === beforeAnimationTypes.revision &&
+        afterAnimationTypes.generation === beforeAnimationTypes.generation &&
+        afterAnimationTypes.log.length === beforeAnimationTypes.log.length &&
+        afterAnimationTypes.undo_depth === beforeAnimationTypes.undo_depth &&
+        (await getJson('/api/scene')).scene.animations.wave.tracks.length === 2,
+      `rev=${afterAnimationTypes.revision} gen=${afterAnimationTypes.generation}`,
+    );
+
+    // E012 validation cases (deserializable, semantically invalid) all roll back
+    const animationBase = () => ({
+      wave: {
+        duration_s: 2,
+        tracks: [
+          {
+            target: 'hero_cube',
+            property: 'transform.translation',
+            keys: [
+              { at: 0, value: [0, 1, 0] },
+              { at: 2, value: [0, 2, 0] },
+            ],
+          },
+        ],
+      },
+    });
+    const animationValidationCases = [
+      ['duration_s = 0', { op: 'set', path: 'animations', value: { wave: { duration_s: 0, tracks: [] } } }, 'animations.wave.duration_s'],
+      [
+        'duration_s = 600.5',
+        { op: 'set', path: 'animations', value: { wave: { duration_s: 600.5, tracks: [] } } },
+        'animations.wave.duration_s',
+      ],
+      [
+        'invalid clip id',
+        { op: 'set', path: 'animations', value: { 'bad id': { duration_s: 1, tracks: [] } } },
+        'animations.bad id',
+      ],
+      [
+        'unknown track target',
+        (() => {
+          const value = animationBase();
+          value.wave.tracks[0].target = 'ghost';
+          return { op: 'set', path: 'animations', value };
+        })(),
+        'animations.wave.tracks[0].target',
+      ],
+      [
+        'empty keys',
+        (() => {
+          const value = animationBase();
+          value.wave.tracks[0].keys = [];
+          return { op: 'set', path: 'animations', value };
+        })(),
+        'animations.wave.tracks[0].keys',
+      ],
+      [
+        'key.at > duration_s',
+        (() => {
+          const value = animationBase();
+          value.wave.tracks[0].keys[1].at = 3;
+          return { op: 'set', path: 'animations', value };
+        })(),
+        'animations.wave.tracks[0].keys[1].at',
+      ],
+      [
+        'key.at not strictly increasing',
+        (() => {
+          const value = animationBase();
+          value.wave.tracks[0].keys = [
+            { at: 0, value: [0, 1, 0] },
+            { at: 2, value: [0, 2, 0] },
+            { at: 1, value: [0, 0, 0] },
+          ];
+          return { op: 'set', path: 'animations', value };
+        })(),
+        'animations.wave.tracks[0].keys[2].at',
+      ],
+      [
+        'key.at negative',
+        (() => {
+          const value = animationBase();
+          value.wave.tracks[0].keys[0].at = -1;
+          return { op: 'set', path: 'animations', value };
+        })(),
+        'animations.wave.tracks[0].keys[0].at',
+      ],
+      [
+        'duplicate (target, property) track',
+        (() => {
+          const value = animationBase();
+          value.wave.tracks.push(JSON.parse(JSON.stringify(value.wave.tracks[0])));
+          return { op: 'set', path: 'animations', value };
+        })(),
+        'animations.wave.tracks[1]',
+      ],
+      [
+        'animator unknown clip',
+        { op: 'set', path: 'entities.hero_cube.animator', value: { clip: 'missing' } },
+        'entities.hero_cube.animator.clip',
+      ],
+      [
+        'animator speed = 0',
+        { op: 'set', path: 'entities.hero_cube.animator', value: { clip: 'wave', speed: 0 } },
+        'entities.hero_cube.animator.speed',
+      ],
+      [
+        'animator speed = 20.5',
+        { op: 'set', path: 'entities.hero_cube.animator', value: { clip: 'wave', speed: 20.5 } },
+        'entities.hero_cube.animator.speed',
+      ],
+    ];
+    const beforeAnimationValidation = await getJson('/api/state');
+    let animationValidationOk = true;
+    const animationValidationInfo = [];
+    for (const [name, op, expectedPath] of animationValidationCases) {
+      const vr = await request('POST', '/api/apply', { expected_revision: rev, expected_generation: gen, ops: [op] });
+      const detailOk =
+        Array.isArray(vr.json?.details) &&
+        vr.json.details.some((detail) => detail.code === 'E012' && detail.path === expectedPath);
+      if (!(vr.status === 422 && vr.json?.code === 'C_VALIDATION' && detailOk)) {
+        animationValidationOk = false;
+        animationValidationInfo.push(`${name}:${vr.status}/${vr.json?.code}/${JSON.stringify(vr.json?.details?.map((d) => d.path))}`);
+      }
+    }
+    const afterAnimationValidation = await getJson('/api/state');
+    check(
+      'P2-2 invalid animation data -> 422 C_VALIDATION with E012 + exact paths (duration/clip id/target/keys/at/duplicate/animator clip+speed)',
+      animationValidationOk,
+      animationValidationInfo.join(' | '),
+    );
+    check(
+      'P2-2 failed E012 validation leaves rev/gen/log/undo untouched',
+      afterAnimationValidation.revision === beforeAnimationValidation.revision &&
+        afterAnimationValidation.generation === beforeAnimationValidation.generation &&
+        afterAnimationValidation.log.length === beforeAnimationValidation.log.length &&
+        afterAnimationValidation.undo_depth === beforeAnimationValidation.undo_depth,
+      `rev=${afterAnimationValidation.revision} gen=${afterAnimationValidation.generation}`,
+    );
+
+    // non-finite values arrive through raw JSON (`1e999` -> Infinity) and must be E012
+    const rawApply = async (rawOps) => {
+      const response = await fetch(`${base}/api/apply`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
+        body: `{"expected_revision":${rev},"expected_generation":${gen},"ops":${rawOps}}`,
+      });
+      return { status: response.status, json: await response.json() };
+    };
+    const nonFiniteCases = [
+      [
+        'duration_s = Infinity',
+        '[{"op":"set","path":"animations","value":{"wave":{"duration_s":1e999,"tracks":[]}}}]',
+        'animations.wave.duration_s',
+      ],
+      [
+        'key.at = Infinity',
+        '[{"op":"set","path":"animations","value":{"wave":{"duration_s":1,"tracks":[{"target":"hero_cube","property":"transform.translation","keys":[{"at":1e999,"value":[0,0,0]}]}]}}}]',
+        'animations.wave.tracks[0].keys[0].at',
+      ],
+      [
+        'key.value[1] = Infinity',
+        '[{"op":"set","path":"animations","value":{"wave":{"duration_s":1,"tracks":[{"target":"hero_cube","property":"transform.translation","keys":[{"at":0,"value":[0,1e999,0]}]}]}}}]',
+        'animations.wave.tracks[0].keys[0].value[1]',
+      ],
+      [
+        'animator.speed = Infinity',
+        '[{"op":"set","path":"entities.hero_cube.animator","value":{"clip":"wave","speed":1e999}}]',
+        'entities.hero_cube.animator.speed',
+      ],
+    ];
+    let nonFiniteOk = true;
+    const nonFiniteInfo = [];
+    for (const [name, rawOps, expectedPath] of nonFiniteCases) {
+      const nr = await rawApply(rawOps);
+      const ok =
+        nr.status === 422 &&
+        nr.json?.code === 'C_VALIDATION' &&
+        Array.isArray(nr.json?.details) &&
+        nr.json.details.some((detail) => detail.code === 'E012' && detail.path === expectedPath);
+      if (!ok) {
+        nonFiniteOk = false;
+        nonFiniteInfo.push(`${name}:${nr.status}/${nr.json?.code}/${JSON.stringify(nr.json?.details?.map((d) => d.path))}`);
+      }
+    }
+    check(
+      'P2-2 non-finite animation numbers (raw JSON 1e999) -> 422 E012 on duration/key.at/key.value/animator.speed',
+      nonFiniteOk,
+      nonFiniteInfo.join(' | '),
+    );
+
+    // animator object -> runtime availability; sub-paths; null; default materialization
+    const beforeAnimator = await getJson('/api/state');
+    r = await applyOk([{ op: 'set', path: 'entities.hero_cube.animator', value: { clip: 'wave' } }]);
+    scene = await getJson('/api/scene');
+    state = await getJson('/api/state');
+    runtime = await getJson('/api/runtime');
+    check(
+      'P2-2 set entities.<id>.animator whole object accepted; defaults speed=1/loop=true; changed_entities hero_cube; animations_changed false',
+      r.status === 200 &&
+        deepEq(scene.scene.entities.hero_cube.animator, { clip: 'wave', speed: 1, loop: true }) &&
+        r.json.outcome.diff.changed_entities.includes('hero_cube') &&
+        r.json.outcome.diff.animations_changed === false &&
+        deepEq(state.scene_summary.animated_entities, ['hero_cube']) &&
+        state.scene_summary.animations === 2,
+      `animator=${JSON.stringify(scene.scene.entities.hero_cube.animator)} changed=${r.json?.outcome?.diff?.changed_entities}`,
+    );
+    check(
+      'P2-2 animator-only scene makes runtime available-by-support: reason mentions runtime/motion/animation (still available:false on mock), defaults 8fps/2s/16',
+      runtime.available === false &&
+        /Node mock/.test(runtime.reason) &&
+        /runtime\/motion\/animation/.test(runtime.reason) &&
+        !/no runtime, motion or animation/.test(runtime.reason) &&
+        runtime.fps === 8 &&
+        runtime.duration_s === 2 &&
+        runtime.loop === true &&
+        runtime.frame_count === 16 &&
+        runtime.scene_revision === rev &&
+        runtime.scene_generation === gen &&
+        runtime.frames.length === 0 &&
+        runtime.rendered === false &&
+        runtime.dirty === false,
+      `reason=${runtime.reason} fps=${runtime.fps} frames=${runtime.frame_count} rev=${runtime.scene_revision}`,
+    );
+    r = await request('POST', '/api/runtime/preview', {});
+    check(
+      'P2-2 animator-only scene preview -> 422 E_NO_RUNTIME with renderer reason (no longer missing runtime/motion/animation)',
+      r.status === 422 &&
+        r.json?.code === 'E_NO_RUNTIME' &&
+        r.json?.available === false &&
+        r.json?.reason === 'Node mock has no runtime renderer' &&
+        typeof r.json?.error === 'string' &&
+        r.json.error.includes('Node mock'),
+      `status=${r.status} reason=${r.json?.reason}`,
+    );
+    r = await applyOk([
+      { op: 'set', path: 'entities.hero_cube.animator.speed', value: 2 },
+      { op: 'set', path: 'entities.hero_cube.animator.loop', value: false },
+      { op: 'set', path: 'entities.hero_cube.animator.clip', value: 'alt' },
+    ]);
+    scene = await getJson('/api/scene');
+    check(
+      'P2-2 animator sub-paths clip/speed/loop accepted (wave→alt, speed 2, loop false)',
+      r.status === 200 &&
+        deepEq(scene.scene.entities.hero_cube.animator, { clip: 'alt', speed: 2, loop: false }) &&
+        r.json.outcome.diff.changed_entities.includes('hero_cube') &&
+        r.json.outcome.diff.animations_changed === false,
+      JSON.stringify(scene.scene.entities.hero_cube.animator),
+    );
+    const beforeBadAnimator = await getJson('/api/state');
+    r = await request('POST', '/api/apply', {
+      expected_revision: rev,
+      expected_generation: gen,
+      ops: [{ op: 'set', path: 'entities.hero_cube.animator.speed', value: 0 }],
+    });
+    check(
+      'P2-2 animator.speed sub-path 0 -> 422 C_VALIDATION E012 on entities.hero_cube.animator.speed',
+      r.status === 422 &&
+        r.json?.code === 'C_VALIDATION' &&
+        r.json.details?.some((detail) => detail.code === 'E012' && detail.path === 'entities.hero_cube.animator.speed'),
+      `status=${r.status} code=${r.json?.code}`,
+    );
+    r = await request('POST', '/api/apply', {
+      expected_revision: rev,
+      expected_generation: gen,
+      ops: [{ op: 'set', path: 'entities.hero_cube.animator.clip', value: 'missing' }],
+    });
+    check(
+      'P2-2 animator.clip sub-path unknown clip -> 422 C_VALIDATION E012 on entities.hero_cube.animator.clip',
+      r.status === 422 &&
+        r.json?.code === 'C_VALIDATION' &&
+        r.json.details?.some((detail) => detail.code === 'E012' && detail.path === 'entities.hero_cube.animator.clip'),
+      `status=${r.status} code=${r.json?.code}`,
+    );
+    state = await getJson('/api/state');
+    scene = await getJson('/api/scene');
+    check(
+      'P2-2 invalid animator sub-paths roll back (animator unchanged, rev/gen/log/undo untouched)',
+      state.revision === beforeBadAnimator.revision &&
+        state.generation === beforeBadAnimator.generation &&
+        state.log.length === beforeBadAnimator.log.length &&
+        state.undo_depth === beforeBadAnimator.undo_depth &&
+        deepEq(scene.scene.entities.hero_cube.animator, { clip: 'alt', speed: 2, loop: false }),
+      `animator=${JSON.stringify(scene.scene.entities.hero_cube.animator)}`,
+    );
+    r = await applyOk([{ op: 'set', path: 'entities.hero_cube.animator', value: null }]);
+    scene = await getJson('/api/scene');
+    runtime = await getJson('/api/runtime');
+    check(
+      'P2-2 set entities.<id>.animator = null removes animator; changed_entities hero_cube; runtime back to missing runtime/motion/animation',
+      r.status === 200 &&
+        !Object.hasOwn(scene.scene.entities.hero_cube, 'animator') &&
+        r.json.outcome.diff.changed_entities.includes('hero_cube') &&
+        runtime.available === false &&
+        runtime.reason.includes('scene has no runtime, motion or animation') &&
+        runtime.frame_count === 16,
+      `reason=${runtime.reason}`,
+    );
+    // Sub-path on an absent animator materializes Animator::default() (clip "") first.
+    const beforeDefaultAnimator = await getJson('/api/state');
+    r = await request('POST', '/api/apply', {
+      expected_revision: rev,
+      expected_generation: gen,
+      ops: [{ op: 'set', path: 'entities.hero_cube.animator.speed', value: 2 }],
+    });
+    state = await getJson('/api/state');
+    scene = await getJson('/api/scene');
+    check(
+      'P2-2 animator.speed sub-path on absent animator materializes default clip "" -> 422 E012 on animator.clip, no animator persists',
+      r.status === 422 &&
+        r.json?.code === 'C_VALIDATION' &&
+        r.json.details?.some((detail) => detail.code === 'E012' && detail.path === 'entities.hero_cube.animator.clip') &&
+        !Object.hasOwn(scene.scene.entities.hero_cube, 'animator') &&
+        state.revision === beforeDefaultAnimator.revision &&
+        state.generation === beforeDefaultAnimator.generation,
+      `status=${r.status} code=${r.json?.code} details=${JSON.stringify(r.json?.details?.map((d) => d.path))}`,
+    );
+    r = await applyOk([
+      { op: 'set', path: 'entities.hero_cube.animator.speed', value: 1.5 },
+      { op: 'set', path: 'entities.hero_cube.animator.loop', value: false },
+      { op: 'set', path: 'entities.hero_cube.animator.clip', value: 'wave' },
+    ]);
+    scene = await getJson('/api/scene');
+    check(
+      'P2-2 animator sub-paths materialize defaults then apply clip/speed/loop in one batch (clip:wave, speed:1.5, loop:false)',
+      r.status === 200 &&
+        deepEq(scene.scene.entities.hero_cube.animator, { clip: 'wave', speed: 1.5, loop: false }),
+      JSON.stringify(scene.scene.entities.hero_cube.animator),
+    );
+
+    // clear animations: animator must be removed first (dangling clip fails E012)
+    r = await request('POST', '/api/apply', {
+      expected_revision: rev,
+      expected_generation: gen,
+      ops: [{ op: 'set', path: 'animations', value: {} }],
+    });
+    check(
+      'P2-2 clearing animations while animator still references a clip -> 422 E012 animator.clip (atomic)',
+      r.status === 422 &&
+        r.json?.code === 'C_VALIDATION' &&
+        r.json.details?.some((detail) => detail.code === 'E012' && detail.path === 'entities.hero_cube.animator.clip'),
+      `status=${r.status} code=${r.json?.code}`,
+    );
+    r = await applyOk([
+      { op: 'set', path: 'entities.hero_cube.animator', value: null },
+      { op: 'set', path: 'animations', value: {} },
+    ]);
+    scene = await getJson('/api/scene');
+    state = await getJson('/api/state');
+    runtime = await getJson('/api/runtime');
+    check(
+      'P2-2 set animations = {} clears the map after animator removal (omitted key, animations_changed, hero_cube changed)',
+      r.status === 200 &&
+        !Object.hasOwn(scene.scene, 'animations') &&
+        !Object.hasOwn(scene.scene.entities.hero_cube, 'animator') &&
+        r.json.outcome.diff.animations_changed === true &&
+        r.json.outcome.diff.changed_entities.includes('hero_cube') &&
+        state.scene_summary.animations === 0 &&
+        deepEq(state.scene_summary.animation_ids, []) &&
+        deepEq(state.scene_summary.animated_entities, []) &&
+        runtime.available === false &&
+        runtime.reason.includes('scene has no runtime, motion or animation'),
+      `summary=${JSON.stringify({ animations: state.scene_summary.animations, ids: state.scene_summary.animation_ids, animated: state.scene_summary.animated_entities })} reason=${runtime.reason}`,
+    );
+
+    // ── O. P2-2 model assets: Entity.model schema / set / E013 / E004 ────────
+    const modelPath = 'assets/models/nx/pump_station.glb';
+    state = await getJson('/api/state');
+    scene = await getJson('/api/scene');
+    check(
+      'P2-2 pre-model: no entity has model; summary models=0 and model_entities=[]',
+      Object.values(scene.scene.entities).every((entity) => !Object.hasOwn(entity, 'model')) &&
+        state.scene_summary.models === 0 &&
+        deepEq(state.scene_summary.model_entities, []),
+      `models=${state.scene_summary.models} ids=${JSON.stringify(state.scene_summary.model_entities)}`,
+    );
+
+    // Whole model object: material kept, cast_shadow=true omitted like serde.
+    r = await applyOk([
+      { op: 'set', path: 'entities.hero_cube.model', value: { path: modelPath, material: 'steel', cast_shadow: true } },
+    ]);
+    scene = await getJson('/api/scene');
+    state = await getJson('/api/state');
+    check(
+      'P2-2 set entities.<id>.model whole object accepted: material kept, cast_shadow=true omitted; changed_entities + summary models',
+      r.status === 200 &&
+        deepEq(scene.scene.entities.hero_cube.model, { path: modelPath, material: 'steel' }) &&
+        r.json.outcome.diff.changed_entities.includes('hero_cube') &&
+        state.scene_summary.models === 1 &&
+        deepEq(state.scene_summary.model_entities, ['hero_cube']),
+      `model=${JSON.stringify(scene.scene.entities.hero_cube?.model)} summary=${JSON.stringify({ models: state.scene_summary.models, ids: state.scene_summary.model_entities })}`,
+    );
+
+    // undo/redo round-trips the model field (scene diff/history already covers entities).
+    r = await request('POST', '/api/undo', {});
+    if (r.status === 200) track(r.json);
+    scene = await getJson('/api/scene');
+    state = await getJson('/api/state');
+    check(
+      'P2-2 undo removes the model field and summary count',
+      r.status === 200 &&
+        !Object.hasOwn(scene.scene.entities.hero_cube, 'model') &&
+        state.scene_summary.models === 0 &&
+        deepEq(state.scene_summary.model_entities, []),
+      `has=${Object.hasOwn(scene.scene.entities.hero_cube, 'model')} models=${state.scene_summary.models}`,
+    );
+    r = await request('POST', '/api/redo', {});
+    if (r.status === 200) track(r.json);
+    scene = await getJson('/api/scene');
+    check(
+      'P2-2 redo restores the whole model object',
+      r.status === 200 && deepEq(scene.scene.entities.hero_cube.model, { path: modelPath, material: 'steel' }),
+      JSON.stringify(scene.scene.entities.hero_cube?.model),
+    );
+
+    // Sub-paths: material null clears, cast_shadow false stored / true omitted.
+    r = await applyOk([
+      { op: 'set', path: 'entities.hero_cube.model.material', value: null },
+      { op: 'set', path: 'entities.hero_cube.model.cast_shadow', value: false },
+    ]);
+    scene = await getJson('/api/scene');
+    check(
+      'P2-2 model sub-paths: material=null clears the override, cast_shadow=false is stored',
+      r.status === 200 &&
+        deepEq(scene.scene.entities.hero_cube.model, { path: modelPath, cast_shadow: false }) &&
+        r.json.outcome.diff.changed_entities.includes('hero_cube'),
+      JSON.stringify(scene.scene.entities.hero_cube.model),
+    );
+    r = await applyOk([{ op: 'set', path: 'entities.hero_cube.model.cast_shadow', value: true }]);
+    scene = await getJson('/api/scene');
+    check(
+      'P2-2 model sub-path cast_shadow=true returns to the omitted default',
+      r.status === 200 && deepEq(scene.scene.entities.hero_cube.model, { path: modelPath }),
+      JSON.stringify(scene.scene.entities.hero_cube.model),
+    );
+    r = await applyOk([{ op: 'set', path: 'entities.hero_cube.model.material', value: 'amber_metal' }]);
+    scene = await getJson('/api/scene');
+    check(
+      'P2-2 model material sub-path accepts an existing scene material (amber_metal)',
+      r.status === 200 && deepEq(scene.scene.entities.hero_cube.model, { path: modelPath, material: 'amber_metal' }),
+      JSON.stringify(scene.scene.entities.hero_cube.model),
+    );
+    r = await applyOk([{ op: 'set', path: 'entities.hero_cube.model', value: { path: modelPath, material: null } }]);
+    scene = await getJson('/api/scene');
+    check(
+      'P2-2 whole model object with material=null normalizes to an omitted material (Option None)',
+      r.status === 200 && deepEq(scene.scene.entities.hero_cube.model, { path: modelPath }),
+      JSON.stringify(scene.scene.entities.hero_cube.model),
+    );
+
+    // Whole-object null removes the model (key omitted from JSON).
+    r = await applyOk([{ op: 'set', path: 'entities.hero_cube.model', value: null }]);
+    scene = await getJson('/api/scene');
+    state = await getJson('/api/state');
+    check(
+      'P2-2 set entities.<id>.model = null removes the model (key omitted, changed_entities, summary models=0)',
+      r.status === 200 &&
+        !Object.hasOwn(scene.scene.entities.hero_cube, 'model') &&
+        r.json.outcome.diff.changed_entities.includes('hero_cube') &&
+        state.scene_summary.models === 0 &&
+        deepEq(state.scene_summary.model_entities, []),
+      `has=${Object.hasOwn(scene.scene.entities.hero_cube, 'model')} models=${state.scene_summary.models}`,
+    );
+
+    // E013 path acceptance/rejection matrix (mirrors nx_scene::is_valid_model_path).
+    const invalidModelPaths = [
+      ['empty', ''],
+      ['missing assets/ prefix', 'models/nx/pump_station.glb'],
+      ['leading slash', '/assets/models/nx/pump_station.glb'],
+      ['drive/colon', 'C:/assets/models/nx/pump_station.glb'],
+      ['colon in name', 'assets/models/nx/a:b.glb'],
+      ['backslash', 'assets\\models\\nx\\pump_station.glb'],
+      ['dot segment', 'assets/models/./pump_station.glb'],
+      ['dotdot segment', 'assets/models/../pump_station.glb'],
+      ['empty segment', 'assets//models/pump_station.glb'],
+      ['wrong extension', 'assets/models/nx/pump_station.obj'],
+      ['backup suffix extension', 'assets/models/nx/pump_station.glb.bak'],
+      ['over 240 bytes (ascii)', `assets/${'a'.repeat(233)}.glb`],
+      ['over 240 bytes (utf8)', `assets/${'模'.repeat(77)}.glb`],
+    ];
+    const beforeBadModelPaths = await getJson('/api/state');
+    let badModelPathsOk = true;
+    const badModelPathsInfo = [];
+    for (const [name, badPath] of invalidModelPaths) {
+      const br = await request('POST', '/api/apply', {
+        expected_revision: rev,
+        expected_generation: gen,
+        ops: [{ op: 'set', path: 'entities.hero_cube.model', value: { path: badPath } }],
+      });
+      const ok =
+        br.status === 422 &&
+        br.json?.code === 'C_VALIDATION' &&
+        Array.isArray(br.json?.details) &&
+        br.json.details.some((detail) => detail.code === 'E013' && detail.path === 'entities.hero_cube.model.path');
+      if (!ok) {
+        badModelPathsOk = false;
+        badModelPathsInfo.push(`${name}:${br.status}/${br.json?.code}/${JSON.stringify(br.json?.details?.map((d) => `${d.code}:${d.path}`))}`);
+      }
+    }
+    check(
+      'P2-2 invalid model.path -> 422 C_VALIDATION E013 at entities.<id>.model.path (prefix/slashes/colon/dot/empty segments/ext/240-byte limit)',
+      badModelPathsOk,
+      badModelPathsInfo.join(' | '),
+    );
+    const afterBadModelPaths = await getJson('/api/state');
+    check(
+      'P2-2 failed E013 validation leaves rev/gen/log/undo untouched and model absent',
+      afterBadModelPaths.revision === beforeBadModelPaths.revision &&
+        afterBadModelPaths.generation === beforeBadModelPaths.generation &&
+        afterBadModelPaths.log.length === beforeBadModelPaths.log.length &&
+        afterBadModelPaths.undo_depth === beforeBadModelPaths.undo_depth &&
+        afterBadModelPaths.scene_summary.models === 0,
+      `rev=${afterBadModelPaths.revision} gen=${afterBadModelPaths.generation} models=${afterBadModelPaths.scene_summary.models}`,
+    );
+
+    // 240-byte boundary accepted; extension matching is case-insensitive.
+    const boundaryModelPath = `assets/${'a'.repeat(229)}.glb`; // 7 + 229 + 4 = 240 bytes
+    r = await applyOk([{ op: 'set', path: 'entities.hero_cube.model', value: { path: boundaryModelPath } }]);
+    scene = await getJson('/api/scene');
+    check(
+      'P2-2 model.path exactly 240 bytes accepted',
+      r.status === 200 && scene.scene.entities.hero_cube.model?.path === boundaryModelPath,
+      `bytes=${Buffer.byteLength(boundaryModelPath, 'utf8')} status=${r.status}`,
+    );
+    r = await applyOk([{ op: 'set', path: 'entities.hero_cube.model.path', value: 'assets/models/nx/TWIN_PUMP.GLTF' }]);
+    scene = await getJson('/api/scene');
+    check(
+      'P2-2 model.path extension is case-insensitive (.GLTF accepted)',
+      r.status === 200 && scene.scene.entities.hero_cube.model?.path === 'assets/models/nx/TWIN_PUMP.GLTF',
+      JSON.stringify(scene.scene.entities.hero_cube.model),
+    );
+
+    // E004 material reference (sub-path + whole object).
+    const beforeBadModelMaterial = await getJson('/api/state');
+    r = await request('POST', '/api/apply', {
+      expected_revision: rev,
+      expected_generation: gen,
+      ops: [{ op: 'set', path: 'entities.hero_cube.model.material', value: 'ghost' }],
+    });
+    check(
+      'P2-2 model.material unknown id -> 422 C_VALIDATION E004 at entities.<id>.model.material (sub-path)',
+      r.status === 422 &&
+        r.json?.code === 'C_VALIDATION' &&
+        r.json.details?.some((detail) => detail.code === 'E004' && detail.path === 'entities.hero_cube.model.material'),
+      `status=${r.status} code=${r.json?.code} details=${JSON.stringify(r.json?.details?.map((d) => `${d.code}:${d.path}`))}`,
+    );
+    r = await request('POST', '/api/apply', {
+      expected_revision: rev,
+      expected_generation: gen,
+      ops: [{ op: 'set', path: 'entities.hero_cube.model', value: { path: modelPath, material: 'ghost' } }],
+    });
+    check(
+      'P2-2 whole model object with unknown material -> 422 E004 at entities.<id>.model.material',
+      r.status === 422 &&
+        r.json?.code === 'C_VALIDATION' &&
+        r.json.details?.some((detail) => detail.code === 'E004' && detail.path === 'entities.hero_cube.model.material'),
+      `status=${r.status} code=${r.json?.code} details=${JSON.stringify(r.json?.details?.map((d) => `${d.code}:${d.path}`))}`,
+    );
+    const afterBadModelMaterial = await getJson('/api/state');
+    scene = await getJson('/api/scene');
+    check(
+      'P2-2 failed E004 validation rolls back (model/rev/gen/log/undo untouched)',
+      afterBadModelMaterial.revision === beforeBadModelMaterial.revision &&
+        afterBadModelMaterial.generation === beforeBadModelMaterial.generation &&
+        afterBadModelMaterial.log.length === beforeBadModelMaterial.log.length &&
+        afterBadModelMaterial.undo_depth === beforeBadModelMaterial.undo_depth &&
+        deepEq(scene.scene.entities.hero_cube.model, { path: 'assets/models/nx/TWIN_PUMP.GLTF' }),
+      `rev=${afterBadModelMaterial.revision} gen=${afterBadModelMaterial.generation} model=${JSON.stringify(scene.scene.entities.hero_cube?.model)}`,
+    );
+
+    // Strict JSON typing / unknown fields / required path -> C_DESERIALIZE via set.
+    const modelDeserializeCases = [
+      ['model = []', { op: 'set', path: 'entities.hero_cube.model', value: [] }, 'entities.hero_cube.model'],
+      ['model = string', { op: 'set', path: 'entities.hero_cube.model', value: modelPath }, 'entities.hero_cube.model'],
+      ['missing path', { op: 'set', path: 'entities.hero_cube.model', value: { material: 'steel' } }, 'entities.hero_cube.model'],
+      ['unknown field', { op: 'set', path: 'entities.hero_cube.model', value: { path: modelPath, shadow: true } }, 'entities.hero_cube.model'],
+      ['path wrong type', { op: 'set', path: 'entities.hero_cube.model', value: { path: 7 } }, 'entities.hero_cube.model'],
+      ['material wrong type', { op: 'set', path: 'entities.hero_cube.model', value: { path: modelPath, material: 7 } }, 'entities.hero_cube.model'],
+      ['cast_shadow wrong type', { op: 'set', path: 'entities.hero_cube.model', value: { path: modelPath, cast_shadow: 'yes' } }, 'entities.hero_cube.model'],
+      ['sub-path path null', { op: 'set', path: 'entities.hero_cube.model.path', value: null }, 'entities.hero_cube.model.path'],
+      ['sub-path material wrong type', { op: 'set', path: 'entities.hero_cube.model.material', value: 9 }, 'entities.hero_cube.model.material'],
+      ['sub-path cast_shadow wrong type', { op: 'set', path: 'entities.hero_cube.model.cast_shadow', value: 'no' }, 'entities.hero_cube.model.cast_shadow'],
+    ];
+    const beforeModelDeserialize = await getJson('/api/state');
+    let modelDeserializeOk = true;
+    const modelDeserializeInfo = [];
+    for (const [name, op, expectedPath] of modelDeserializeCases) {
+      const dr = await request('POST', '/api/apply', { expected_revision: rev, expected_generation: gen, ops: [op] });
+      const ok = dr.status === 422 && dr.json?.code === 'C_DESERIALIZE' && dr.json?.path === expectedPath;
+      if (!ok) {
+        modelDeserializeOk = false;
+        modelDeserializeInfo.push(`${name}:${dr.status}/${dr.json?.code}/${dr.json?.path}`);
+      }
+    }
+    check(
+      'P2-2 model strict JSON: wrong types/unknown fields/missing path -> 422 C_DESERIALIZE at the set path',
+      modelDeserializeOk,
+      modelDeserializeInfo.join(' | '),
+    );
+    const afterModelDeserialize = await getJson('/api/state');
+    check(
+      'P2-2 failed C_DESERIALIZE model sets leave rev/gen/log/undo/model untouched',
+      afterModelDeserialize.revision === beforeModelDeserialize.revision &&
+        afterModelDeserialize.generation === beforeModelDeserialize.generation &&
+        afterModelDeserialize.log.length === beforeModelDeserialize.log.length &&
+        afterModelDeserialize.undo_depth === beforeModelDeserialize.undo_depth,
+      `rev=${afterModelDeserialize.revision} gen=${afterModelDeserialize.generation}`,
+    );
+
+    // Unknown model sub-path / unknown entity -> C_PATH_NOT_FOUND.
+    r = await request('POST', '/api/apply', {
+      expected_revision: rev,
+      expected_generation: gen,
+      ops: [{ op: 'set', path: 'entities.hero_cube.model.shadow', value: true }],
+    });
+    check(
+      'P2-2 unknown model sub-path -> 422 C_PATH_NOT_FOUND',
+      r.status === 422 && r.json?.code === 'C_PATH_NOT_FOUND' && r.json?.path === 'entities.hero_cube.model.shadow',
+      `status=${r.status} code=${r.json?.code} path=${r.json?.path}`,
+    );
+    r = await request('POST', '/api/apply', {
+      expected_revision: rev,
+      expected_generation: gen,
+      ops: [{ op: 'set', path: 'entities.no_such_entity.model', value: { path: modelPath } }],
+    });
+    check(
+      'P2-2 set model on unknown entity -> 422 C_PATH_NOT_FOUND (set cannot create map entries)',
+      r.status === 422 && r.json?.code === 'C_PATH_NOT_FOUND' && r.json?.path === 'entities.no_such_entity.model',
+      `status=${r.status} code=${r.json?.code} path=${r.json?.path}`,
+    );
+
+    // Atomic rollback + op attribution for E004 / C_DESERIALIZE / E013.
+    const beforeModelAtomic = await getJson('/api/state');
+    r = await request('POST', '/api/apply', {
+      expected_revision: rev,
+      expected_generation: gen,
+      ops: [
+        { op: 'set', path: 'entities.hero_cube.model.path', value: modelPath },
+        { op: 'set', path: 'entities.hero_cube.model.material', value: 'ghost' },
+      ],
+    });
+    check(
+      'P2-2 model batch E004 failure at op_index=1 rolls back atomically (earlier path edit not kept)',
+      r.status === 422 &&
+        r.json?.code === 'C_VALIDATION' &&
+        r.json?.op_index === 1 &&
+        r.json.details?.some((detail) => detail.code === 'E004' && detail.path === 'entities.hero_cube.model.material'),
+      `status=${r.status} code=${r.json?.code} op=${r.json?.op_index}`,
+    );
+    r = await request('POST', '/api/apply', {
+      expected_revision: rev,
+      expected_generation: gen,
+      ops: [
+        { op: 'set', path: 'entities.hero_cube.model.path', value: modelPath },
+        { op: 'set', path: 'entities.hero_cube.model.cast_shadow', value: 'yes' },
+      ],
+    });
+    check(
+      'P2-2 model batch C_DESERIALIZE failure at op_index=1 rolls back atomically',
+      r.status === 422 &&
+        r.json?.code === 'C_DESERIALIZE' &&
+        r.json?.op_index === 1 &&
+        r.json?.path === 'entities.hero_cube.model.cast_shadow',
+      `status=${r.status} code=${r.json?.code} op=${r.json?.op_index} path=${r.json?.path}`,
+    );
+    r = await request('POST', '/api/apply', {
+      expected_revision: rev,
+      expected_generation: gen,
+      ops: [
+        { op: 'set', path: 'entities.hero_cube.model.path', value: modelPath },
+        { op: 'set', path: 'entities.hero_cube.model.path', value: 'assets/models/nx/bad.obj' },
+      ],
+    });
+    check(
+      'P2-2 model batch E013 failure at op_index=1 rolls back atomically',
+      r.status === 422 &&
+        r.json?.code === 'C_VALIDATION' &&
+        r.json?.op_index === 1 &&
+        r.json.details?.some((detail) => detail.code === 'E013' && detail.path === 'entities.hero_cube.model.path'),
+      `status=${r.status} code=${r.json?.code} op=${r.json?.op_index}`,
+    );
+    const afterModelAtomic = await getJson('/api/state');
+    scene = await getJson('/api/scene');
+    check(
+      'P2-2 failed model batches leave rev/gen/log/undo and the existing model untouched',
+      afterModelAtomic.revision === beforeModelAtomic.revision &&
+        afterModelAtomic.generation === beforeModelAtomic.generation &&
+        afterModelAtomic.log.length === beforeModelAtomic.log.length &&
+        afterModelAtomic.undo_depth === beforeModelAtomic.undo_depth &&
+        deepEq(scene.scene.entities.hero_cube.model, { path: 'assets/models/nx/TWIN_PUMP.GLTF' }),
+      `rev=${afterModelAtomic.revision} gen=${afterModelAtomic.generation} model=${JSON.stringify(scene.scene.entities.hero_cube?.model)}`,
+    );
+
+    // Sub-path on an absent model materializes ModelRenderer::default() (path "", cast_shadow true) first.
+    r = await applyOk([{ op: 'set', path: 'entities.hero_cube.model', value: null }]);
+    const beforeMaterialize = await getJson('/api/state');
+    r = await request('POST', '/api/apply', {
+      expected_revision: rev,
+      expected_generation: gen,
+      ops: [{ op: 'set', path: 'entities.hero_cube.model.material', value: 'steel' }],
+    });
+    check(
+      'P2-2 model sub-path on absent model materializes default -> 422 C_VALIDATION E013 at .path',
+      r.status === 422 &&
+        r.json?.code === 'C_VALIDATION' &&
+        r.json.details?.some((detail) => detail.code === 'E013' && detail.path === 'entities.hero_cube.model.path'),
+      `status=${r.status} code=${r.json?.code} details=${JSON.stringify(r.json?.details?.map((d) => `${d.code}:${d.path}`))}`,
+    );
+    r = await request('POST', '/api/apply', {
+      expected_revision: rev,
+      expected_generation: gen,
+      ops: [{ op: 'set', path: 'entities.hero_cube.model.cast_shadow', value: false }],
+    });
+    check(
+      'P2-2 model.cast_shadow sub-path on absent model also fails E013 at .path',
+      r.status === 422 &&
+        r.json?.code === 'C_VALIDATION' &&
+        r.json.details?.some((detail) => detail.code === 'E013' && detail.path === 'entities.hero_cube.model.path'),
+      `status=${r.status} code=${r.json?.code} details=${JSON.stringify(r.json?.details?.map((d) => `${d.code}:${d.path}`))}`,
+    );
+    r = await request('POST', '/api/apply', {
+      expected_revision: rev,
+      expected_generation: gen,
+      ops: [{ op: 'set', path: 'entities.hero_cube.model.material', value: 'ghost' }],
+    });
+    check(
+      'P2-2 materializing absent model with unknown material reports E013 (.path) and E004 (.material) together',
+      r.status === 422 &&
+        r.json?.code === 'C_VALIDATION' &&
+        r.json.details?.some((detail) => detail.code === 'E013' && detail.path === 'entities.hero_cube.model.path') &&
+        r.json.details?.some((detail) => detail.code === 'E004' && detail.path === 'entities.hero_cube.model.material'),
+      `status=${r.status} code=${r.json?.code} details=${JSON.stringify(r.json?.details?.map((d) => `${d.code}:${d.path}`))}`,
+    );
+    const afterMaterialize = await getJson('/api/state');
+    scene = await getJson('/api/scene');
+    check(
+      'P2-2 failed default materialization leaves no model and rev/gen/log untouched',
+      afterMaterialize.revision === beforeMaterialize.revision &&
+        afterMaterialize.generation === beforeMaterialize.generation &&
+        afterMaterialize.log.length === beforeMaterialize.log.length &&
+        !Object.hasOwn(scene.scene.entities.hero_cube, 'model'),
+      `rev=${afterMaterialize.revision} gen=${afterMaterialize.generation} has=${Object.hasOwn(scene.scene.entities.hero_cube, 'model')}`,
+    );
+    r = await applyOk([
+      { op: 'set', path: 'entities.hero_cube.model.path', value: modelPath },
+      { op: 'set', path: 'entities.hero_cube.model.cast_shadow', value: false },
+    ]);
+    scene = await getJson('/api/scene');
+    check(
+      'P2-2 model sub-paths materialize defaults then apply path + cast_shadow in one batch',
+      r.status === 200 && deepEq(scene.scene.entities.hero_cube.model, { path: modelPath, cast_shadow: false }),
+      JSON.stringify(scene.scene.entities.hero_cube.model),
+    );
+
+    // spawn accepts entity.model through the Entity schema.
+    r = await applyOk([
+      {
+        op: 'spawn',
+        id: 'model_pump',
+        entity: {
+          name: 'Pump',
+          mesh: { primitive: 'cube', material: 'amber_metal' },
+          model: { path: modelPath, material: 'steel', cast_shadow: true },
+        },
+      },
+    ]);
+    scene = await getJson('/api/scene');
+    state = await getJson('/api/state');
+    check(
+      'P2-2 spawn entity with model accepted: material kept, cast_shadow=true omitted; summary lists both models',
+      r.status === 200 &&
+        r.json.outcome.diff.added_entities.includes('model_pump') &&
+        deepEq(scene.scene.entities.model_pump.model, { path: modelPath, material: 'steel' }) &&
+        scene.scene.entities.model_pump.mesh?.primitive === 'cube' &&
+        state.scene_summary.models === 2 &&
+        state.scene_summary.model_entities.includes('hero_cube') &&
+        state.scene_summary.model_entities.includes('model_pump') &&
+        state.scene_summary.model_entities.length === 2,
+      `model=${JSON.stringify(scene.scene.entities.model_pump?.model)} summary=${JSON.stringify({ models: state.scene_summary.models, ids: state.scene_summary.model_entities })}`,
+    );
+
+    const beforeSpawnModelErrors = await getJson('/api/state');
+    const badSpawnModels = [
+      ['array', []],
+      ['missing path', {}],
+      ['path wrong type', { path: 1 }],
+      ['material wrong type', { path: modelPath, material: 1 }],
+      ['cast_shadow wrong type', { path: modelPath, cast_shadow: 'yes' }],
+      ['unknown field', { path: modelPath, extra: true }],
+    ];
+    let spawnParseOk = true;
+    const spawnParseInfo = [];
+    for (const [name, modelValue] of badSpawnModels) {
+      const spr = await request('POST', '/api/apply', {
+        expected_revision: rev,
+        expected_generation: gen,
+        ops: [{ op: 'spawn', id: 'bad_model_spawn', entity: { name: 'Bad', model: modelValue } }],
+      });
+      const ok = spr.status === 400 && spr.json?.code === 'C_PARSE' && spr.json?.op_index === 0;
+      if (!ok) {
+        spawnParseOk = false;
+        spawnParseInfo.push(`${name}:${spr.status}/${spr.json?.code}/op=${spr.json?.op_index}`);
+      }
+    }
+    check(
+      'P2-2 spawn with malformed entity.model -> 400 C_PARSE at parse time (arrays/missing path/wrong types/unknown fields)',
+      spawnParseOk,
+      spawnParseInfo.join(' | '),
+    );
+    r = await request('POST', '/api/apply', {
+      expected_revision: rev,
+      expected_generation: gen,
+      ops: [{ op: 'spawn', id: 'bad_model_spawn', entity: { name: 'Bad', model: { path: 'models/bad.glb' } } }],
+    });
+    check(
+      'P2-2 spawn with invalid model.path -> 422 C_VALIDATION E013',
+      r.status === 422 &&
+        r.json?.code === 'C_VALIDATION' &&
+        r.json.details?.some((detail) => detail.code === 'E013' && detail.path === 'entities.bad_model_spawn.model.path'),
+      `status=${r.status} code=${r.json?.code}`,
+    );
+    r = await request('POST', '/api/apply', {
+      expected_revision: rev,
+      expected_generation: gen,
+      ops: [{ op: 'spawn', id: 'bad_model_spawn', entity: { name: 'Bad', model: { path: modelPath, material: 'ghost' } } }],
+    });
+    check(
+      'P2-2 spawn with unknown model material -> 422 C_VALIDATION E004',
+      r.status === 422 &&
+        r.json?.code === 'C_VALIDATION' &&
+        r.json.details?.some((detail) => detail.code === 'E004' && detail.path === 'entities.bad_model_spawn.model.material'),
+      `status=${r.status} code=${r.json?.code}`,
+    );
+    const afterSpawnModelErrors = await getJson('/api/state');
+    scene = await getJson('/api/scene');
+    check(
+      'P2-2 failed spawn model cases leave rev/gen/log and scene entities untouched',
+      afterSpawnModelErrors.revision === beforeSpawnModelErrors.revision &&
+        afterSpawnModelErrors.generation === beforeSpawnModelErrors.generation &&
+        afterSpawnModelErrors.log.length === beforeSpawnModelErrors.log.length &&
+        !Object.hasOwn(scene.scene.entities, 'bad_model_spawn'),
+      `rev=${afterSpawnModelErrors.revision} gen=${afterSpawnModelErrors.generation}`,
+    );
+
+    // Cleanup: null removal + delete the spawned model entity.
+    r = await applyOk([
+      { op: 'set', path: 'entities.hero_cube.model', value: null },
+      { op: 'delete', id: 'model_pump' },
+    ]);
+    scene = await getJson('/api/scene');
+    state = await getJson('/api/state');
+    check(
+      'P2-2 model cleanup: null removal + delete model entity; summary models=0, model_entities=[]',
+      r.status === 200 &&
+        !Object.hasOwn(scene.scene.entities.hero_cube, 'model') &&
+        !Object.hasOwn(scene.scene.entities, 'model_pump') &&
+        state.scene_summary.models === 0 &&
+        deepEq(state.scene_summary.model_entities, []),
+      `models=${state.scene_summary.models} ids=${JSON.stringify(state.scene_summary.model_entities)}`,
+    );
+
+    // ── P. P2-2 scene-material image textures (RFC-0011): E013/E008/set/spawn ─
+    const TEXTURE_FIELDS = [
+      'base_color_texture',
+      'metallic_roughness_texture',
+      'normal_texture',
+      'occlusion_texture',
+      'emissive_texture',
+    ];
+    const textureScreen = 'assets/textures/nx/twin_telemetry_screen.png';
+    const textureBrdf = 'assets/textures/nx/twin_brdf.png';
+    const textureNormal = 'assets/textures/nx/twin_normal.JPG';
+    const textureAo = 'assets/textures/nx/twin_ao.jpeg';
+    const textureEmissive = 'assets/textures/nx/twin_emissive.PNG';
+    const textureMissing = 'assets/textures/nx/not_on_disk_but_syntactically_valid.png';
+
+    scene = await getJson('/api/scene');
+    check(
+      'P2-2 texture baseline: no material carries texture fields; steel/red_metal have no pattern, ground keeps grid',
+      Object.values(scene.scene.materials).every((material) => TEXTURE_FIELDS.every((field) => !Object.hasOwn(material, field))) &&
+        !Object.hasOwn(scene.scene.materials.steel, 'pattern') &&
+        !Object.hasOwn(scene.scene.materials.red_metal, 'pattern') &&
+        scene.scene.materials.ground?.pattern?.kind === 'grid',
+      `materials=${Object.keys(scene.scene.materials).join(',')}`,
+    );
+
+    // Set all five fields on `steel` (absent before). Path validation is pure
+    // data validation, so a syntactically valid path need not exist on disk.
+    const textureAssignments = [
+      ['base_color_texture', textureMissing],
+      ['metallic_roughness_texture', textureBrdf],
+      ['normal_texture', textureNormal],
+      ['occlusion_texture', textureAo],
+      ['emissive_texture', textureEmissive],
+    ];
+    r = await applyOk(
+      textureAssignments.map(([field, value]) => ({ op: 'set', path: `materials.steel.${field}`, value })),
+    );
+    scene = await getJson('/api/scene');
+    check(
+      'P2-2 set all five materials.<id>.<field> paths on absent fields accepted (changed_materials steel)',
+      r.status === 200 &&
+        textureAssignments.every(([field, value]) => scene.scene.materials.steel?.[field] === value) &&
+        r.json.outcome.diff.changed_materials.includes('steel') &&
+        r.json.outcome.diff.added_materials.length === 0,
+      `status=${r.status} steel=${JSON.stringify(scene.scene.materials.steel)}`,
+    );
+    check(
+      'P2-2 texture paths are pure syntax: missing file accepted; .PNG/.JPG/.JPEG extensions case-insensitive',
+      r.status === 200 &&
+        scene.scene.materials.steel.base_color_texture === textureMissing &&
+        scene.scene.materials.steel.normal_texture === textureNormal &&
+        scene.scene.materials.steel.occlusion_texture === textureAo &&
+        scene.scene.materials.steel.emissive_texture === textureEmissive,
+      `base_color_texture=${scene.scene.materials.steel.base_color_texture}`,
+    );
+
+    // 240 UTF-8 bytes is the inclusive boundary.
+    const boundaryTexturePath = `assets/${'t'.repeat(229)}.png`;
+    check(
+      'P2-2 texture boundary path is exactly 240 UTF-8 bytes',
+      Buffer.byteLength(boundaryTexturePath, 'utf8') === 240,
+      `bytes=${Buffer.byteLength(boundaryTexturePath, 'utf8')}`,
+    );
+    r = await applyOk([{ op: 'set', path: 'materials.red_metal.normal_texture', value: boundaryTexturePath }]);
+    scene = await getJson('/api/scene');
+    check(
+      'P2-2 240-byte texture path accepted at max boundary',
+      r.status === 200 && scene.scene.materials.red_metal.normal_texture === boundaryTexturePath,
+      `status=${r.status}`,
+    );
+
+    // null clears an Optional<String> field (omitted from JSON again).
+    r = await applyOk([{ op: 'set', path: 'materials.steel.occlusion_texture', value: null }]);
+    scene = await getJson('/api/scene');
+    check(
+      'P2-2 set materials.<id>.<field> null clears the field (omitted), other textures kept',
+      r.status === 200 &&
+        !Object.hasOwn(scene.scene.materials.steel, 'occlusion_texture') &&
+        scene.scene.materials.steel.base_color_texture === textureMissing &&
+        scene.scene.materials.steel.emissive_texture === textureEmissive,
+      JSON.stringify(scene.scene.materials.steel),
+    );
+
+    // Non-base maps are allowed alongside `pattern`; only base_color_texture conflicts.
+    r = await applyOk([
+      { op: 'set', path: 'materials.ground.metallic_roughness_texture', value: textureBrdf },
+      { op: 'set', path: 'materials.ground.normal_texture', value: textureNormal },
+    ]);
+    scene = await getJson('/api/scene');
+    check(
+      'P2-2 non-base textures coexist with material.pattern (ground keeps grid pattern)',
+      r.status === 200 &&
+        scene.scene.materials.ground.pattern?.kind === 'grid' &&
+        scene.scene.materials.ground.metallic_roughness_texture === textureBrdf &&
+        scene.scene.materials.ground.normal_texture === textureNormal,
+      JSON.stringify(scene.scene.materials.ground),
+    );
+
+    // pattern + base_color_texture conflict, pattern edited first: E008 is
+    // attributed to the base_color_texture op and everything rolls back.
+    const beforeConflict = await getJson('/api/state');
+    r = await request('POST', '/api/apply', {
+      expected_revision: rev,
+      expected_generation: gen,
+      ops: [
+        {
+          op: 'set',
+          path: 'materials.red_metal.pattern',
+          value: { kind: 'checker', color_a: [0, 0, 0, 1], color_b: [1, 1, 1, 1], scale: 4 },
+        },
+        { op: 'set', path: 'materials.red_metal.base_color_texture', value: textureScreen },
+      ],
+    });
+    scene = await getJson('/api/scene');
+    check(
+      'P2-2 pattern + base_color_texture conflict -> 422 C_VALIDATION E008 at materials.<id>.base_color_texture (op_index=1)',
+      r.status === 422 &&
+        r.json?.code === 'C_VALIDATION' &&
+        r.json?.path === 'materials.red_metal.base_color_texture' &&
+        r.json?.op_index === 1 &&
+        Array.isArray(r.json?.details) &&
+        r.json.details.some(
+          (detail) =>
+            detail.code === 'E008' &&
+            detail.path === 'materials.red_metal.base_color_texture' &&
+            detail.op_index === 1,
+        ),
+      `status=${r.status} code=${r.json?.code} path=${r.json?.path} op=${r.json?.op_index} details=${JSON.stringify(r.json?.details)}`,
+    );
+    const afterConflict = await getJson('/api/state');
+    check(
+      'P2-2 conflict rollback: rev/gen/log/undo and materials unchanged (no pattern/base_color_texture)',
+      afterConflict.revision === beforeConflict.revision &&
+        afterConflict.generation === beforeConflict.generation &&
+        afterConflict.log.length === beforeConflict.log.length &&
+        afterConflict.undo_depth === beforeConflict.undo_depth &&
+        !Object.hasOwn(scene.scene.materials.red_metal, 'pattern') &&
+        !Object.hasOwn(scene.scene.materials.red_metal, 'base_color_texture') &&
+        scene.scene.materials.red_metal.normal_texture === boundaryTexturePath,
+      `rev=${afterConflict.revision}/${beforeConflict.revision} gen=${afterConflict.generation}/${beforeConflict.generation}`,
+    );
+
+    // Reverse order: base_color_texture exists, pattern edited last — same E008
+    // path, attributed to the pattern op, and pattern is not stored.
+    r = await applyOk([{ op: 'set', path: 'materials.red_metal.base_color_texture', value: textureScreen }]);
+    scene = await getJson('/api/scene');
+    check(
+      'P2-2 red_metal.base_color_texture set while no pattern accepted',
+      r.status === 200 &&
+        scene.scene.materials.red_metal.base_color_texture === textureScreen &&
+        !Object.hasOwn(scene.scene.materials.red_metal, 'pattern'),
+      JSON.stringify(scene.scene.materials.red_metal),
+    );
+    const beforeReverseConflict = await getJson('/api/state');
+    r = await request('POST', '/api/apply', {
+      expected_revision: rev,
+      expected_generation: gen,
+      ops: [
+        {
+          op: 'set',
+          path: 'materials.red_metal.pattern',
+          value: { kind: 'dots', color_a: [0, 0, 0, 1], color_b: [1, 1, 1, 1], scale: 6 },
+        },
+      ],
+    });
+    scene = await getJson('/api/scene');
+    const afterReverseConflict = await getJson('/api/state');
+    check(
+      'P2-2 pattern edited last still reports E008 at materials.<id>.base_color_texture (op_index=0), pattern not stored',
+      r.status === 422 &&
+        r.json?.code === 'C_VALIDATION' &&
+        r.json?.path === 'materials.red_metal.base_color_texture' &&
+        r.json?.op_index === 0 &&
+        r.json?.details?.some(
+          (detail) =>
+            detail.code === 'E008' &&
+            detail.path === 'materials.red_metal.base_color_texture' &&
+            detail.op_index === 0,
+        ) &&
+        !Object.hasOwn(scene.scene.materials.red_metal, 'pattern') &&
+        scene.scene.materials.red_metal.base_color_texture === textureScreen &&
+        afterReverseConflict.revision === beforeReverseConflict.revision &&
+        afterReverseConflict.generation === beforeReverseConflict.generation &&
+        afterReverseConflict.log.length === beforeReverseConflict.log.length,
+      `status=${r.status} code=${r.json?.code} path=${r.json?.path} op=${r.json?.op_index} details=${JSON.stringify(r.json?.details)}`,
+    );
+
+    // Removing either side in the same atomic batch resolves the conflict.
+    r = await applyOk([
+      {
+        op: 'set',
+        path: 'materials.red_metal.pattern',
+        value: { kind: 'stripes', color_a: [0, 0, 0, 1], color_b: [1, 1, 1, 1], scale: 5 },
+      },
+      { op: 'set', path: 'materials.red_metal.base_color_texture', value: null },
+    ]);
+    scene = await getJson('/api/scene');
+    check(
+      'P2-2 atomic conflict resolution: add pattern + clear base_color_texture in one batch accepted',
+      r.status === 200 &&
+        scene.scene.materials.red_metal.pattern?.kind === 'stripes' &&
+        !Object.hasOwn(scene.scene.materials.red_metal, 'base_color_texture'),
+      JSON.stringify(scene.scene.materials.red_metal),
+    );
+    r = await applyOk([
+      { op: 'set', path: 'materials.red_metal.base_color_texture', value: textureScreen },
+      { op: 'set', path: 'materials.red_metal.pattern', value: null },
+    ]);
+    scene = await getJson('/api/scene');
+    check(
+      'P2-2 atomic conflict resolution: add base_color_texture + clear pattern in one batch accepted',
+      r.status === 200 &&
+        scene.scene.materials.red_metal.base_color_texture === textureScreen &&
+        !Object.hasOwn(scene.scene.materials.red_metal, 'pattern'),
+      JSON.stringify(scene.scene.materials.red_metal),
+    );
+
+    // Invalid path matrix: one assertion over E013 + exact field paths, one over
+    // the untouched state afterwards.
+    const invalidTextureCases = [
+      ['no assets/ prefix', 'materials.amber_metal.occlusion_texture', 'textures/nx/a.png'],
+      ['empty string', 'materials.amber_metal.occlusion_texture', ''],
+      ['backslash', 'materials.amber_metal.occlusion_texture', 'assets\\textures\\a.png'],
+      ['colon', 'materials.amber_metal.occlusion_texture', 'assets/textures/a:b.png'],
+      ['leading slash', 'materials.amber_metal.occlusion_texture', '/assets/textures/a.png'],
+      ['dot-dot traversal', 'materials.amber_metal.occlusion_texture', 'assets/../textures/a.png'],
+      ['dot segment', 'materials.amber_metal.occlusion_texture', 'assets/./textures/a.png'],
+      ['empty segment', 'materials.amber_metal.occlusion_texture', 'assets//textures/a.png'],
+      ['unsupported .webp', 'materials.amber_metal.occlusion_texture', 'assets/textures/a.webp'],
+      ['unsupported .bmp', 'materials.amber_metal.occlusion_texture', 'assets/textures/a.bmp'],
+      ['extension .png.txt', 'materials.amber_metal.occlusion_texture', 'assets/textures/a.png.txt'],
+      ['no extension', 'materials.amber_metal.occlusion_texture', 'assets/textures/a'],
+      ['241 UTF-8 bytes', 'materials.amber_metal.occlusion_texture', `assets/${'t'.repeat(230)}.png`],
+      ['multi-byte >240 bytes', 'materials.amber_metal.occlusion_texture', `assets/${'图'.repeat(78)}.png`],
+      ['base_color_texture invalid (no pattern, still E013)', 'materials.amber_metal.base_color_texture', 'assets/textures/a.gif'],
+    ];
+    const beforeInvalidPaths = await getJson('/api/state');
+    let invalidPathsOk = true;
+    const invalidPathsInfo = [];
+    for (const [name, path, value] of invalidTextureCases) {
+      const br = await request('POST', '/api/apply', {
+        expected_revision: rev,
+        expected_generation: gen,
+        ops: [{ op: 'set', path, value }],
+      });
+      const ok =
+        br.status === 422 &&
+        br.json?.code === 'C_VALIDATION' &&
+        br.json?.path === path &&
+        br.json?.op_index === 0 &&
+        Array.isArray(br.json?.details) &&
+        br.json.details.some((detail) => detail.code === 'E013' && detail.path === path && detail.op_index === 0);
+      if (!ok) {
+        invalidPathsOk = false;
+        invalidPathsInfo.push(
+          `${name}:${br.status}/${br.json?.code}/${br.json?.path}/${JSON.stringify(br.json?.details?.map((detail) => [detail.code, detail.path]))}`,
+        );
+      }
+    }
+    const afterInvalidPaths = await getJson('/api/state');
+    scene = await getJson('/api/scene');
+    check(
+      'P2-2 invalid texture path matrix -> 422 C_VALIDATION E013 at materials.<id>.<field> (prefix/empty/backslash/colon/slash/traversal/segments/extension/length)',
+      invalidPathsOk,
+      invalidPathsInfo.join(' | '),
+    );
+    check(
+      'P2-2 invalid paths leave rev/gen/log/scene untouched and never create the texture field',
+      afterInvalidPaths.revision === beforeInvalidPaths.revision &&
+        afterInvalidPaths.generation === beforeInvalidPaths.generation &&
+        afterInvalidPaths.log.length === beforeInvalidPaths.log.length &&
+        !Object.hasOwn(scene.scene.materials.amber_metal, 'occlusion_texture') &&
+        !Object.hasOwn(scene.scene.materials.amber_metal, 'base_color_texture'),
+      `rev=${afterInvalidPaths.revision} gen=${afterInvalidPaths.generation}`,
+    );
+
+    // Atomic rollback: a valid op before the invalid texture must not stick.
+    const beforeTextureRollback = await getJson('/api/state');
+    const beforeTextureRollbackScene = await getJson('/api/scene');
+    r = await request('POST', '/api/apply', {
+      expected_revision: rev,
+      expected_generation: gen,
+      ops: [
+        { op: 'set', path: 'materials.amber_metal.metallic', value: 0.42 },
+        { op: 'set', path: 'materials.amber_metal.occlusion_texture', value: 'assets/../escape.png' },
+      ],
+    });
+    const afterTextureRollback = await getJson('/api/state');
+    scene = await getJson('/api/scene');
+    check(
+      'P2-2 invalid texture after valid metallic op -> 422 op_index=1 E013; atomic rollback of metallic/rev/gen/log',
+      r.status === 422 &&
+        r.json?.code === 'C_VALIDATION' &&
+        r.json?.op_index === 1 &&
+        r.json?.details?.some(
+          (detail) =>
+            detail.code === 'E013' &&
+            detail.path === 'materials.amber_metal.occlusion_texture' &&
+            detail.op_index === 1,
+        ) &&
+        scene.scene.materials.amber_metal.metallic === beforeTextureRollbackScene.scene.materials.amber_metal.metallic &&
+        afterTextureRollback.revision === beforeTextureRollback.revision &&
+        afterTextureRollback.generation === beforeTextureRollback.generation &&
+        afterTextureRollback.log.length === beforeTextureRollback.log.length,
+      `status=${r.status} op=${r.json?.op_index} metallic=${scene.scene.materials.amber_metal.metallic}`,
+    );
+    r = await request('POST', '/api/apply', {
+      expected_revision: rev,
+      expected_generation: gen,
+      ops: [
+        { op: 'set', path: 'materials.steel.normal_texture', value: 'assets/textures/nx/replacement.png' },
+        { op: 'set', path: 'materials.steel.base_color_texture', value: 'bad.png' },
+      ],
+    });
+    scene = await getJson('/api/scene');
+    check(
+      'P2-2 valid texture + later invalid texture in one batch -> 422; earlier valid texture write rolled back',
+      r.status === 422 &&
+        r.json?.op_index === 1 &&
+        scene.scene.materials.steel.normal_texture === textureNormal &&
+        scene.scene.materials.steel.base_color_texture === textureMissing,
+      `status=${r.status} normal=${scene.scene.materials.steel.normal_texture}`,
+    );
+
+    // Strict JSON typing: only string/null are valid texture values.
+    const textureTypeCases = [
+      ['number', { op: 'set', path: 'materials.amber_metal.normal_texture', value: 42 }, 'materials.amber_metal.normal_texture'],
+      ['boolean', { op: 'set', path: 'materials.amber_metal.normal_texture', value: true }, 'materials.amber_metal.normal_texture'],
+      ['array', { op: 'set', path: 'materials.amber_metal.normal_texture', value: ['assets/a.png'] }, 'materials.amber_metal.normal_texture'],
+      ['object', { op: 'set', path: 'materials.amber_metal.normal_texture', value: { path: 'assets/a.png' } }, 'materials.amber_metal.normal_texture'],
+      ['whole material = string', { op: 'set', path: 'materials.amber_metal', value: 'not-an-object' }, 'materials.amber_metal'],
+      ['whole material = null', { op: 'set', path: 'materials.amber_metal', value: null }, 'materials.amber_metal'],
+      ['whole materials = array', { op: 'set', path: 'materials', value: [] }, 'materials'],
+      ['whole materials = null', { op: 'set', path: 'materials', value: null }, 'materials'],
+    ];
+    const beforeTextureTypes = await getJson('/api/state');
+    let textureTypesOk = true;
+    const textureTypesInfo = [];
+    for (const [name, op, path] of textureTypeCases) {
+      const br = await request('POST', '/api/apply', {
+        expected_revision: rev,
+        expected_generation: gen,
+        ops: [op],
+      });
+      const ok = br.status === 422 && br.json?.code === 'C_DESERIALIZE' && br.json?.path === path && br.json?.op_index === 0;
+      if (!ok) {
+        textureTypesOk = false;
+        textureTypesInfo.push(`${name}:${br.status}/${br.json?.code}/${br.json?.path}`);
+      }
+    }
+    const afterTextureTypes = await getJson('/api/state');
+    check(
+      'P2-2 strict texture/material types -> 422 C_DESERIALIZE with exact set path',
+      textureTypesOk,
+      textureTypesInfo.join(' | '),
+    );
+    check(
+      'P2-2 failed deserializations leave rev/gen/log/undo untouched',
+      afterTextureTypes.revision === beforeTextureTypes.revision &&
+        afterTextureTypes.generation === beforeTextureTypes.generation &&
+        afterTextureTypes.log.length === beforeTextureTypes.log.length &&
+        afterTextureTypes.undo_depth === beforeTextureTypes.undo_depth,
+      `rev=${afterTextureTypes.revision} gen=${afterTextureTypes.generation}`,
+    );
+    r = await request('POST', '/api/apply', {
+      expected_revision: rev,
+      expected_generation: gen,
+      ops: [
+        {
+          op: 'set',
+          path: 'materials',
+          value: {
+            ...scene.scene.materials,
+            amber_metal: { ...scene.scene.materials.amber_metal, normal_texture: 7 },
+          },
+        },
+      ],
+    });
+    check(
+      'P2-2 whole materials map with non-string texture -> 422 C_DESERIALIZE at materials',
+      r.status === 422 && r.json?.code === 'C_DESERIALIZE' && r.json?.path === 'materials' && r.json?.op_index === 0,
+      `status=${r.status} code=${r.json?.code} path=${r.json?.path}`,
+    );
+
+    // Schema-aware path errors + set_material does not accept texture fields.
+    const beforeTexturePaths = await getJson('/api/state');
+    r = await request('POST', '/api/apply', {
+      expected_revision: rev,
+      expected_generation: gen,
+      ops: [{ op: 'set', path: 'materials.ghost_texture.base_color_texture', value: textureScreen }],
+    });
+    check(
+      'P2-2 set texture on unknown material -> 422 C_PATH_NOT_FOUND (set cannot create map entries)',
+      r.status === 422 &&
+        r.json?.code === 'C_PATH_NOT_FOUND' &&
+        r.json?.path === 'materials.ghost_texture.base_color_texture' &&
+        r.json?.op_index === 0,
+      `status=${r.status} code=${r.json?.code} path=${r.json?.path}`,
+    );
+    r = await request('POST', '/api/apply', {
+      expected_revision: rev,
+      expected_generation: gen,
+      ops: [{ op: 'set', path: 'materials.steel.normal_texture.deeper', value: 'x' }],
+    });
+    check(
+      'P2-2 texture scalar deeper sub-path -> 422 C_PATH_NOT_FOUND',
+      r.status === 422 && r.json?.code === 'C_PATH_NOT_FOUND' && r.json?.path === 'materials.steel.normal_texture.deeper',
+      `status=${r.status} code=${r.json?.code} path=${r.json?.path}`,
+    );
+    r = await request('POST', '/api/apply', {
+      expected_revision: rev,
+      expected_generation: gen,
+      ops: [{ op: 'set_material', material: 'steel', base_color_texture: textureScreen }],
+    });
+    check(
+      'P2-2 set_material does not accept texture fields -> 400 C_PARSE (textures use set)',
+      r.status === 400 && r.json?.code === 'C_PARSE',
+      `status=${r.status} code=${r.json?.code}`,
+    );
+    const afterTexturePaths = await getJson('/api/state');
+    check(
+      'P2-2 failed texture path operations leave rev/gen/log untouched',
+      afterTexturePaths.revision === beforeTexturePaths.revision &&
+        afterTexturePaths.generation === beforeTexturePaths.generation &&
+        afterTexturePaths.log.length === beforeTexturePaths.log.length,
+      `rev=${afterTexturePaths.revision} gen=${afterTexturePaths.generation}`,
+    );
+
+    // Whole material set: string textures kept, null texture omitted.
+    scene = await getJson('/api/scene');
+    r = await applyOk([
+      {
+        op: 'set',
+        path: 'materials.amber_metal',
+        value: {
+          base_color: [0.85, 0.55, 0.2, 1],
+          metallic: 0.6,
+          roughness: 0.35,
+          emissive: [0, 0, 0],
+          base_color_texture: textureScreen,
+          normal_texture: null,
+          emissive_texture: textureEmissive,
+        },
+      },
+    ]);
+    scene = await getJson('/api/scene');
+    check(
+      'P2-2 whole material set normalizes textures: strings kept, null omitted (base_color_texture/emissive_texture; no normal_texture key)',
+      r.status === 200 &&
+        scene.scene.materials.amber_metal.base_color_texture === textureScreen &&
+        scene.scene.materials.amber_metal.emissive_texture === textureEmissive &&
+        !Object.hasOwn(scene.scene.materials.amber_metal, 'normal_texture') &&
+        r.json.outcome.diff.changed_materials.includes('amber_metal'),
+      JSON.stringify(scene.scene.materials.amber_metal),
+    );
+
+    // Whole material set failure modes: E013, E008, C_DESERIALIZE — all atomic.
+    const amberGood = JSON.parse(JSON.stringify(scene.scene.materials.amber_metal));
+    const beforeWholeMaterialErrors = await getJson('/api/state');
+    r = await request('POST', '/api/apply', {
+      expected_revision: rev,
+      expected_generation: gen,
+      ops: [{ op: 'set', path: 'materials.amber_metal', value: { ...amberGood, base_color_texture: 'assets/../bad.png' } }],
+    });
+    check(
+      'P2-2 whole material set with invalid texture path -> 422 E013 at materials.<id>.<field>',
+      r.status === 422 &&
+        r.json?.code === 'C_VALIDATION' &&
+        r.json?.path === 'materials.amber_metal.base_color_texture' &&
+        r.json?.details?.some(
+          (detail) => detail.code === 'E013' && detail.path === 'materials.amber_metal.base_color_texture',
+        ),
+      `status=${r.status} code=${r.json?.code} path=${r.json?.path}`,
+    );
+    r = await request('POST', '/api/apply', {
+      expected_revision: rev,
+      expected_generation: gen,
+      ops: [
+        {
+          op: 'set',
+          path: 'materials.amber_metal',
+          value: {
+            ...amberGood,
+            pattern: { kind: 'checker', color_a: [0, 0, 0, 1], color_b: [1, 1, 1, 1], scale: 4 },
+          },
+        },
+      ],
+    });
+    check(
+      'P2-2 whole material set with pattern + base_color_texture -> 422 E008 at materials.<id>.base_color_texture',
+      r.status === 422 &&
+        r.json?.code === 'C_VALIDATION' &&
+        r.json?.path === 'materials.amber_metal.base_color_texture' &&
+        r.json?.details?.some(
+          (detail) => detail.code === 'E008' && detail.path === 'materials.amber_metal.base_color_texture',
+        ),
+      `status=${r.status} code=${r.json?.code} path=${r.json?.path}`,
+    );
+    r = await request('POST', '/api/apply', {
+      expected_revision: rev,
+      expected_generation: gen,
+      ops: [{ op: 'set', path: 'materials.amber_metal', value: { ...amberGood, normal_texture: 5 } }],
+    });
+    check(
+      'P2-2 whole material set with non-string texture -> 422 C_DESERIALIZE at materials.<id>',
+      r.status === 422 && r.json?.code === 'C_DESERIALIZE' && r.json?.path === 'materials.amber_metal',
+      `status=${r.status} code=${r.json?.code} path=${r.json?.path}`,
+    );
+    const afterWholeMaterialErrors = await getJson('/api/state');
+    scene = await getJson('/api/scene');
+    check(
+      'P2-2 failed whole-material sets leave rev/gen/log and material untouched',
+      afterWholeMaterialErrors.revision === beforeWholeMaterialErrors.revision &&
+        afterWholeMaterialErrors.generation === beforeWholeMaterialErrors.generation &&
+        afterWholeMaterialErrors.log.length === beforeWholeMaterialErrors.log.length &&
+        deepEq(scene.scene.materials.amber_metal, amberGood) &&
+        !Object.hasOwn(scene.scene.materials.amber_metal, 'pattern'),
+      `rev=${afterWholeMaterialErrors.revision} gen=${afterWholeMaterialErrors.generation}`,
+    );
+
+    // Whole materials map + spawn: the new material keeps both textures, null is
+    // omitted, and both mesh-material and model-material spawns validate.
+    const materialsMap = { ...scene.scene.materials };
+    materialsMap.sign_textured = {
+      base_color: [1, 1, 1, 1],
+      metallic: 0,
+      roughness: 0.45,
+      emissive: [1, 1, 1],
+      base_color_texture: textureScreen,
+      emissive_texture: textureScreen,
+      occlusion_texture: null,
+    };
+    r = await applyOk([
+      { op: 'set', path: 'materials', value: materialsMap },
+      {
+        op: 'spawn',
+        id: 'sign_textured',
+        entity: {
+          name: 'Textured Sign',
+          tags: ['texture'],
+          mesh: { primitive: 'plane', material: 'sign_textured', cast_shadow: false },
+          transform: { translation: [0, 1.2, 0] },
+        },
+      },
+      {
+        op: 'spawn',
+        id: 'sign_model',
+        entity: {
+          name: 'Textured Model',
+          model: { path: modelPath, material: 'sign_textured' },
+          transform: { translation: [1.8, 0.5, 0] },
+        },
+      },
+    ]);
+    scene = await getJson('/api/scene');
+    state = await getJson('/api/state');
+    check(
+      'P2-2 whole materials map + spawn with textured material accepted (mesh + model override; new material + entities)',
+      r.status === 200 &&
+        r.json.outcome.diff.added_materials.includes('sign_textured') &&
+        r.json.outcome.diff.added_entities.includes('sign_textured') &&
+        r.json.outcome.diff.added_entities.includes('sign_model') &&
+        scene.scene.materials.sign_textured.base_color_texture === textureScreen &&
+        scene.scene.materials.sign_textured.emissive_texture === textureScreen &&
+        !Object.hasOwn(scene.scene.materials.sign_textured, 'occlusion_texture') &&
+        scene.scene.entities.sign_textured.mesh.material === 'sign_textured' &&
+        scene.scene.entities.sign_model.model.material === 'sign_textured',
+      `status=${r.status} material=${JSON.stringify(scene.scene.materials.sign_textured)}`,
+    );
+    check(
+      'P2-2 spawn with textured material: summary lists new material/entity; existing textured materials preserved',
+      state.scene_summary.material_ids?.includes('sign_textured') === true &&
+        state.scene_summary.entity_ids?.includes('sign_textured') === true &&
+        state.scene_summary.entity_ids?.includes('sign_model') === true &&
+        state.scene_summary.models === 1 &&
+        deepEq(state.scene_summary.model_entities, ['sign_model']) &&
+        scene.scene.materials.steel.base_color_texture === textureMissing &&
+        scene.scene.materials.ground.normal_texture === textureNormal,
+      `summary=${JSON.stringify({ materials: state.scene_summary.material_ids, entities: state.scene_summary.entity_ids, models: state.scene_summary.model_entities })}`,
+    );
+
+    // Whole map failure modes: E013 / E008 roll back the entire map replace.
+    const beforeWholeMapErrors = await getJson('/api/state');
+    const beforeWholeMapScene = await getJson('/api/scene');
+    const mapWithBadTexture = {
+      ...beforeWholeMapScene.scene.materials,
+      sign_textured: { ...beforeWholeMapScene.scene.materials.sign_textured, base_color_texture: 'assets/../bad.png' },
+    };
+    r = await request('POST', '/api/apply', {
+      expected_revision: rev,
+      expected_generation: gen,
+      ops: [{ op: 'set', path: 'materials', value: mapWithBadTexture }],
+    });
+    check(
+      'P2-2 whole materials map with invalid texture -> 422 E013 at materials.sign_textured.base_color_texture',
+      r.status === 422 &&
+        r.json?.path === 'materials.sign_textured.base_color_texture' &&
+        r.json?.details?.some(
+          (detail) =>
+            detail.code === 'E013' && detail.path === 'materials.sign_textured.base_color_texture',
+        ),
+      `status=${r.status} code=${r.json?.code} path=${r.json?.path}`,
+    );
+    const mapWithConflict = {
+      ...beforeWholeMapScene.scene.materials,
+      sign_textured: {
+        ...beforeWholeMapScene.scene.materials.sign_textured,
+        pattern: { kind: 'dots', color_a: [0, 0, 0, 1], color_b: [1, 1, 1, 1], scale: 8 },
+      },
+    };
+    r = await request('POST', '/api/apply', {
+      expected_revision: rev,
+      expected_generation: gen,
+      ops: [{ op: 'set', path: 'materials', value: mapWithConflict }],
+    });
+    check(
+      'P2-2 whole materials map with pattern + base_color_texture -> 422 E008 at materials.sign_textured.base_color_texture',
+      r.status === 422 &&
+        r.json?.path === 'materials.sign_textured.base_color_texture' &&
+        r.json?.details?.some(
+          (detail) =>
+            detail.code === 'E008' && detail.path === 'materials.sign_textured.base_color_texture',
+        ),
+      `status=${r.status} code=${r.json?.code} path=${r.json?.path}`,
+    );
+    const afterWholeMapErrors = await getJson('/api/state');
+    scene = await getJson('/api/scene');
+    check(
+      'P2-2 failed whole-map sets leave rev/gen/log and textures untouched',
+      afterWholeMapErrors.revision === beforeWholeMapErrors.revision &&
+        afterWholeMapErrors.generation === beforeWholeMapErrors.generation &&
+        afterWholeMapErrors.log.length === beforeWholeMapErrors.log.length &&
+        scene.scene.materials.sign_textured.base_color_texture === textureScreen &&
+        !Object.hasOwn(scene.scene.materials.sign_textured, 'pattern'),
+      `rev=${afterWholeMapErrors.revision} gen=${afterWholeMapErrors.generation}`,
+    );
+
+    // Texture fields participate in undo/redo like other scene state.
+    r = await applyOk([{ op: 'set', path: 'materials.sign_textured.normal_texture', value: textureNormal }]);
+    scene = await getJson('/api/scene');
+    const normalSetOk = r.status === 200 && scene.scene.materials.sign_textured.normal_texture === textureNormal;
+    r = await request('POST', '/api/undo', {});
+    if (r.status === 200) track(r.json);
+    scene = await getJson('/api/scene');
+    check(
+      'P2-2 undo removes a newly-set texture field (normal_texture back to absent)',
+      normalSetOk &&
+        r.status === 200 &&
+        !Object.hasOwn(scene.scene.materials.sign_textured, 'normal_texture') &&
+        r.json.outcome?.kind === 'undo',
+      `status=${r.status} material=${JSON.stringify(scene.scene.materials.sign_textured)}`,
+    );
+    r = await request('POST', '/api/redo', {});
+    if (r.status === 200) track(r.json);
+    scene = await getJson('/api/scene');
+    check(
+      'P2-2 redo restores the texture field after undo',
+      r.status === 200 &&
+        r.json.outcome?.kind === 'redo' &&
+        scene.scene.materials.sign_textured.normal_texture === textureNormal,
+      `status=${r.status} normal=${scene.scene.materials.sign_textured.normal_texture}`,
+    );
+
+    // Cleanup: clear every texture via null (and drop the spawned model entity);
+    // patterns / other material fields stay intact for the final consistency checks.
+    const textureCleanupOps = [{ op: 'delete', id: 'sign_model' }];
+    for (const [id, material] of Object.entries(scene.scene.materials)) {
+      for (const field of TEXTURE_FIELDS) {
+        if (Object.hasOwn(material, field)) {
+          textureCleanupOps.push({ op: 'set', path: `materials.${id}.${field}`, value: null });
+        }
+      }
+    }
+    r = await applyOk(textureCleanupOps);
+    scene = await getJson('/api/scene');
+    state = await getJson('/api/state');
+    check(
+      'P2-2 cleanup: every texture field cleared via null; ground keeps its grid pattern; sign_model removed',
+      r.status === 200 &&
+        Object.values(scene.scene.materials).every((material) =>
+          TEXTURE_FIELDS.every((field) => !Object.hasOwn(material, field)),
+        ) &&
+        scene.scene.materials.ground.pattern?.kind === 'grid' &&
+        !Object.hasOwn(scene.scene.entities, 'sign_model') &&
+        state.scene_summary.models === 0,
+      `materials=${JSON.stringify(Object.fromEntries(Object.entries(scene.scene.materials).map(([id, material]) => [id, Object.keys(material)])))}`,
     );
 
     // final consistency: state <-> scene <-> models <-> usage

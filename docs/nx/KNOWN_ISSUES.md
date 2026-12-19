@@ -1,9 +1,60 @@
 # P0 已知问题 / 待修清单（由边界测试发现）
 
-日期：2026-12-15；最近更新：2026-12-18（P2-1 遗留 + P2-2 材质扩展，task-19）。来源：`core-tests` teammate 新增的边界测试（见各 crate 的 `tests/edge_cases.rs`）。
+日期：2026-12-15；最近更新：2026-12-20（P2-2 属性动画、模型资产、glTF 贴图、scene-material 图片贴图 RFC-0008..0011）。来源：`core-tests` teammate 新增的边界测试（见各 crate 的 `tests/edge_cases.rs`）。
 状态：P0 已修 5 项；原 P1 高优第 1–8 项全部已修（第 1–4、8 项 `core-fixes`，第 5 项 lead task-6，原第 6、7 项 task-19）；剩余为原 P1 的后续/设计项与新发现的残余（见下）。
 
 ## 已修
+
+### P2-2 scene-material 图片贴图（2026-12-20，RFC-0011）
+
+- 已实现：`Material` 的 `base_color_texture` / `metallic_roughness_texture` / `normal_texture` / `occlusion_texture` /
+  `emissive_texture`（`assets/` 相对路径、240B、png/jpg/jpeg、E013）；pattern+base_color_texture 冲突 E008；schema
+  `OptionalScalar` set/null 与整材质/整 map；renderer preflight 与 `image` 解码、sRGB/linear、primitive 切线生成；
+  Studio 材质编辑器 5 个贴图输入；prompt；mock 234→271；5 张外置 PNG + digital-twin demo 14 实体/7 材质 +
+  新 `browser-material-texture-e2e.mjs` 23/23；详见 [P2_2_MATERIAL_TEXTURES_REPORT.md](P2_2_MATERIAL_TEXTURES_REPORT.md)。
+- 仍存在：无 sampler 参数、KHR_texture_transform、UV2+、alphaMode/透明排序、浮点图像、mip 链、纹理压缩、
+  资产 manifest/浏览/缩略图/上传/热重载、DDC；图片在每次渲染时完整解码；贴图只在材质面板以路径文本编辑；
+  normal_texture 依赖切线（primitive 为 best-effort 生成，glTF 走导入/生成）；emissive_texture 需非零 emissive 才可见。
+
+### P2-2 glTF 材质贴图（2026-12-19，RFC-0010）
+
+- 已实现：glTF/GLB 图片解码（8/16-bit → RGBA8；浮点格式跳过）与缓存；`StandardMaterial` 的 baseColor /
+  metallicRoughness / normal / occlusion / emissive 贴图、sRGB vs linear、UV0/UV1、TANGENT 导入及
+  缺切线时 `generate_tangents()`；generated twin GLB 内嵌 128×128 遥测屏幕 PNG（baseColor+emissive）；
+  真实 GPU 贴图截图/前后对比与 CPU 槽位测试；详见 [P2_2_TEXTURES_REPORT.md](P2_2_TEXTURES_REPORT.md)、
+  [RFC-0010](../rfcs/0010-gltf-textures.md)。
+- 仍存在（本增量）：glTF sampler 参数、KHR_texture_transform、UV2+、浮点图像、alphaMode/alphaCutoff、
+  资产面板、DDC/压缩/mip/热重载仍未做；独立 scene-material 图片字段已由 RFC-0011 跟进。
+
+### P2-2 模型资产（2026-12-19，RFC-0009）
+
+- 已实现：`Entity.model`（glTF 2.0 `.gltf`/`.glb`，`assets/` 相对路径、`E013` 语法校验、可选 scene
+  material 覆盖、`cast_shadow` 默认 true）、schema-aware `set`（整体/null/子路径/默认物化/回滚归因）、
+  渲染器预检 + 节点层级压平 + PBR 因子/unlit/double-sided、Studio MODEL 编辑器、LLM prompt、Node mock
+  E013/E004 校验、`digital-twin-showcase`（26 nodes / 22 primitives）与生成器/截图/浏览器 E2E。
+  新增 8 个 nx_scene、8 个 nx_commands、3 个 server prompt、2 个 renderer CPU、1 个 renderer GPU ignored
+  test、35 条 mock 断言、18 条模型浏览器 E2E；详见
+  [P2_2_MODEL_ASSETS_REPORT.md](P2_2_MODEL_ASSETS_REPORT.md)。
+- 仍存在（第一增量当时；贴图已由 RFC-0010 跟进）：glTF 贴图最初忽略；仅 Triangles；
+  无 skins/morph targets/glTF animation、Draco/KTX2/meshopt、asset manifest/DDC/热重载/资产浏览器；
+  `cast_shadow` 字段被接受但未强制生效；文件存在只在 renderer preflight（`nx_scene::validate` 只查
+  path 语法，`nx_cli validate` 不检查文件存在）；模型整体不可拆成实体；路径相对 process cwd
+  （测试中靠 workspace-root fallback）。没有地理坐标/遥测绑定/标注/实时 60fps（见 DIGITAL_TWIN.md）。
+
+### P2-2 属性动画（2026-12-19，RFC-0008）
+
+- 已实现：`Scene.animations` / `Entity.animator` 的严格 JSON 解析 + `E012` 校验；transform 三通道
+  （translation / rotation_euler_deg / scale）关键帧、linear/step/smooth、loop/speed 求值；
+  schema-aware `set`（整体 animations、已有 clip 子路径、animator 整体/null/子路径）；`animations_changed`
+  diff；Studio ANIMATION 编辑器 + runtime bar scrub；Node mock 同步校验/set；LLM prompt；demo 与
+  docs。新增 9 个 nx_scene 动画测试、13 个 nx_commands 动画 set 测试、5 个 nx_studio_server 动画
+  相关测试、27 条 mock 断言、13 条动画浏览器 E2E；详见
+  [P2_2_ANIMATION_REPORT.md](P2_2_ANIMATION_REPORT.md)。
+- 仍存在（设计范围内的限制，不是回归）：仅 transform 三通道 / absolute 值 / 每实体一个 clip；
+  Euler 分量插值；无混合、状态机、骨骼/蒙皮、IK、Sequencer、曲线编辑器；`set animations.<new>`
+  仍不创建条目（整体替换 map）；无 typed `set_animator`；仍是烘焙帧预览（24 帧约 6 s，持状态锁），
+  非实时 60fps；Node mock 无渲染器，不能真正出帧。现存的 `add_material`/per-error op 归因/
+  `CommandBatch` 严格化/`nx_llm_api` 严格化等 P1 后续项仍未完成（见下）。
 
 ### P0（2026-12-15）
 

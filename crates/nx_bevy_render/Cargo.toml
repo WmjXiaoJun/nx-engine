@@ -20,12 +20,12 @@ bevy = { path = "../..", default-features = false, features = [
 ] }
 nx_scene = { path = "../nx_scene" }
 serde_json = "1"
+gltf = { version = "1.4", features = ["KHR_materials_unlit"] }
+image = { version = "0.25", default-features = false, features = ["png", "jpeg"] }
 
 [dev-dependencies]
 # Only used by the ignored GPU smoke test to measure pixel diffs between frames.
 nx_image_diff = { path = "../nx_image_diff" }
-# Only used by the ignored pattern-gallery GPU test to inspect the rendered PNG.
-image = { version = "0.25", default-features = false, features = ["png"] }
 
 [[bin]]
 name = "nx_render_scene"

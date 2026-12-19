@@ -4064,6 +4064,35 @@ details.raw-details {
   white-space: nowrap;
 }
 
+.runtime-scrub {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex: 1 1 180px;
+  max-width: 330px;
+  min-width: 150px;
+}
+
+.runtime-scrub input[type="range"] {
+  flex: 1 1 auto;
+  min-width: 90px;
+  height: 16px;
+  accent-color: var(--blue);
+  cursor: pointer;
+}
+
+.runtime-scrub input[type="range"]:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
+.runtime-scrub-label {
+  flex: 0 0 auto;
+  color: var(--text-2);
+  font-size: 9.5px;
+  white-space: nowrap;
+}
+
 .runtime-msg {
   margin-left: auto;
   min-width: 0;
@@ -4110,5 +4139,10 @@ details.raw-details {
 
   .runtime-info {
     white-space: normal;
+  }
+
+  .runtime-scrub {
+    flex: 1 1 100%;
+    max-width: none;
   }
 }

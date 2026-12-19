@@ -499,8 +499,10 @@ impl HistoryKind {
 
 // ── runtime preview (P2-1 runtime) ───────────────────────────────────────────
 
-/// Reason string used when the current scene cannot be previewed at runtime.
-pub const RUNTIME_UNAVAILABLE_REASON: &str = "scene has no runtime or motion";
+/// Reason string used when the current scene cannot be previewed at runtime:
+/// it has no `runtime` block, no entity `motion` and no entity `animator`
+/// (P2-2 animation also makes a scene previewable).
+pub const RUNTIME_UNAVAILABLE_REASON: &str = "scene has no runtime, motion or animation";
 
 /// In-memory runtime-preview bookkeeping (P2-1 runtime).
 ///
@@ -1123,8 +1125,9 @@ impl StudioState {
 
     /// `GET /api/runtime`: the frozen runtime-preview descriptor.
     ///
-    /// * `available` is `scene.supports_runtime_preview()` (a `runtime` block or
-    ///   any entity `motion`); `reason` is `null` when available, otherwise
+    /// * `available` is `scene.supports_runtime_preview()` (a `runtime` block, or
+    ///   any entity with `motion` or an `animator` bound to an animation clip);
+    ///   `reason` is `null` when available, otherwise
     ///   [`RUNTIME_UNAVAILABLE_REASON`];
     /// * `fps` / `duration_s` / `loop` / `frame_count` always come from
     ///   `scene.runtime_settings()` (defaults 8 / 2.0 / true / 16);
@@ -3357,7 +3360,7 @@ mod tests {
             ]
         );
         assert_eq!(descriptor["available"], false);
-        assert_eq!(descriptor["reason"], "scene has no runtime or motion");
+        assert_eq!(descriptor["reason"], "scene has no runtime, motion or animation");
         assert_eq!(descriptor["frames"].as_array().expect("frames array").len(), 0);
         assert_eq!(descriptor["rendered"], false);
         assert_eq!(descriptor["dirty"], false);
@@ -3400,8 +3403,8 @@ mod tests {
         assert!(!called.get(), "render must not be invoked for an unsupported scene");
         assert_eq!(error.status, 422);
         assert_eq!(error.code, "E_NO_RUNTIME");
-        assert!(error.message.contains("scene has no runtime or motion"));
-        assert!(error.extra.iter().any(|(key, value)| key == "reason" && value == "scene has no runtime or motion"));
+        assert!(error.message.contains("scene has no runtime, motion or animation"));
+        assert!(error.extra.iter().any(|(key, value)| key == "reason" && value == "scene has no runtime, motion or animation"));
         assert_eq!(state.log.len(), log_len, "422 E_NO_RUNTIME does not write an audit entry");
         assert_eq!(
             (state.store.revision(), state.store.generation(), state.store.undo_depth()),
@@ -3519,6 +3522,64 @@ mod tests {
         assert_eq!(d["loop"], false);
         assert_eq!(d["frame_count"], 6);
         assert_eq!(d["dirty"], true);
+    }
+
+    #[test]
+    fn runtime_animator_only_scene_is_available_and_preview_passes_the_e_no_runtime_gate() {
+        // Animation showcase with its `runtime` block removed: the animators are
+        // the only thing that makes the scene previewable (no runtime, no motion).
+        let mut scene = Scene::from_json_str(include_str!("../../../demos/scenes/animation-showcase.json"))
+            .expect("animation-showcase scene");
+        scene.runtime = None;
+        assert!(scene.has_animation());
+        assert!(!scene.has_motion());
+        assert!(scene.supports_runtime_preview(), "an animator alone enables runtime preview");
+        let scratch = PersistScratch::new("runtime_animator_only");
+        let mut state = runtime_state(&scratch, scene);
+        let config = state.config.clone();
+
+        // Defaults apply without a `runtime` block: 8 fps, 2.0 s, loop, 16 frames.
+        let d = state.runtime_json();
+        assert_eq!(d["available"], true);
+        assert_eq!(d["reason"], Value::Null);
+        assert_eq!(d["fps"], 8);
+        assert_eq!(d["duration_s"].as_f64(), Some(2.0));
+        assert_eq!(d["loop"], true);
+        assert_eq!(d["frame_count"], 16);
+        assert_eq!(d["frames"], json!([]));
+        assert_eq!(d["rendered"], false);
+        assert_eq!(d["dirty"], true);
+
+        // The preview path no longer rejects with E_NO_RUNTIME: the (fake)
+        // renderer is invoked for the animator-only scene and bakes all frames.
+        let called = std::cell::Cell::new(false);
+        let preview = state
+            .runtime_preview_with(&config, |scene, out_dir| {
+                called.set(true);
+                let count = scene.runtime_settings().frame_count();
+                std::fs::create_dir_all(out_dir).map_err(|error| error.to_string())?;
+                for index in 0..count {
+                    std::fs::write(
+                        out_dir.join(format!("frame-{index:03}.png")),
+                        format!("fake-animator-frame-{index}"),
+                    )
+                    .map_err(|error| error.to_string())?;
+                }
+                Ok(())
+            })
+            .expect("animator-only scene must pass the E_NO_RUNTIME gate");
+        assert!(called.get(), "renderer must be invoked for an animator-only scene");
+        assert_eq!(preview["available"], true);
+        assert_eq!(preview["reason"], Value::Null);
+        assert_eq!(preview["rendered"], true);
+        assert_eq!(preview["dirty"], false);
+        assert_eq!(preview["frame_count"], 16);
+        assert_eq!(preview["frames"].as_array().expect("frames").len(), 16);
+        assert_eq!(state.runtime_frame_state(), (true, 16));
+        assert_eq!(state.log.last().expect("audit entry").event, "runtime.preview");
+        // Previewing an animator-only scene leaves the scene/revision/generation alone.
+        assert_eq!(state.store.revision(), 0);
+        assert_eq!(state.store.generation(), 0);
     }
 
     #[test]

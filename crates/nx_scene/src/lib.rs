@@ -8,7 +8,7 @@
 use std::collections::BTreeMap;
 use std::fmt;
 
-use serde::de::{self, Deserializer};
+use serde::de::{self, Deserializer, MapAccess, Visitor};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
@@ -32,6 +32,10 @@ pub const RUNTIME_DEFAULT_FPS: u32 = 8;
 pub const RUNTIME_DEFAULT_DURATION_S: f32 = 2.0;
 /// Upper bound for angular speeds in `motion` (degrees per second).
 pub const MOTION_MAX_ANGULAR_SPEED_DEG_PER_S: f32 = 3600.0;
+/// Maximum length in bytes of a `model.path` asset path (RFC-0009).
+pub const MAX_MODEL_PATH_BYTES: usize = 240;
+/// Maximum length in bytes of a material texture asset path (RFC-0011).
+pub const MAX_TEXTURE_PATH_BYTES: usize = 240;
 
 fn default_version() -> u32 {
     SCENE_SCHEMA_VERSION
@@ -97,6 +101,10 @@ fn is_false(value: &bool) -> bool {
     !*value
 }
 
+fn is_true(value: &bool) -> bool {
+    *value
+}
+
 /// A complete scene document.
 ///
 /// Parsing is strict (see [`Scene::from_json_str`]): JSON arrays are only
@@ -113,12 +121,16 @@ pub struct Scene {
     pub settings: RenderSettings,
     /// Optional runtime preview configuration (baked motion preview).
     ///
-    /// Presence of `runtime` or of any entity `motion` enables the Studio
-    /// "runtime preview" (Play/Pause/Step over pre-rendered frames). It does
-    /// not change the static render: at t = 0 every entity is exactly at its
-    /// authored transform.
+    /// Presence of `runtime`, of any entity `motion`, or of any entity
+    /// `animator` enables the Studio "runtime preview" (Play/Pause/Step/scrub
+    /// over pre-rendered frames). It does not change the static render, which
+    /// always draws the authored transforms.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub runtime: Option<RuntimeSettings>,
+    /// Optional property-animation clips, addressed by id from entity
+    /// `animator` blocks. Empty by default and omitted when empty.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub animations: BTreeMap<String, AnimationClip>,
     #[serde(default)]
     pub entities: BTreeMap<String, Entity>,
     #[serde(default)]
@@ -132,6 +144,7 @@ impl Default for Scene {
             revision: 0,
             settings: RenderSettings::default(),
             runtime: None,
+            animations: BTreeMap::new(),
             entities: BTreeMap::new(),
             materials: BTreeMap::new(),
         }
@@ -153,6 +166,8 @@ struct SceneMirror {
     #[serde(default)]
     runtime: Option<RuntimeSettings>,
     #[serde(default)]
+    animations: BTreeMap<String, AnimationClip>,
+    #[serde(default)]
     entities: BTreeMap<String, Entity>,
     #[serde(default)]
     materials: BTreeMap<String, Material>,
@@ -165,6 +180,7 @@ impl From<SceneMirror> for Scene {
             revision,
             settings,
             runtime,
+            animations,
             entities,
             materials,
         } = mirror;
@@ -173,6 +189,7 @@ impl From<SceneMirror> for Scene {
             revision,
             settings,
             runtime,
+            animations,
             entities,
             materials,
         }
@@ -593,6 +610,192 @@ impl Scene {
                     );
                 }
             }
+
+            if let Some(model) = &entity.model {
+                let path = format!("entities.{id}.model");
+                if !is_valid_model_path(&model.path) {
+                    errors.push(
+                        SceneError::new(
+                            error_code::ASSET,
+                            format!(
+                                "entity '{id}' has invalid model.path '{}': expected a project-relative asset path under assets/ ending in .glb or .gltf",
+                                model.path
+                            ),
+                        )
+                        .with_path(format!("{path}.path"))
+                        .with_hint(
+                            "use a path like assets/models/nx/name.glb: forward slashes only, no leading slash, no ':' or '..' segments, no empty segments, at most 240 bytes, and a .glb/.gltf extension",
+                        ),
+                    );
+                }
+                if let Some(material) = &model.material {
+                    if !self.materials.contains_key(material) {
+                        errors.push(
+                            SceneError::new(
+                                error_code::MATERIAL_REF,
+                                format!(
+                                    "entity '{id}' model references unknown material '{material}'"
+                                ),
+                            )
+                            .with_path(format!("{path}.material"))
+                            .with_hint(format!(
+                                "add materials.{material} or point model.material at an existing material"
+                            )),
+                        );
+                    }
+                }
+            }
+
+            if let Some(animator) = &entity.animator {
+                let path = format!("entities.{id}.animator");
+                if !self.animations.contains_key(&animator.clip) {
+                    errors.push(
+                        SceneError::new(
+                            error_code::ANIMATION,
+                            format!(
+                                "entity '{id}' animator references unknown animation clip '{}'",
+                                animator.clip
+                            ),
+                        )
+                        .with_path(format!("{path}.clip"))
+                        .with_hint("add animations.<clip> or point animator.clip at an existing clip"),
+                    );
+                }
+                if !animator.speed.is_finite()
+                    || animator.speed < ANIMATION_MIN_SPEED
+                    || animator.speed > ANIMATION_MAX_SPEED
+                {
+                    errors.push(
+                        SceneError::new(
+                            error_code::ANIMATION,
+                            format!(
+                                "animator.speed must be finite and in {ANIMATION_MIN_SPEED}..={ANIMATION_MAX_SPEED}, got {}",
+                                animator.speed
+                            ),
+                        )
+                        .with_path(format!("{path}.speed")),
+                    );
+                }
+            }
+        }
+
+        for (clip_id, clip) in &self.animations {
+            let path = format!("animations.{clip_id}");
+            if !is_valid_id(clip_id) {
+                errors.push(
+                    SceneError::new(
+                        error_code::ANIMATION,
+                        format!(
+                            "invalid animation id '{clip_id}': ids must match [A-Za-z_][A-Za-z0-9_-]{{0,63}}"
+                        ),
+                    )
+                    .with_path(path.clone()),
+                );
+            }
+            let duration_ok = clip.duration_s.is_finite()
+                && (ANIMATION_MIN_DURATION_S..=ANIMATION_MAX_DURATION_S).contains(&clip.duration_s);
+            if !duration_ok {
+                errors.push(
+                    SceneError::new(
+                        error_code::ANIMATION,
+                        format!(
+                            "animation duration_s must be finite and in {ANIMATION_MIN_DURATION_S}..={ANIMATION_MAX_DURATION_S}, got {}",
+                            clip.duration_s
+                        ),
+                    )
+                    .with_path(format!("{path}.duration_s")),
+                );
+            }
+            let mut seen_tracks: Vec<(&str, AnimProperty)> = Vec::new();
+            for (track_index, track) in clip.tracks.iter().enumerate() {
+                let track_path = format!("{path}.tracks[{track_index}]");
+                if !self.entities.contains_key(&track.target) {
+                    errors.push(
+                        SceneError::new(
+                            error_code::ANIMATION,
+                            format!(
+                                "animation '{clip_id}' track references unknown entity '{}'",
+                                track.target
+                            ),
+                        )
+                        .with_path(format!("{track_path}.target")),
+                    );
+                }
+                if seen_tracks
+                    .iter()
+                    .any(|(target, property)| *target == track.target && *property == track.property)
+                {
+                    errors.push(
+                        SceneError::new(
+                            error_code::ANIMATION,
+                            format!(
+                                "animation '{clip_id}' has duplicate track for '{}' / {}",
+                                track.target,
+                                anim_property_name(track.property)
+                            ),
+                        )
+                        .with_path(track_path.clone()),
+                    );
+                } else {
+                    seen_tracks.push((track.target.as_str(), track.property));
+                }
+                if track.keys.is_empty() {
+                    errors.push(
+                        SceneError::new(
+                            error_code::ANIMATION,
+                            format!(
+                                "animation '{clip_id}' track for '{}' must have at least one key",
+                                track.target
+                            ),
+                        )
+                        .with_path(format!("{track_path}.keys")),
+                    );
+                    continue;
+                }
+                let mut previous_at: Option<f32> = None;
+                for (key_index, key) in track.keys.iter().enumerate() {
+                    let key_path = format!("{track_path}.keys[{key_index}]");
+                    let at_ok = key.at.is_finite() && key.at >= 0.0 && key.at <= clip.duration_s;
+                    if !at_ok {
+                        errors.push(
+                            SceneError::new(
+                                error_code::ANIMATION,
+                                format!(
+                                    "key.at must be finite and in 0..=duration_s ({}), got {}",
+                                    clip.duration_s, key.at
+                                ),
+                            )
+                            .with_path(format!("{key_path}.at")),
+                        );
+                    }
+                    if let Some(previous) = previous_at {
+                        if key.at.is_finite() && key.at <= previous {
+                            errors.push(
+                                SceneError::new(
+                                    error_code::ANIMATION,
+                                    format!(
+                                        "key.at must be strictly increasing (previous key at {previous}, got {})",
+                                        key.at
+                                    ),
+                                )
+                                .with_path(format!("{key_path}.at")),
+                            );
+                        }
+                    }
+                    previous_at = Some(key.at);
+                    for (component_index, component) in key.value.iter().enumerate() {
+                        if !component.is_finite() {
+                            errors.push(
+                                SceneError::new(
+                                    error_code::ANIMATION,
+                                    "key.value components must be finite",
+                                )
+                                .with_path(format!("{key_path}.value[{component_index}]")),
+                            );
+                        }
+                    }
+                }
+            }
         }
 
         for (material_id, material) in &self.materials {
@@ -676,6 +879,47 @@ impl Scene {
                     );
                 }
             }
+            for (field, texture_path) in [
+                ("base_color_texture", &material.base_color_texture),
+                (
+                    "metallic_roughness_texture",
+                    &material.metallic_roughness_texture,
+                ),
+                ("normal_texture", &material.normal_texture),
+                ("occlusion_texture", &material.occlusion_texture),
+                ("emissive_texture", &material.emissive_texture),
+            ] {
+                if let Some(texture_path) = texture_path {
+                    if !is_valid_texture_path(texture_path) {
+                        errors.push(
+                            SceneError::new(
+                                error_code::ASSET,
+                                format!(
+                                    "material '{material_id}' has invalid {field} '{texture_path}': expected a project-relative asset path under assets/ ending in .png, .jpg or .jpeg"
+                                ),
+                            )
+                            .with_path(format!("{path}.{field}"))
+                            .with_hint(
+                                "use a path like assets/textures/nx/name.png: forward slashes only, no leading slash, no ':' or '..' segments, no empty segments, at most 240 bytes, and a .png/.jpg/.jpeg extension",
+                            ),
+                        );
+                    }
+                }
+            }
+            if material.pattern.is_some() && material.base_color_texture.is_some() {
+                errors.push(
+                    SceneError::new(
+                        error_code::MATERIAL,
+                        format!(
+                            "material '{material_id}' sets both pattern and base_color_texture; they are mutually exclusive because both fill the base-colour texture slot"
+                        ),
+                    )
+                    .with_path(format!("{path}.base_color_texture"))
+                    .with_hint(
+                        "remove either `pattern` or `base_color_texture`; set one of them to null to clear it",
+                    ),
+                );
+            }
         }
 
         errors
@@ -724,24 +968,40 @@ impl Scene {
         self.entities.values().any(|entity| entity.motion.is_some())
     }
 
-    /// True when a runtime preview is meaningful: a `runtime` block exists or
-    /// some entity has `motion`.
+    /// True when at least one entity is bound to an animation clip via
+    /// `animator`.
+    pub fn has_animation(&self) -> bool {
+        self.entities.values().any(|entity| entity.animator.is_some())
+    }
+
+    /// True when a runtime preview is meaningful: a `runtime` block exists, or
+    /// some entity has `motion`, or some entity has an `animator`.
     pub fn supports_runtime_preview(&self) -> bool {
-        self.runtime.is_some() || self.has_motion()
+        self.runtime.is_some() || self.has_motion() || self.has_animation()
     }
 
     /// Transform of entity `id` at `time_s` seconds of preview time, with its
-    /// `motion` applied on top of the authored transform. Returns `None` for an
+    /// `motion` applied on top of the authored transform, then its `animator`
+    /// clip (if any) replacing the channels it tracks. Returns `None` for an
     /// unknown id.
     ///
-    /// At `time_s == 0` the authored transform is returned unchanged. Unknown
-    /// motion values should have been rejected by [`Scene::validate`].
+    /// Without an `animator`, `time_s == 0` returns the authored transform
+    /// unchanged. With an `animator`, `time_s == 0` is the clip evaluated at
+    /// its first key(s), which may differ from the authored transform (static
+    /// renders still draw the authored values). Unknown motion/animation values
+    /// should have been rejected by [`Scene::validate`].
     pub fn entity_transform_at(&self, id: &str, time_s: f32) -> Option<Transform> {
         let entity = self.entities.get(id)?;
-        Some(match &entity.motion {
+        let mut transform = match &entity.motion {
             Some(motion) => motion.transform_at(&entity.transform, time_s),
             None => entity.transform.clone(),
-        })
+        };
+        if let Some(animator) = &entity.animator {
+            if let Some(clip) = self.animations.get(&animator.clip) {
+                transform = clip.transform_at(&transform, animator, time_s);
+            }
+        }
+        Some(transform)
     }
 
     /// Computes a semantic, deterministic diff between two scenes.
@@ -752,6 +1012,7 @@ impl Scene {
         diff.version_changed = self.version != other.version;
         diff.settings_changed = self.settings != other.settings;
         diff.runtime_changed = self.runtime != other.runtime;
+        diff.animations_changed = self.animations != other.animations;
 
         for id in self.entities.keys() {
             match other.entities.get(id) {
@@ -833,6 +1094,68 @@ pub fn is_valid_id(id: &str) -> bool {
         return false;
     }
     chars.all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-')
+}
+
+/// Validates a project-relative glTF/GLB asset path for `entity.model.path`
+/// (RFC-0009):
+///
+/// * non-empty and at most [`MAX_MODEL_PATH_BYTES`] bytes;
+/// * forward slashes only: no backslash, no `:` (so no drive prefix), no
+///   leading slash;
+/// * starts with `assets/` and has no empty, `.` or `..` path segments;
+/// * ends with `.glb` or `.gltf`, case-insensitive.
+///
+/// File existence and parsing are checked by the renderer at load time, not
+/// here.
+pub fn is_valid_model_path(path: &str) -> bool {
+    if path.is_empty() || path.len() > MAX_MODEL_PATH_BYTES {
+        return false;
+    }
+    if path.contains('\\') || path.contains(':') || path.starts_with('/') {
+        return false;
+    }
+    if !path.starts_with("assets/") {
+        return false;
+    }
+    if path
+        .split('/')
+        .any(|segment| segment.is_empty() || segment == "." || segment == "..")
+    {
+        return false;
+    }
+    let lower = path.to_ascii_lowercase();
+    lower.ends_with(".glb") || lower.ends_with(".gltf")
+}
+
+/// Validates a project-relative image asset path for a material texture field
+/// (RFC-0011):
+///
+/// * non-empty and at most [`MAX_TEXTURE_PATH_BYTES`] bytes;
+/// * forward slashes only: no backslash, no `:` (so no drive prefix), no
+///   leading slash;
+/// * starts with `assets/` and has no empty, `.` or `..` path segments;
+/// * ends with `.png`, `.jpg` or `.jpeg`, case-insensitive.
+///
+/// File existence and decodability are checked by the renderer before
+/// building the app, not here.
+pub fn is_valid_texture_path(path: &str) -> bool {
+    if path.is_empty() || path.len() > MAX_TEXTURE_PATH_BYTES {
+        return false;
+    }
+    if path.contains('\\') || path.contains(':') || path.starts_with('/') {
+        return false;
+    }
+    if !path.starts_with("assets/") {
+        return false;
+    }
+    if path
+        .split('/')
+        .any(|segment| segment.is_empty() || segment == "." || segment == "..")
+    {
+        return false;
+    }
+    let lower = path.to_ascii_lowercase();
+    lower.ends_with(".png") || lower.ends_with(".jpg") || lower.ends_with(".jpeg")
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
@@ -977,6 +1300,205 @@ impl Motion {
     }
 }
 
+/// Property animation clip: keyframed transform channels for one or more
+/// entities, evaluated deterministically at preview time.
+///
+/// Keys are absolute channel values in the same units as `Transform`
+/// (translation in world units, rotation in YXZ Euler degrees, scale as a
+/// multiplier). Each key's `easing` applies to the segment from that key to the
+/// next key: `linear` (default), `step` (hold this key until the next), or
+/// `smooth` (smoothstep `3u² - 2u³`).
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct AnimationClip {
+    /// Clip length in seconds, in `ANIMATION_MIN_DURATION_S..=ANIMATION_MAX_DURATION_S`.
+    pub duration_s: f32,
+    /// Clip-level loop preference (default true). Effective looping is
+    /// `clip.loop && animator.loop`.
+    #[serde(default = "default_true", rename = "loop")]
+    pub looping: bool,
+    #[serde(default)]
+    pub tracks: Vec<AnimationTrack>,
+}
+
+/// One animated channel of one entity.
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct AnimationTrack {
+    /// Existing entity id.
+    pub target: String,
+    pub property: AnimProperty,
+    /// At least one key, strictly increasing `at`; the first must be >= 0 and
+    /// the last <= clip.duration_s.
+    pub keys: Vec<AnimKey>,
+}
+
+/// Transform channel targeted by an [`AnimationTrack`].
+#[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq)]
+pub enum AnimProperty {
+    #[serde(rename = "transform.translation")]
+    Translation,
+    #[serde(rename = "transform.rotation_euler_deg")]
+    RotationEulerDeg,
+    #[serde(rename = "transform.scale")]
+    Scale,
+}
+
+/// One keyframe: absolute channel `value` at `at` seconds from the clip start.
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct AnimKey {
+    #[serde(default)]
+    pub at: f32,
+    pub value: [f32; 3],
+    /// Easing of the segment that starts at this key (irrelevant for the last key).
+    #[serde(default, skip_serializing_if = "AnimEasing::is_linear")]
+    pub easing: AnimEasing,
+}
+
+/// Interpolation mode for a keyframe segment.
+#[derive(Clone, Copy, Debug, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum AnimEasing {
+    #[default]
+    Linear,
+    Step,
+    Smooth,
+}
+
+impl AnimEasing {
+    fn is_linear(&self) -> bool {
+        matches!(self, AnimEasing::Linear)
+    }
+}
+
+impl AnimProperty {
+    /// JSON wire name, e.g. `transform.rotation_euler_deg`.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            AnimProperty::Translation => "transform.translation",
+            AnimProperty::RotationEulerDeg => "transform.rotation_euler_deg",
+            AnimProperty::Scale => "transform.scale",
+        }
+    }
+}
+
+fn anim_property_name(property: AnimProperty) -> &'static str {
+    property.as_str()
+}
+
+/// Per-entity animation playback binding.
+///
+/// An entity with an `animator` samples `animations[clip]` at preview time.
+/// The clip's transform channels replace the same channels after `motion` has
+/// been applied; untouched channels keep the motion/authored value.
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct Animator {
+    /// Id of an existing `animations` clip.
+    pub clip: String,
+    /// Playback speed multiplier, in `0.01..=20.0` (default 1.0).
+    #[serde(default = "default_animator_speed")]
+    pub speed: f32,
+    /// Per-entity loop preference (default true).
+    #[serde(default = "default_true", rename = "loop")]
+    pub looping: bool,
+}
+
+fn default_animator_speed() -> f32 {
+    1.0
+}
+
+impl Default for Animator {
+    fn default() -> Self {
+        Self {
+            clip: String::new(),
+            speed: 1.0,
+            looping: true,
+        }
+    }
+}
+
+/// Clip duration bounds in seconds.
+pub const ANIMATION_MIN_DURATION_S: f32 = 0.1;
+pub const ANIMATION_MAX_DURATION_S: f32 = 600.0;
+/// Animator speed bounds.
+pub const ANIMATION_MIN_SPEED: f32 = 0.01;
+pub const ANIMATION_MAX_SPEED: f32 = 20.0;
+
+impl AnimationTrack {
+    /// Sample this track at clip-local time `t` (seconds, already wrapped or
+    /// clamped by the caller). Before the first / after the last key the value
+    /// is held; positions are interpolated with the starting key's easing.
+    pub fn sample(&self, t: f32) -> [f32; 3] {
+        let Some(first) = self.keys.first() else {
+            return [0.0; 3];
+        };
+        if !t.is_finite() || t <= first.at {
+            return first.value;
+        }
+        for pair in self.keys.windows(2) {
+            let (from, to) = (&pair[0], &pair[1]);
+            if t < to.at {
+                let span = to.at - from.at;
+                if span <= 0.0 {
+                    return to.value;
+                }
+                let raw = ((t - from.at) / span).clamp(0.0, 1.0);
+                let u = match from.easing {
+                    AnimEasing::Linear => raw,
+                    AnimEasing::Step => 0.0,
+                    AnimEasing::Smooth => raw * raw * (3.0 - 2.0 * raw),
+                };
+                let mut out = [0.0; 3];
+                for index in 0..3 {
+                    out[index] = from.value[index] + (to.value[index] - from.value[index]) * u;
+                }
+                return out;
+            }
+        }
+        self.keys.last().map(|key| key.value).unwrap_or([0.0; 3])
+    }
+}
+
+impl AnimationClip {
+    /// Map global preview time to clip-local time for `animator`.
+    ///
+    /// `t * speed` is wrapped modulo `duration_s` when both the clip and the
+    /// animator loop; otherwise it is clamped to `duration_s`. Negative or
+    /// non-finite times clamp to the clip start.
+    pub fn local_time_at(&self, animator: &Animator, time_s: f32) -> f32 {
+        let duration = self.duration_s.max(0.0);
+        if duration <= 0.0 {
+            return 0.0;
+        }
+        let scaled = time_s * animator.speed;
+        if !scaled.is_finite() || scaled <= 0.0 {
+            return 0.0;
+        }
+        if self.looping && animator.looping {
+            scaled.rem_euclid(duration)
+        } else {
+            scaled.min(duration)
+        }
+    }
+
+    /// Evaluate all tracks of this clip on `base` at `time_s` using `animator`.
+    pub fn transform_at(&self, base: &Transform, animator: &Animator, time_s: f32) -> Transform {
+        let local = self.local_time_at(animator, time_s);
+        let mut out = base.clone();
+        for track in &self.tracks {
+            let value = track.sample(local);
+            match track.property {
+                AnimProperty::Translation => out.translation = value,
+                AnimProperty::RotationEulerDeg => out.rotation_euler_deg = value,
+                AnimProperty::Scale => out.scale = value,
+            }
+        }
+        out
+    }
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
 #[serde(deny_unknown_fields)]
 pub struct Entity {
@@ -995,12 +1517,23 @@ pub struct Entity {
     pub light: Option<Light>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub mesh: Option<MeshRenderer>,
+    /// Optional glTF 2.0 / GLB model asset reference (RFC-0009).
+    ///
+    /// An entity may carry both `mesh` and `model`; both render. `model.path`
+    /// is validated here (`E013`); file existence/parse errors are reported by
+    /// the renderer at load time.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model: Option<ModelRenderer>,
     /// Optional deterministic motion for the baked runtime preview.
     ///
     /// At t = 0 the transform equals the authored `transform`; values describe
     /// what happens as time advances. See [`Motion`] / [`Scene::entity_transform_at`].
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub motion: Option<Motion>,
+    /// Optional animation binding; when present, the referenced clip's tracks
+    /// override the matching transform channels at preview time.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub animator: Option<Animator>,
     #[serde(default)]
     pub hidden: bool,
 }
@@ -1015,7 +1548,9 @@ impl Default for Entity {
             camera: None,
             light: None,
             mesh: None,
+            model: None,
             motion: None,
+            animator: None,
             hidden: false,
         }
     }
@@ -1130,6 +1665,85 @@ pub struct MeshRenderer {
     pub cast_shadow: bool,
 }
 
+/// Reference to a glTF 2.0 / binary GLB model asset (RFC-0009).
+///
+/// `path` is a project-relative asset path (`assets/...`, ending in `.glb` or
+/// `.gltf`) validated by [`Scene::validate`] as `E013`. `material` is an
+/// optional scene-material override: when present it must name an existing
+/// `materials.<id>` (`E004` otherwise) and is serialized only when set. When
+/// absent, each glTF primitive uses its glTF PBR factors.
+///
+/// `cast_shadow` defaults to `true` and is omitted from serialized JSON when
+/// true (it is serialized as `false` when disabled).
+#[derive(Clone, Debug, Serialize, PartialEq)]
+pub struct ModelRenderer {
+    pub path: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub material: Option<String>,
+    #[serde(skip_serializing_if = "is_true")]
+    pub cast_shadow: bool,
+}
+
+/// Mirror of [`ModelRenderer`] for deserialization. `path` is required; the
+/// manual `Deserialize` below accepts only a JSON object (never a positional
+/// array) so `model: []` stays an `E000` parse / `C_DESERIALIZE` error.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ModelRendererMirror {
+    path: String,
+    #[serde(default)]
+    material: Option<String>,
+    #[serde(default = "default_true")]
+    cast_shadow: bool,
+}
+
+impl<'de> Deserialize<'de> for ModelRenderer {
+    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+    where
+        D: Deserializer<'de>,
+    {
+        struct ModelRendererVisitor;
+
+        impl<'de> Visitor<'de> for ModelRendererVisitor {
+            type Value = ModelRenderer;
+
+            fn expecting(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+                formatter.write_str(
+                    "a model object with a required `path` string, optional `material` string and `cast_shadow` boolean",
+                )
+            }
+
+            fn visit_map<A>(self, map: A) -> Result<ModelRenderer, A::Error>
+            where
+                A: MapAccess<'de>,
+            {
+                let mirror =
+                    ModelRendererMirror::deserialize(de::value::MapAccessDeserializer::new(map))?;
+                Ok(ModelRenderer {
+                    path: mirror.path,
+                    material: mirror.material,
+                    cast_shadow: mirror.cast_shadow,
+                })
+            }
+        }
+
+        deserializer.deserialize_map(ModelRendererVisitor)
+    }
+}
+
+impl Default for ModelRenderer {
+    /// Empty path (invalid until a real path is assigned), no material
+    /// override and `cast_shadow: true`. Used when a `set` sub-path
+    /// materializes a missing `model` block.
+    fn default() -> Self {
+        Self {
+            path: String::new(),
+            material: None,
+            cast_shadow: true,
+        }
+    }
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
 #[serde(deny_unknown_fields)]
 pub struct Material {
@@ -1150,6 +1764,25 @@ pub struct Material {
     /// shapes, emissive signs and flat graphic looks.
     #[serde(default, skip_serializing_if = "is_false")]
     pub unlit: bool,
+    /// Optional PBR base-colour image asset (sRGB, multiplied by `base_color`).
+    /// Project-relative path under `assets/`, validated as `E013`; mutually
+    /// exclusive with `pattern` (`E008` at this path when both are set).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub base_color_texture: Option<String>,
+    /// Optional metallic/roughness image asset (linear; B=metallic,
+    /// G=roughness, or R=roughness/G=metallic for two-channel images).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub metallic_roughness_texture: Option<String>,
+    /// Optional tangent-space normal map asset (linear; needs mesh tangents).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub normal_texture: Option<String>,
+    /// Optional ambient-occlusion image asset (linear; R = occlusion).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub occlusion_texture: Option<String>,
+    /// Optional emissive image asset (sRGB, multiplied by `emissive`; a zero
+    /// `emissive` factor emits no light).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub emissive_texture: Option<String>,
 }
 
 impl Default for Material {
@@ -1161,6 +1794,11 @@ impl Default for Material {
             emissive: [0.0, 0.0, 0.0],
             pattern: None,
             unlit: false,
+            base_color_texture: None,
+            metallic_roughness_texture: None,
+            normal_texture: None,
+            occlusion_texture: None,
+            emissive_texture: None,
         }
     }
 }
@@ -1230,6 +1868,10 @@ pub struct SceneDiff {
     /// True when the optional `runtime` preview block changed.
     #[serde(default, skip_serializing_if = "is_false")]
     pub runtime_changed: bool,
+    /// True when the optional `animations` clip map changed (entity `animator`
+    /// changes show up in `changed_entities`).
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub animations_changed: bool,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub added_entities: Vec<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -1256,6 +1898,12 @@ pub mod error_code {
     pub const SETTINGS: &str = "E007";
     pub const MATERIAL: &str = "E008";
     pub const LIGHT: &str = "E009";
+    /// Animation clip / animator validation (clip duration, track targets,
+    /// keys, easing inputs, animator clip reference & speed).
+    pub const ANIMATION: &str = "E012";
+    /// Model asset reference validation (invalid `entity.model.path`; an
+    /// unknown `model.material` uses [`MATERIAL_REF`]).
+    pub const ASSET: &str = "E013";
 }
 
 /// A single validation issue with machine-readable location and hint.

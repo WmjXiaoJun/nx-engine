@@ -284,11 +284,14 @@ HTTP API (v2 + P2-1 runtime preview, loopback only):
 
 runtime preview (P2-1 runtime; in-memory, NOT persisted):
   GET /api/runtime reports available/dirty/rendered/frames/fps/duration_s/loop/frame_count for the
-  current scene (a `runtime` block or any entity `motion` enables it). POST /api/runtime/preview bakes
+  current scene (a `runtime` block, or any entity `motion` or `animator` enables it; animations are
+  sampled by the same fps/duration timeline via entity_transform_at, motion first then clip channels).
+  POST /api/runtime/preview bakes
   frame-000.png.. into <out-dir>/preview/ (one child process, 180 s timeout, no LLM key in its env)
   without changing scene/revision/generation/undo/checkpoints. Every scene change or restart
   invalidates the frames (dirty=true, frames=[]) and removes them; only the POST re-enables them.
-  Scenes without runtime/motion: GET reports available=false; POST returns 422 E_NO_RUNTIME.
+  Scenes without runtime/motion/animator: GET reports available=false; POST returns 422 E_NO_RUNTIME.
+  E012 marks invalid animation data (unknown clip reference, bad keys/easing/speed, ...).
 
 hidden child modes (used by the server itself):
   nx-studio-server --render-only <scene.json> <out.png>   render one scene with nx_bevy_render and exit

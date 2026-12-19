@@ -23,6 +23,30 @@ P2-2 adds four primitives (`cylinder`, `cone`, `torus`, `capsule`), procedural
 see [Primitives](#primitives-p2-2), [Procedural patterns](#procedural-patterns-p2-2) and
 [Unlit materials](#unlit-materials-p2-2).
 
+P2-2 model assets (RFC-0009) add `Entity.model` — a glTF 2.0 `.gltf` or `.glb` under `assets/`
+(`gltf = 1.4`, `KHR_materials_unlit` feature). Before building the app, `validate_model_assets`
+preflights every visible model (missing/malformed asset → error naming entity + path). At startup
+the renderer flattens glTF node transforms into children of the owning nx entity; primitives use
+their glTF PBR factors (baseColor/metallic/roughness/emissive/unlit/double-sided) unless
+`model.material` overrides them with a scene material. RFC-0010 adds decoded glTF images:
+baseColor / metallicRoughness / normal / occlusion / emissive maps are wired to `StandardMaterial`
+(sRGB vs linear, UV0/UV1, TANGENT import and generated tangents for normal maps, image cache).
+GLB-embedded and external `.gltf` images work. Sampler parameters, KHR_texture_transform, UV2+,
+float image formats and alpha modes remain unsupported; skins, morphs, glTF animations and
+non-triangle modes are still out of scope. Roots get standard
+transform/visibility companion components so Bevy hierarchy/visibility propagation is consistent
+(no B0004 warnings). CPU tests use `.gltf` external buffers, `.glb`, and the generated digital-twin
+asset (`assets/models/nx/twin_pump_station.glb`); the GPU test renders
+`demos/scenes/digital-twin-showcase.json` and checks removal of the model changes pixels.
+
+RFC-0011 adds the same five PBR map slots to standalone **scene materials** via
+`Material.{base_color_texture, metallic_roughness_texture, normal_texture, occlusion_texture,
+emissive_texture}` (`assets/...` png/jpeg). `validate_material_textures` preflights them before the app
+starts; `nx_material_to_bevy` decodes them with the `image` crate (sRGB for baseColor/emissive, linear
+for data maps) and built-in primitives get best-effort generated tangents when any material has a
+normal map. The digital-twin demo uses a four-map deck for `plinth` and an external baseColor+emissive
+screen for `telemetry_board`; CPU tests cover all five slots and missing-file preflight.
+
 ## CLI
 
 ```text

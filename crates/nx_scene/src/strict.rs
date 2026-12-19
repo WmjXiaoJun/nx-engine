@@ -245,6 +245,13 @@ enum Node {
     Orbit,
     Material,
     Pattern,
+    Animations,
+    AnimationClip,
+    AnimationTrack,
+    AnimKey,
+    Animator,
+    Tracks,
+    Keys,
     Vec3,
     Vec4,
     Tags,
@@ -268,11 +275,16 @@ fn is_object_node(node: Node) -> bool {
             | Node::Orbit
             | Node::Material
             | Node::Pattern
+            | Node::Animations
+            | Node::AnimationClip
+            | Node::AnimationTrack
+            | Node::AnimKey
+            | Node::Animator
     )
 }
 
 fn is_map_node(node: Node) -> bool {
-    matches!(node, Node::Entities | Node::Materials)
+    matches!(node, Node::Entities | Node::Materials | Node::Animations)
 }
 
 /// Expected shape of one named field of a struct node. Only object/map/array
@@ -283,6 +295,7 @@ fn field_node(node: Node, key: &str) -> Option<Node> {
         Root => match key {
             "settings" => Some(Settings),
             "runtime" => Some(Runtime),
+            "animations" => Some(Animations),
             "entities" => Some(Entities),
             "materials" => Some(Materials),
             _ => None,
@@ -305,6 +318,7 @@ fn field_node(node: Node, key: &str) -> Option<Node> {
             "light" => Some(Light),
             "mesh" => Some(Mesh),
             "motion" => Some(Motion),
+            "animator" => Some(Animator),
             "hidden" => Some(Scalar),
             _ => None,
         },
@@ -348,9 +362,28 @@ fn field_node(node: Node, key: &str) -> Option<Node> {
             "color_a" | "color_b" => Some(Vec4),
             _ => None,
         },
+        AnimationClip => match key {
+            "duration_s" | "loop" => Some(Scalar),
+            "tracks" => Some(Tracks),
+            _ => None,
+        },
+        AnimationTrack => match key {
+            "target" | "property" => Some(Scalar),
+            "keys" => Some(Keys),
+            _ => None,
+        },
+        AnimKey => match key {
+            "at" | "easing" => Some(Scalar),
+            "value" => Some(Vec3),
+            _ => None,
+        },
+        Animator => match key {
+            "clip" | "speed" | "loop" => Some(Scalar),
+            _ => None,
+        },
         // Map values are handled by their map node; arrays/scalars have no
         // named fields.
-        Entities | Materials | Vec3 | Vec4 | Tags | Scalar => None,
+        Entities | Materials | Animations | Vec3 | Vec4 | Tags | Scalar | Tracks | Keys => None,
     }
 }
 
@@ -358,7 +391,7 @@ fn field_node(node: Node, key: &str) -> Option<Node> {
 /// mistakes and objects where arrays are expected are left to typed serde so
 /// they keep line/column details.
 fn check_shape(raw: &Raw, node: Node, path: &str) -> Result<(), StrictIssue> {
-    if matches!(raw, Raw::Array(_)) {
+    if let Raw::Array(elements) = raw {
         if is_object_node(node) {
             let message = if is_map_node(node) {
                 "expected a JSON object (map), found an array; JSON arrays are only valid for real array fields"
@@ -367,16 +400,28 @@ fn check_shape(raw: &Raw, node: Node, path: &str) -> Result<(), StrictIssue> {
             };
             return Err(StrictIssue::new(path, message, ARRAY_HINT));
         }
+        // Arrays of structs are real arrays whose *elements* are objects. Walk
+        // them so positional filling inside an array element is rejected too.
+        if let Some(child) = match node {
+            Node::Tracks => Some(Node::AnimationTrack),
+            Node::Keys => Some(Node::AnimKey),
+            _ => None,
+        } {
+            for (index, element) in elements.iter().enumerate() {
+                check_shape(element, child, &format!("{path}[{index}]"))?;
+            }
+        }
         return Ok(());
     }
     let Raw::Object(entries) = raw else {
         return Ok(());
     };
     if is_map_node(node) {
-        let child = if node == Node::Entities {
-            Node::Entity
-        } else {
-            Node::Material
+        let child = match node {
+            Node::Entities => Node::Entity,
+            Node::Materials => Node::Material,
+            Node::Animations => Node::AnimationClip,
+            _ => unreachable!("map nodes are enumerated above"),
         };
         for (key, value) in entries {
             check_shape(value, child, &child_path(path, key))?;

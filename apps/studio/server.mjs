@@ -329,11 +329,19 @@ const SCENE_CODE = {
   LIGHT: 'E009',
   RUNTIME: 'E010',
   MOTION: 'E011',
+  ANIMATION: 'E012',
+  ASSET: 'E013',
 };
 
 const ID_PATTERN = /^[A-Za-z_][A-Za-z0-9_-]{0,63}$/;
 const PRIMITIVE_VALUES = ['cube', 'sphere', 'plane', 'cylinder', 'cone', 'torus', 'capsule'];
 const PATTERN_KINDS = ['checker', 'stripes', 'grid', 'dots'];
+const ANIMATION_PROPERTIES = ['transform.translation', 'transform.rotation_euler_deg', 'transform.scale'];
+const ANIMATION_EASINGS = ['linear', 'step', 'smooth'];
+const ANIMATION_MIN_DURATION_S = 0.1;
+const ANIMATION_MAX_DURATION_S = 600;
+const ANIMATION_MIN_SPEED = 0.01;
+const ANIMATION_MAX_SPEED = 20;
 
 function defaultPattern() {
   return {
@@ -342,6 +350,283 @@ function defaultPattern() {
     color_b: [0.08, 0.09, 0.12, 1.0],
     scale: 8,
   };
+}
+
+function defaultAnimator() {
+  return { clip: '', speed: 1.0, loop: true };
+}
+
+// ---------------------------------------------------------------------------
+// P2-2 animation schema helpers (mirror nx_scene serde defaults + strict JSON)
+// ---------------------------------------------------------------------------
+
+function animationDeserializeError(pathValue, message) {
+  return new StudioError(422, 'C_DESERIALIZE', `路径 '${pathValue}' 的值不符合场景 schema：${message}`, {
+    path: pathValue,
+    hint: 'check the JSON type/shape of the value（animations/clip/track/key/animator 字段严格校验类型、枚举与未知字段）',
+  });
+}
+
+function animationNumber(value, pathValue, label) {
+  if (typeof value !== 'number') throw animationDeserializeError(pathValue, `${label} 必须是数字`);
+  return value;
+}
+
+function animationBoolean(value, pathValue, label) {
+  if (typeof value !== 'boolean') throw animationDeserializeError(pathValue, `${label} 必须是布尔值`);
+  return value;
+}
+
+function animationString(value, pathValue, label) {
+  if (typeof value !== 'string') throw animationDeserializeError(pathValue, `${label} 必须是字符串`);
+  return value;
+}
+
+function animationVec3(value, pathValue, label) {
+  if (!Array.isArray(value) || value.length !== 3 || !value.every((component) => typeof component === 'number')) {
+    throw animationDeserializeError(pathValue, `${label} 必须是 3 个数字的数组`);
+  }
+  return value.slice();
+}
+
+function animationEasing(value, pathValue) {
+  const easing = animationString(value, pathValue, 'key.easing');
+  if (!ANIMATION_EASINGS.includes(easing)) {
+    throw animationDeserializeError(pathValue, `key.easing 必须是 ${ANIMATION_EASINGS.join('/')} 之一，实际为 ${JSON.stringify(easing)}`);
+  }
+  return easing;
+}
+
+function animationProperty(value, pathValue) {
+  const property = animationString(value, pathValue, 'track.property');
+  if (!ANIMATION_PROPERTIES.includes(property)) {
+    throw animationDeserializeError(pathValue, `track.property 必须是 ${ANIMATION_PROPERTIES.join('/')} 之一，实际为 ${JSON.stringify(property)}`);
+  }
+  return property;
+}
+
+/** Normalize one `AnimKey` the way serde re-serializes `nx_scene::AnimKey`. */
+function normalizeAnimKey(value, pathValue) {
+  if (!isPlainObject(value)) throw animationDeserializeError(pathValue, 'anim key 必须是 JSON 对象');
+  for (const key of Object.keys(value)) {
+    if (!['at', 'value', 'easing'].includes(key)) throw animationDeserializeError(pathValue, `anim key 包含未知字段 '${key}'`);
+  }
+  if (!Object.hasOwn(value, 'value')) throw animationDeserializeError(pathValue, "anim key 缺少必填字段 'value'");
+  const out = {
+    at: value.at === undefined ? 0 : animationNumber(value.at, pathValue, 'key.at'),
+    value: animationVec3(value.value, pathValue, 'key.value'),
+  };
+  if (value.easing !== undefined && animationEasing(value.easing, pathValue) !== 'linear') out.easing = value.easing;
+  return out;
+}
+
+/** Normalize one `AnimationTrack` (serde defaults: none besides nested keys). */
+function normalizeAnimTrack(value, pathValue) {
+  if (!isPlainObject(value)) throw animationDeserializeError(pathValue, 'anim track 必须是 JSON 对象');
+  for (const key of Object.keys(value)) {
+    if (!['target', 'property', 'keys'].includes(key)) throw animationDeserializeError(pathValue, `anim track 包含未知字段 '${key}'`);
+  }
+  for (const key of ['target', 'property', 'keys']) {
+    if (!Object.hasOwn(value, key)) throw animationDeserializeError(pathValue, `anim track 缺少必填字段 '${key}'`);
+  }
+  if (!Array.isArray(value.keys)) throw animationDeserializeError(pathValue, 'track.keys 必须是数组');
+  return {
+    target: animationString(value.target, pathValue, 'track.target'),
+    property: animationProperty(value.property, pathValue),
+    keys: value.keys.map((key) => normalizeAnimKey(key, pathValue)),
+  };
+}
+
+function normalizeAnimKeys(value, pathValue) {
+  if (!Array.isArray(value)) throw animationDeserializeError(pathValue, 'keys 必须是数组');
+  return value.map((key) => normalizeAnimKey(key, pathValue));
+}
+
+function normalizeAnimTracks(value, pathValue) {
+  if (!Array.isArray(value)) throw animationDeserializeError(pathValue, 'tracks 必须是数组');
+  return value.map((track) => normalizeAnimTrack(track, pathValue));
+}
+
+/** Normalize one `AnimationClip` (loop defaults true, tracks default []). */
+function normalizeAnimationClip(value, pathValue) {
+  if (!isPlainObject(value)) throw animationDeserializeError(pathValue, 'animation clip 必须是 JSON 对象');
+  for (const key of Object.keys(value)) {
+    if (!['duration_s', 'loop', 'tracks'].includes(key)) throw animationDeserializeError(pathValue, `animation clip 包含未知字段 '${key}'`);
+  }
+  if (!Object.hasOwn(value, 'duration_s')) throw animationDeserializeError(pathValue, "animation clip 缺少必填字段 'duration_s'");
+  return {
+    duration_s: animationNumber(value.duration_s, pathValue, 'clip.duration_s'),
+    loop: value.loop === undefined ? true : animationBoolean(value.loop, pathValue, 'clip.loop'),
+    tracks: value.tracks === undefined ? [] : normalizeAnimTracks(value.tracks, pathValue),
+  };
+}
+
+/** Normalize the whole `animations` map (keys sorted like `BTreeMap`). */
+function normalizeAnimationsMap(value, pathValue) {
+  if (!isPlainObject(value)) throw animationDeserializeError(pathValue, 'animations 必须是 clip_id → AnimationClip 的 JSON 对象');
+  const out = {};
+  for (const clipId of Object.keys(value).sort()) out[clipId] = normalizeAnimationClip(value[clipId], pathValue);
+  return out;
+}
+
+/** Normalize `Animator` (speed default 1.0, loop default true; `clip` required). */
+function normalizeAnimator(value, pathValue) {
+  if (!isPlainObject(value)) throw animationDeserializeError(pathValue, 'animator 必须是 JSON 对象或 null');
+  for (const key of Object.keys(value)) {
+    if (!['clip', 'speed', 'loop'].includes(key)) throw animationDeserializeError(pathValue, `animator 包含未知字段 '${key}'`);
+  }
+  if (!Object.hasOwn(value, 'clip')) throw animationDeserializeError(pathValue, "animator 缺少必填字段 'clip'");
+  return {
+    clip: animationString(value.clip, pathValue, 'animator.clip'),
+    speed: value.speed === undefined ? 1.0 : animationNumber(value.speed, pathValue, 'animator.speed'),
+    loop: value.loop === undefined ? true : animationBoolean(value.loop, pathValue, 'animator.loop'),
+  };
+}
+
+// ---------------------------------------------------------------------------
+// P2-2 model assets (mirror nx_scene ModelRenderer defaults + strict JSON)
+// ---------------------------------------------------------------------------
+
+const MODEL_PATH_MAX_BYTES = 240;
+const MODEL_PATH_HINT =
+  "use a path like assets/models/nx/name.glb: forward slashes only, no leading slash, no ':' or '..' segments, no empty segments, at most 240 bytes, and a .glb/.gltf extension";
+
+function modelDeserializeError(pathValue, message) {
+  return new StudioError(422, 'C_DESERIALIZE', `路径 '${pathValue}' 的值不符合场景 schema：${message}`, {
+    path: pathValue,
+    hint: 'check the JSON type/shape of the value（model 仅接受 path/material/cast_shadow，类型严格校验、未知字段拒绝）',
+  });
+}
+
+function modelString(value, pathValue, label) {
+  if (typeof value !== 'string') throw modelDeserializeError(pathValue, `${label} 必须是字符串`);
+  return value;
+}
+
+function modelBoolean(value, pathValue, label) {
+  if (typeof value !== 'boolean') throw modelDeserializeError(pathValue, `${label} 必须是布尔值`);
+  return value;
+}
+
+/**
+ * `nx_scene::is_valid_model_path` (RFC-0009): project-relative asset path,
+ * forward slashes only, under `assets/`, no empty/`.`/`..` segments, at most
+ * 240 UTF-8 bytes, ends with `.glb`/`.gltf` (case-insensitive).
+ */
+function isValidModelPath(value) {
+  if (typeof value !== 'string' || value.length === 0) return false;
+  if (Buffer.byteLength(value, 'utf8') > MODEL_PATH_MAX_BYTES) return false;
+  if (value.includes('\\') || value.includes(':') || value.startsWith('/')) return false;
+  if (!value.startsWith('assets/')) return false;
+  if (value.split('/').some((segment) => segment.length === 0 || segment === '.' || segment === '..')) return false;
+  const lower = value.toLowerCase();
+  return lower.endsWith('.glb') || lower.endsWith('.gltf');
+}
+
+/**
+ * Normalize one `ModelRenderer` to the serde wire shape: `path` required;
+ * `material` omitted while None (null clears); `cast_shadow` omitted while
+ * true (default) and serialized only when false.
+ */
+function normalizeModel(value, pathValue) {
+  if (!isPlainObject(value)) throw modelDeserializeError(pathValue, 'model 必须是 JSON 对象');
+  for (const key of Object.keys(value)) {
+    if (!['path', 'material', 'cast_shadow'].includes(key)) throw modelDeserializeError(pathValue, `model 包含未知字段 '${key}'`);
+  }
+  if (!Object.hasOwn(value, 'path')) throw modelDeserializeError(pathValue, "model 缺少必填字段 'path'");
+  const out = { path: modelString(value.path, pathValue, 'model.path') };
+  if (value.material !== undefined && value.material !== null) {
+    out.material = modelString(value.material, pathValue, 'model.material');
+  }
+  if (value.cast_shadow !== undefined && !modelBoolean(value.cast_shadow, pathValue, 'model.cast_shadow')) {
+    out.cast_shadow = false;
+  }
+  return out;
+}
+
+/** `ModelRenderer::default()` as serialized: `{path: "", cast_shadow: true}` (true omitted). */
+function defaultModel() {
+  return { path: '' };
+}
+
+// ---------------------------------------------------------------------------
+// P2-2 material image textures (RFC-0011: mirror nx_scene path rules + serde)
+// ---------------------------------------------------------------------------
+
+const MATERIAL_TEXTURE_FIELDS = [
+  'base_color_texture',
+  'metallic_roughness_texture',
+  'normal_texture',
+  'occlusion_texture',
+  'emissive_texture',
+];
+const TEXTURE_PATH_MAX_BYTES = 240;
+const TEXTURE_PATH_HINT =
+  "use a path like assets/textures/nx/name.png: forward slashes only, no leading slash, no ':' or '..' segments, no empty segments, at most 240 bytes, and a .png/.jpg/.jpeg extension";
+
+function materialDeserializeError(pathValue, message) {
+  return new StudioError(422, 'C_DESERIALIZE', `路径 '${pathValue}' 的值不符合场景 schema：${message}`, {
+    path: pathValue,
+    hint: 'material 的贴图字段只接受 assets/... 图片路径字符串，或 null 清除；其余类型不符合场景 schema',
+  });
+}
+
+/**
+ * `nx_scene::is_valid_texture_path` (RFC-0011): project-relative asset path,
+ * forward slashes only, under `assets/`, no empty/`.`/`..` segments, at most
+ * 240 UTF-8 bytes, ends with `.png`/`.jpg`/`.jpeg` (case-insensitive).
+ * File existence/decoding is renderer preflight, not scene data validation.
+ */
+function isValidTexturePath(value) {
+  if (typeof value !== 'string' || value.length === 0) return false;
+  if (Buffer.byteLength(value, 'utf8') > TEXTURE_PATH_MAX_BYTES) return false;
+  if (value.includes('\\') || value.includes(':') || value.startsWith('/')) return false;
+  if (!value.startsWith('assets/')) return false;
+  if (value.split('/').some((segment) => segment.length === 0 || segment === '.' || segment === '..')) return false;
+  const lower = value.toLowerCase();
+  return lower.endsWith('.png') || lower.endsWith('.jpg') || lower.endsWith('.jpeg');
+}
+
+/**
+ * `Material.base_color_texture` / `.metallic_roughness_texture` /
+ * `.normal_texture` / `.occlusion_texture` / `.emissive_texture` are
+ * `Option<String>` with `skip_serializing_if = "Option::is_none"`: absent/null
+ * stay omitted and only strings survive. Strict JSON typing mirrors serde:
+ * any other value is `C_DESERIALIZE` at the `set` path.
+ */
+function normalizeMaterialTextures(value, pathValue) {
+  const out = {};
+  for (const field of MATERIAL_TEXTURE_FIELDS) {
+    const fieldValue = value[field];
+    if (fieldValue === undefined || fieldValue === null) continue;
+    if (typeof fieldValue !== 'string') {
+      throw materialDeserializeError(pathValue, `material.${field} 必须是字符串或 null`);
+    }
+    out[field] = fieldValue;
+  }
+  return out;
+}
+
+/**
+ * Normalize a whole `Material` object for `set materials.<id>` / `set materials`:
+ * keep the existing (lenient) mock storage for scalar fields, but apply the
+ * Option<String> wire rules to the five texture fields (drop null, type-check
+ * strings) so whole-object/map writes behave like serde round-trips.
+ */
+function normalizeMaterial(value, pathValue) {
+  if (!isPlainObject(value)) throw materialDeserializeError(pathValue, 'material 必须是 JSON 对象');
+  const out = clone(value);
+  for (const field of MATERIAL_TEXTURE_FIELDS) delete out[field];
+  Object.assign(out, normalizeMaterialTextures(value, pathValue));
+  return out;
+}
+
+/** Normalize a whole `materials` map (`material_id -> Material`) like serde. */
+function normalizeMaterialsMap(value, pathValue) {
+  if (!isPlainObject(value)) throw materialDeserializeError(pathValue, 'materials 必须是 material id → Material 的 JSON 对象');
+  const out = {};
+  for (const id of Object.keys(value)) out[id] = normalizeMaterial(value[id], pathValue);
+  return out;
 }
 
 function validateScene(scene) {
@@ -467,6 +752,36 @@ function validateScene(scene) {
             );
           }
         }
+      }
+      // P2-2 material image textures (RFC-0011): E013 at materials.<id>.<field>.
+      for (const field of MATERIAL_TEXTURE_FIELDS) {
+        const texturePath = material[field];
+        if (texturePath === undefined || texturePath === null) continue;
+        if (typeof texturePath !== 'string') {
+          push(SCENE_CODE.PARSE, `material '${id}' 的 ${field} 必须是字符串或 null`, `materials.${id}.${field}`);
+        } else if (!isValidTexturePath(texturePath)) {
+          push(
+            SCENE_CODE.ASSET,
+            `material '${id}' has invalid ${field} '${texturePath}': expected a project-relative asset path under assets/ ending in .png, .jpg or .jpeg`,
+            `materials.${id}.${field}`,
+            TEXTURE_PATH_HINT,
+          );
+        }
+      }
+      // `pattern` + `base_color_texture` both fill the base-colour texture
+      // slot: E008 at materials.<id>.base_color_texture regardless of order.
+      if (
+        material.pattern !== undefined &&
+        material.pattern !== null &&
+        material.base_color_texture !== undefined &&
+        material.base_color_texture !== null
+      ) {
+        push(
+          SCENE_CODE.MATERIAL,
+          `material '${id}' sets both pattern and base_color_texture; they are mutually exclusive because both fill the base-colour texture slot`,
+          `materials.${id}.base_color_texture`,
+          'remove either `pattern` or `base_color_texture`; set one of them to null to clear it',
+        );
       }
     }
   }
@@ -604,6 +919,232 @@ function validateScene(scene) {
         }
       }
     }
+    // P2-2 model assets: glTF/GLB path rules (E013), material override (E004)
+    // and strict JSON typing/unknown fields (E000 on import).
+    if (entity.model !== undefined && entity.model !== null) {
+      const modelPath = `entities.${id}.model`;
+      if (!isPlainObject(entity.model)) {
+        push(
+          SCENE_CODE.PARSE,
+          'model 必须是 JSON 对象或 null',
+          modelPath,
+          'model 形如 {"path":"assets/models/nx/name.glb","material":"<existing material id>","cast_shadow":true}',
+        );
+      } else {
+        const model = entity.model;
+        for (const key of Object.keys(model)) {
+          if (!['path', 'material', 'cast_shadow'].includes(key)) {
+            push(SCENE_CODE.PARSE, `model 包含未知字段 '${key}'`, `${modelPath}.${key}`);
+          }
+        }
+        if (!Object.hasOwn(model, 'path')) {
+          push(SCENE_CODE.PARSE, "model 缺少必填字段 'path'", `${modelPath}.path`);
+        } else if (typeof model.path !== 'string') {
+          push(SCENE_CODE.PARSE, 'model.path 必须是字符串', `${modelPath}.path`);
+        } else if (!isValidModelPath(model.path)) {
+          push(
+            SCENE_CODE.ASSET,
+            `entity '${id}' has invalid model.path '${model.path}': expected a project-relative asset path under assets/ ending in .glb or .gltf`,
+            `${modelPath}.path`,
+            MODEL_PATH_HINT,
+          );
+        }
+        if (model.material !== undefined && model.material !== null) {
+          if (typeof model.material !== 'string') {
+            push(SCENE_CODE.PARSE, 'model.material 必须是字符串或 null', `${modelPath}.material`);
+          } else if (!isPlainObject(materials) || !Object.hasOwn(materials, model.material)) {
+            push(
+              SCENE_CODE.MATERIAL_REF,
+              `entity '${id}' model references unknown material '${model.material}'`,
+              `${modelPath}.material`,
+              `add materials.${model.material} or point model.material at an existing material`,
+            );
+          }
+        }
+        if (model.cast_shadow !== undefined && typeof model.cast_shadow !== 'boolean') {
+          push(SCENE_CODE.PARSE, 'model.cast_shadow 必须是布尔值', `${modelPath}.cast_shadow`);
+        }
+      }
+    }
+    // P2-2 animation binding: clip must reference an existing clip; speed in bounds.
+    if (entity.animator !== undefined && entity.animator !== null) {
+      const animatorPath = `entities.${id}.animator`;
+      if (!isPlainObject(entity.animator)) {
+        push(SCENE_CODE.ANIMATION, 'animator 必须是 JSON 对象或 null', animatorPath);
+      } else {
+        const animator = entity.animator;
+        for (const key of Object.keys(animator)) {
+          if (!['clip', 'speed', 'loop'].includes(key)) {
+            push(SCENE_CODE.ANIMATION, `animator 包含未知字段 '${key}'`, `${animatorPath}.${key}`);
+          }
+        }
+        if (typeof animator.clip !== 'string') {
+          push(SCENE_CODE.ANIMATION, 'animator.clip 必须是字符串', `${animatorPath}.clip`);
+        } else if (!isPlainObject(scene.animations) || !Object.hasOwn(scene.animations, animator.clip)) {
+          push(
+            SCENE_CODE.ANIMATION,
+            `entity '${id}' animator 引用了不存在的动画 clip '${animator.clip}'`,
+            `${animatorPath}.clip`,
+            '添加该动画 clip 或修正 animator.clip',
+          );
+        }
+        const speed = animator.speed === undefined ? 1.0 : animator.speed;
+        if (!isFiniteNumber(speed) || speed < ANIMATION_MIN_SPEED || speed > ANIMATION_MAX_SPEED) {
+          push(
+            SCENE_CODE.ANIMATION,
+            `animator.speed 必须是有限数且在 ${ANIMATION_MIN_SPEED}..=${ANIMATION_MAX_SPEED} 内，实际为 ${String(speed)}`,
+            `${animatorPath}.speed`,
+          );
+        }
+        if (animator.loop !== undefined && typeof animator.loop !== 'boolean') {
+          push(SCENE_CODE.ANIMATION, 'animator.loop 必须是布尔值', `${animatorPath}.loop`);
+        }
+      }
+    }
+  }
+
+  // P2-2 animation clips (mirrors nx_scene::validate error_code::ANIMATION / E012).
+  if (scene.animations !== undefined) {
+    if (!isPlainObject(scene.animations)) {
+      push(SCENE_CODE.ANIMATION, 'animations 必须是 clip_id → AnimationClip 的 JSON 对象', 'animations');
+    } else {
+      for (const clipId of Object.keys(scene.animations).sort()) {
+        const clipPath = `animations.${clipId}`;
+        if (!ID_PATTERN.test(clipId)) {
+          push(
+            SCENE_CODE.ANIMATION,
+            `非法动画 clip id '${clipId}'：id 需匹配 [A-Za-z_][A-Za-z0-9_-]{0,63}`,
+            clipPath,
+          );
+        }
+        const clip = scene.animations[clipId];
+        if (!isPlainObject(clip)) {
+          push(SCENE_CODE.ANIMATION, `animation '${clipId}' 必须是 JSON 对象`, clipPath);
+          continue;
+        }
+        const duration = clip.duration_s;
+        if (
+          !isFiniteNumber(duration) ||
+          duration < ANIMATION_MIN_DURATION_S ||
+          duration > ANIMATION_MAX_DURATION_S
+        ) {
+          push(
+            SCENE_CODE.ANIMATION,
+            `animation duration_s 必须是有限数且在 ${ANIMATION_MIN_DURATION_S}..=${ANIMATION_MAX_DURATION_S} 内，实际为 ${String(duration)}`,
+            `${clipPath}.duration_s`,
+          );
+        }
+        if (clip.loop !== undefined && typeof clip.loop !== 'boolean') {
+          push(SCENE_CODE.ANIMATION, 'animation loop 必须是布尔值', `${clipPath}.loop`);
+        }
+        if (clip.tracks !== undefined && !Array.isArray(clip.tracks)) {
+          push(SCENE_CODE.ANIMATION, 'animation tracks 必须是数组', `${clipPath}.tracks`);
+          continue;
+        }
+        const tracks = Array.isArray(clip.tracks) ? clip.tracks : [];
+        const seenTracks = new Set();
+        for (let trackIndex = 0; trackIndex < tracks.length; trackIndex += 1) {
+          const track = tracks[trackIndex];
+          const trackPath = `${clipPath}.tracks[${trackIndex}]`;
+          if (!isPlainObject(track)) {
+            push(SCENE_CODE.ANIMATION, `animation '${clipId}' track 必须是 JSON 对象`, trackPath);
+            continue;
+          }
+          if (
+            typeof track.target !== 'string' ||
+            !isPlainObject(entities) ||
+            !Object.hasOwn(entities, track.target)
+          ) {
+            push(
+              SCENE_CODE.ANIMATION,
+              `animation '${clipId}' track 引用了不存在的实体 '${track.target}'`,
+              `${trackPath}.target`,
+            );
+          }
+          if (!ANIMATION_PROPERTIES.includes(track.property)) {
+            push(
+              SCENE_CODE.ANIMATION,
+              `animation '${clipId}' track property 必须是 ${ANIMATION_PROPERTIES.join('/')} 之一，实际为 ${JSON.stringify(track.property)}`,
+              `${trackPath}.property`,
+            );
+          }
+          if (typeof track.target === 'string' && ANIMATION_PROPERTIES.includes(track.property)) {
+            const trackKey = `${track.target}\u0000${track.property}`;
+            if (seenTracks.has(trackKey)) {
+              push(
+                SCENE_CODE.ANIMATION,
+                `animation '${clipId}' 存在重复的 track '${track.target}' / ${track.property}`,
+                trackPath,
+              );
+            } else {
+              seenTracks.add(trackKey);
+            }
+          }
+          if (!Array.isArray(track.keys)) {
+            push(
+              SCENE_CODE.ANIMATION,
+              `animation '${clipId}' track for '${track.target}' keys 必须是数组`,
+              `${trackPath}.keys`,
+            );
+            continue;
+          }
+          if (track.keys.length === 0) {
+            push(
+              SCENE_CODE.ANIMATION,
+              `animation '${clipId}' track for '${track.target}' 至少需要一个 key`,
+              `${trackPath}.keys`,
+            );
+            continue;
+          }
+          let previousAt = null;
+          for (let keyIndex = 0; keyIndex < track.keys.length; keyIndex += 1) {
+            const key = track.keys[keyIndex];
+            const keyPath = `${trackPath}.keys[${keyIndex}]`;
+            if (!isPlainObject(key)) {
+              push(SCENE_CODE.ANIMATION, `animation '${clipId}' key 必须是 JSON 对象`, keyPath);
+              continue;
+            }
+            const at = key.at === undefined ? 0 : key.at;
+            const atOk = isFiniteNumber(at) && at >= 0 && at <= duration;
+            if (!atOk) {
+              push(
+                SCENE_CODE.ANIMATION,
+                `key.at 必须是有限数且在 0..=duration_s (${String(duration)}) 内，实际为 ${String(at)}`,
+                `${keyPath}.at`,
+              );
+            }
+            if (previousAt !== null && isFiniteNumber(at) && at <= previousAt) {
+              push(
+                SCENE_CODE.ANIMATION,
+                `key.at 必须严格递增（前一个 key 在 ${String(previousAt)}，当前 ${String(at)}）`,
+                `${keyPath}.at`,
+              );
+            }
+            previousAt = at;
+            if (!Array.isArray(key.value) || key.value.length !== 3) {
+              push(SCENE_CODE.ANIMATION, 'key.value 必须是 3 个数字', `${keyPath}.value`);
+            } else {
+              for (let componentIndex = 0; componentIndex < key.value.length; componentIndex += 1) {
+                if (!isFiniteNumber(key.value[componentIndex])) {
+                  push(
+                    SCENE_CODE.ANIMATION,
+                    'key.value 分量必须是有限数',
+                    `${keyPath}.value[${componentIndex}]`,
+                  );
+                }
+              }
+            }
+            if (key.easing !== undefined && !ANIMATION_EASINGS.includes(key.easing)) {
+              push(
+                SCENE_CODE.ANIMATION,
+                `key.easing 必须是 ${ANIMATION_EASINGS.join('/')} 之一，实际为 ${JSON.stringify(key.easing)}`,
+                `${keyPath}.easing`,
+              );
+            }
+          }
+        }
+      }
+    }
   }
 
   if (isPlainObject(settings) && settings.active_camera !== undefined && settings.active_camera !== null) {
@@ -630,6 +1171,7 @@ function diffScenes(before, after) {
     version_changed: !deepEqual(before.version ?? SCENE_VERSION, after.version ?? SCENE_VERSION),
     settings_changed: !deepEqual(before.settings ?? {}, after.settings ?? {}),
     runtime_changed: !deepEqual(before.runtime ?? null, after.runtime ?? null),
+    animations_changed: !deepEqual(before.animations ?? {}, after.animations ?? {}),
     added_entities: [],
     removed_entities: [],
     changed_entities: [],
@@ -714,6 +1256,20 @@ function normalizeOp(raw, index) {
     case 'spawn':
       requireString('id');
       if (!isPlainObject(raw.entity)) throw opParseError(index, `ops[${index}].entity 必须是 JSON 对象`);
+      // `spawn` embeds the Entity schema: a malformed `entity.model` is a
+      // parse-time C_PARSE (like serde in nx_commands), before any op runs.
+      if (raw.entity.model !== undefined && raw.entity.model !== null) {
+        try {
+          normalizeModel(raw.entity.model, `ops[${index}].entity.model`);
+        } catch (error) {
+          if (error instanceof StudioError && error.code === 'C_DESERIALIZE') {
+            throw opParseError(index, `ops[${index}].entity.model 不符合 Entity schema：${error.message.split('：').pop()}`, {
+              path: 'entity.model',
+            });
+          }
+          throw error;
+        }
+      }
       break;
     case 'delete':
       requireString('id');
@@ -821,6 +1377,179 @@ function parseIndex(segment, pathValue) {
   return Number(segment);
 }
 
+function animationArrayIndex(segment, length, pathValue) {
+  const index = parseIndex(segment, pathValue);
+  if (index >= length) throw pathNotFound(pathValue);
+  return index;
+}
+
+function animationClipNotFound(pathValue, clipId) {
+  return new StudioError(422, 'C_PATH_NOT_FOUND', `path '${pathValue}' 在场景中不存在`, {
+    path: pathValue,
+    hint: `animation clip '${clipId}' 不存在；set 不能创建新的 map 条目，请用 set path 'animations' 替换整个 clip map`,
+  });
+}
+
+/**
+ * P2-2 `set animations...`: whole map is the only way to add clips; existing
+ * clips/sub-paths are editable and re-normalized like serde round-trips.
+ */
+function applyAnimationsSet(scene, pathValue, segments, value) {
+  if (segments.length === 1) {
+    const animations = normalizeAnimationsMap(value, pathValue);
+    if (Object.keys(animations).length === 0) delete scene.animations;
+    else scene.animations = animations;
+    return;
+  }
+  const clipId = segments[1];
+  const animations = isPlainObject(scene.animations) ? scene.animations : {};
+  if (!Object.hasOwn(animations, clipId)) throw animationClipNotFound(pathValue, clipId);
+  const clip = animations[clipId];
+  if (segments.length === 2) {
+    animations[clipId] = normalizeAnimationClip(value, pathValue);
+    return;
+  }
+  const field = segments[2];
+  if (field === 'duration_s' || field === 'loop') {
+    if (segments.length !== 3) throw pathNotFound(pathValue);
+    if (field === 'duration_s') clip.duration_s = animationNumber(value, pathValue, 'clip.duration_s');
+    else clip.loop = animationBoolean(value, pathValue, 'clip.loop');
+    return;
+  }
+  if (field !== 'tracks') throw pathNotFound(pathValue);
+  if (segments.length === 3) {
+    clip.tracks = normalizeAnimTracks(value, pathValue);
+    return;
+  }
+  if (!Array.isArray(clip.tracks)) clip.tracks = [];
+  const trackIndex = animationArrayIndex(segments[3], clip.tracks.length, pathValue);
+  if (segments.length === 4) {
+    clip.tracks[trackIndex] = normalizeAnimTrack(value, pathValue);
+    return;
+  }
+  const track = clip.tracks[trackIndex];
+  const trackField = segments[4];
+  if (trackField === 'target' || trackField === 'property') {
+    if (segments.length !== 5) throw pathNotFound(pathValue);
+    if (trackField === 'target') track.target = animationString(value, pathValue, 'track.target');
+    else track.property = animationProperty(value, pathValue);
+    return;
+  }
+  if (trackField !== 'keys') throw pathNotFound(pathValue);
+  if (segments.length === 5) {
+    track.keys = normalizeAnimKeys(value, pathValue);
+    return;
+  }
+  if (!Array.isArray(track.keys)) track.keys = [];
+  const keyIndex = animationArrayIndex(segments[5], track.keys.length, pathValue);
+  if (segments.length === 6) {
+    track.keys[keyIndex] = normalizeAnimKey(value, pathValue);
+    return;
+  }
+  const key = track.keys[keyIndex];
+  const keyField = segments[6];
+  if (keyField === 'at') {
+    if (segments.length !== 7) throw pathNotFound(pathValue);
+    key.at = animationNumber(value, pathValue, 'key.at');
+    return;
+  }
+  if (keyField === 'easing') {
+    if (segments.length !== 7) throw pathNotFound(pathValue);
+    const easing = animationEasing(value, pathValue);
+    // `easing` is an OptionalScalar (omitted while linear): materialize/delete.
+    if (easing === 'linear') delete key.easing;
+    else key.easing = easing;
+    return;
+  }
+  if (keyField === 'value') {
+    if (segments.length === 7) {
+      key.value = animationVec3(value, pathValue, 'key.value');
+      return;
+    }
+    if (segments.length === 8) {
+      const component = animationArrayIndex(segments[7], 3, pathValue);
+      key.value[component] = animationNumber(value, pathValue, `key.value[${component}]`);
+      return;
+    }
+    throw pathNotFound(pathValue);
+  }
+  throw pathNotFound(pathValue);
+}
+
+/**
+ * P2-2 `set entities.<id>.animator...`: whole object / null; sub-paths
+ * materialize `Animator::default()` (clip "", speed 1.0, loop true).
+ */
+function applyAnimatorSet(scene, pathValue, segments, value) {
+  const entityId = segments[1];
+  const entities = scene.entities;
+  if (!isPlainObject(entities) || !Object.hasOwn(entities, entityId)) {
+    throw new StudioError(422, 'C_PATH_NOT_FOUND', `path '${pathValue}' 在场景中不存在`, {
+      path: pathValue,
+      hint: `entity '${entityId}' 不存在；set 不能创建新的 map 条目`,
+    });
+  }
+  const entity = entities[entityId];
+  if (!isPlainObject(entity)) throw pathNotFound(pathValue);
+  if (segments.length === 3) {
+    if (value === null) delete entity.animator;
+    else entity.animator = normalizeAnimator(value, pathValue);
+    return;
+  }
+  const field = segments[3];
+  if (segments.length !== 4 || !['clip', 'speed', 'loop'].includes(field)) throw pathNotFound(pathValue);
+  if (isPlainObject(entity.animator)) {
+    entity.animator = normalizeAnimator(entity.animator, pathValue);
+  } else {
+    entity.animator = defaultAnimator();
+  }
+  if (field === 'clip') entity.animator.clip = animationString(value, pathValue, 'animator.clip');
+  else if (field === 'speed') entity.animator.speed = animationNumber(value, pathValue, 'animator.speed');
+  else entity.animator.loop = animationBoolean(value, pathValue, 'animator.loop');
+}
+
+/**
+ * P2-2 `set entities.<id>.model...`: whole object / null; sub-paths materialize
+ * `ModelRenderer::default()` first (`path: ""`, `cast_shadow: true`, with the
+ * true default omitted from serialized JSON as serde does).
+ */
+function applyModelSet(scene, pathValue, segments, value) {
+  const entityId = segments[1];
+  const entities = scene.entities;
+  if (!isPlainObject(entities) || !Object.hasOwn(entities, entityId)) {
+    throw new StudioError(422, 'C_PATH_NOT_FOUND', `path '${pathValue}' 在场景中不存在`, {
+      path: pathValue,
+      hint: `entity '${entityId}' 不存在；set 不能创建新的 map 条目`,
+    });
+  }
+  const entity = entities[entityId];
+  if (!isPlainObject(entity)) throw pathNotFound(pathValue);
+  if (segments.length === 3) {
+    if (value === null) delete entity.model;
+    else entity.model = normalizeModel(value, pathValue);
+    return;
+  }
+  const field = segments[3];
+  if (segments.length !== 4 || !['path', 'material', 'cast_shadow'].includes(field)) throw pathNotFound(pathValue);
+  if (isPlainObject(entity.model)) {
+    entity.model = normalizeModel(entity.model, pathValue);
+  } else {
+    entity.model = defaultModel();
+  }
+  if (field === 'path') {
+    entity.model.path = modelString(value, pathValue, 'model.path');
+  } else if (field === 'material') {
+    // `material` is Option<String>: null clears it (absent from serialized JSON).
+    if (value === null) delete entity.model.material;
+    else entity.model.material = modelString(value, pathValue, 'model.material');
+  } else if (modelBoolean(value, pathValue, 'model.cast_shadow')) {
+    // `cast_shadow` is omitted from the wire format while true (the default).
+    delete entity.model.cast_shadow;
+  } else {
+    entity.model.cast_shadow = false;
+  }
+}
+
 function applySet(scene, pathValue, value) {
   if (pathValue.length === 0) throw pathNotFound(pathValue);
   const segments = pathValue.split('.');
@@ -836,6 +1565,19 @@ function applySet(scene, pathValue, value) {
     else scene.runtime = clone(value);
     return;
   }
+  // P2-2: animations map / existing clip sub-paths, and entity animator.
+  if (segments[0] === 'animations') {
+    applyAnimationsSet(scene, pathValue, segments, value);
+    return;
+  }
+  if (segments.length >= 3 && segments[0] === 'entities' && segments[2] === 'animator') {
+    applyAnimatorSet(scene, pathValue, segments, value);
+    return;
+  }
+  if (segments.length >= 3 && segments[0] === 'entities' && segments[2] === 'model') {
+    applyModelSet(scene, pathValue, segments, value);
+    return;
+  }
   if (segments.length === 3 && segments[0] === 'entities' && segments[2] === 'motion') {
     const entityId = segments[1];
     const entity = isPlainObject(scene.entities) ? scene.entities[entityId] : undefined;
@@ -846,7 +1588,26 @@ function applySet(scene, pathValue, value) {
     else entity.motion = clone(value);
     return;
   }
-  // P2-2: optional material `pattern` / `unlit` fields (whole-object, null, or sub-path).
+  // P2-2 material image textures (RFC-0011): whole material/map replacements
+  // are deserialized like serde (Option<String> nulls omitted, strict types).
+  if (segments[0] === 'materials') {
+    if (segments.length === 1) {
+      scene.materials = normalizeMaterialsMap(value, pathValue);
+      return;
+    }
+    if (segments.length === 2) {
+      const materialId = segments[1];
+      if (!isPlainObject(scene.materials) || !Object.hasOwn(scene.materials, materialId)) {
+        throw new StudioError(422, 'C_PATH_NOT_FOUND', `path '${pathValue}' 在场景中不存在`, {
+          path: pathValue,
+          hint: `material '${materialId}' 不存在；set 不能创建新的 map 条目，请用 set materials 替换整个映射，或引用已有材质`,
+        });
+      }
+      scene.materials[materialId] = normalizeMaterial(value, pathValue);
+      return;
+    }
+  }
+  // P2-2: optional material `pattern` / `unlit` / texture fields (whole-object, null, or sub-path).
   if (
     segments.length >= 3 &&
     segments[0] === 'materials' &&
@@ -863,6 +1624,13 @@ function applySet(scene, pathValue, value) {
       }
       if (rest.length === 1 && rest[0] === 'unlit') {
         material.unlit = clone(value);
+        return;
+      }
+      if (rest.length === 1 && MATERIAL_TEXTURE_FIELDS.includes(rest[0])) {
+        const field = rest[0];
+        if (value === null) delete material[field];
+        else if (typeof value === 'string') material[field] = value;
+        else throw materialDeserializeError(pathValue, `material.${field} 必须是 assets/... 路径字符串或 null`);
         return;
       }
       if (rest[0] === 'pattern' && !isPlainObject(material.pattern)) {
@@ -914,6 +1682,12 @@ function executeOp(scene, op) {
         });
       }
       entities[op.id] = clone(op.entity);
+      // `spawn` accepts `entity.model` through the Entity schema: apply the
+      // ModelRenderer serde defaults/omissions (and strict type checks) here.
+      if (isPlainObject(entities[op.id]) && Object.hasOwn(entities[op.id], 'model')) {
+        if (entities[op.id].model === null) delete entities[op.id].model;
+        else entities[op.id].model = normalizeModel(entities[op.id].model, `entities.${op.id}.model`);
+      }
       return;
     }
     case 'delete': {
@@ -1064,6 +1838,7 @@ function diffBrief(diff) {
   }
   if (diff.settings_changed) parts.push('settings 变化');
   if (diff.runtime_changed) parts.push('runtime 变化');
+  if (diff.animations_changed) parts.push('动画变化');
   return parts.length > 0 ? parts.join('，') : '无字段变化';
 }
 
@@ -1264,6 +2039,10 @@ function summarizeScene(scene, revision) {
   const settings = isPlainObject(scene.settings) ? scene.settings : {};
   const entityIds = Object.keys(entities).sort();
   const materialIds = Object.keys(materials).sort();
+  const animations = isPlainObject(scene.animations) ? scene.animations : {};
+  const animationIds = Object.keys(animations).sort();
+  const animatedEntities = entityIds.filter((id) => isPlainObject(entities[id]?.animator));
+  const modelEntities = entityIds.filter((id) => isPlainObject(entities[id]?.model));
   const hero =
     entityIds.find((id) => Array.isArray(entities[id]?.tags) && entities[id].tags.includes('hero')) ??
     entityIds.find((id) => id === 'hero_cube') ??
@@ -1285,6 +2064,11 @@ function summarizeScene(scene, revision) {
     materials: materialIds.length,
     entity_ids: entityIds,
     material_ids: materialIds,
+    animations: animationIds.length,
+    animation_ids: animationIds,
+    animated_entities: animatedEntities,
+    models: modelEntities.length,
+    model_entities: modelEntities,
     hero,
     light: lightInfo,
     active_camera: settings.active_camera ?? null,
@@ -1370,7 +2154,8 @@ function runtimeSettingsOf(scene) {
 
 function sceneSupportsRuntime(scene) {
   if (isPlainObject(scene?.runtime)) return true;
-  return Object.values(scene?.entities ?? {}).some((entity) => isPlainObject(entity?.motion));
+  const entities = isPlainObject(scene?.entities) ? scene.entities : {};
+  return Object.values(entities).some((entity) => isPlainObject(entity?.motion) || isPlainObject(entity?.animator));
 }
 
 function runtimeDescriptor() {
@@ -1379,8 +2164,8 @@ function runtimeDescriptor() {
   return {
     available: false,
     reason: supports
-      ? 'Node mock has no runtime renderer (scene has runtime/motion, but no frames can be baked)'
-      : 'scene has no runtime or motion (Node mock has no runtime renderer)',
+      ? 'Node mock has no runtime renderer (scene has runtime/motion/animation, but no frames can be baked)'
+      : 'scene has no runtime, motion or animation (Node mock has no runtime renderer)',
     scene_revision: store.revision,
     scene_generation: store.generation,
     fps: settings.fps,
@@ -1404,11 +2189,11 @@ function runtimePreviewUnavailable() {
     'E_NO_RUNTIME',
     supports
       ? 'Node mock 不渲染运行时预览帧（没有帧渲染器）'
-      : 'scene 没有 runtime 或 motion，无法生成运行时预览（Node mock 也没有帧渲染器）',
+      : 'scene has no runtime, motion or animation（Node mock 也没有帧渲染器）',
     {
       hint: 'Node mock 只返回 available:false 的形状；请用真实 nx-studio-server + demos/scenes/orbit-showcase.json 播放烘焙帧。',
       available: false,
-      reason: supports ? 'Node mock has no runtime renderer' : 'scene has no runtime or motion',
+      reason: supports ? 'Node mock has no runtime renderer' : 'scene has no runtime, motion or animation',
     },
   );
 }
@@ -1470,6 +2255,39 @@ function publicState() {
 // Transaction semantics (mock of nx_commands: CAS, atomic, validate, undo)
 // ---------------------------------------------------------------------------
 
+/**
+ * Attribute each final validation error to the op that most recently
+ * introduced it, by replaying op prefixes (mirrors nx_commands). Intermediate
+ * states are never rejected; this only explains a final-state failure. An
+ * error already present before the batch yields null, so attribution never
+ * guesses.
+ */
+function attributeValidationErrors(ops, finalErrors) {
+  if (ops.length === 0 || finalErrors.length === 0) return finalErrors.map(() => null);
+  const prefixErrors = [];
+  const prefix = clone(store.scene);
+  prefixErrors.push(validateScene(prefix));
+  for (const op of ops) {
+    try {
+      executeOp(prefix, op);
+    } catch {
+      // The same ops already succeeded on the working copy; if replay somehow
+      // fails, attribution is unavailable rather than misleading.
+      return finalErrors.map(() => null);
+    }
+    prefixErrors.push(validateScene(prefix));
+  }
+  const sameIssue = (a, b) => a.code === b.code && a.path === b.path && a.message === b.message;
+  return finalErrors.map((error) => {
+    for (let index = ops.length; index >= 1; index -= 1) {
+      if (!prefixErrors[index].some((issue) => sameIssue(issue, error))) continue;
+      const introduced = !prefixErrors[index - 1].some((issue) => sameIssue(issue, error));
+      if (introduced) return index - 1;
+    }
+    return null;
+  });
+}
+
 /** Apply ops to a working copy, bump revision, validate. Never mutates the store. */
 function runBatch(ops) {
   const working = clone(store.scene);
@@ -1489,10 +2307,15 @@ function runBatch(ops) {
   const errors = validateScene(working);
   if (errors.length > 0) {
     const first = errors[0];
+    const attribution = attributeValidationErrors(ops, errors);
+    const details = errors.map((issue, index) =>
+      attribution[index] === null ? issue : { ...issue, op_index: attribution[index] },
+    );
     throw new StudioError(422, 'C_VALIDATION', first.message, {
       path: first.path,
       hint: first.hint,
-      details: errors,
+      details,
+      op_index: attribution[0] === null ? undefined : attribution[0],
     });
   }
   return working;

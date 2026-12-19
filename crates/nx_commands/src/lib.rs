@@ -44,7 +44,8 @@
 //! [`apply`]: SceneStore::apply
 
 use nx_scene::{
-    Entity, Light, Material, Motion, Orbit, Pattern, RuntimeSettings, Scene, SceneDiff, SceneError,
+    Animator, Entity, Light, Material, ModelRenderer, Motion, Orbit, Pattern, RuntimeSettings,
+    Scene, SceneDiff, SceneError,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -97,8 +98,46 @@ pub enum Command {
     /// (e.g. `runtime.fps`, `entities.<id>.motion.spin_deg_per_s.0`,
     /// `entities.<id>.motion.orbit.center.1`, `materials.steel.pattern.scale`).
     /// `materials.<id>.unlit` is omitted from the wire format while false and
-    /// can be set directly. New map entries (`entities.<new>`,
-    /// `materials.<new>`) are not created by `set`; use `spawn` or replace the
+    /// can be set directly.
+    ///
+    /// Material image textures (RFC-0011):
+    /// * `materials.<id>.base_color_texture`, `.metallic_roughness_texture`,
+    ///   `.normal_texture`, `.occlusion_texture` and `.emissive_texture` are
+    ///   optional `assets/...` paths (`.png`/`.jpg`/`.jpeg`, at most 240
+    ///   bytes, forward slashes only, no empty/`.`/`..` segments). They are
+    ///   omitted from the wire format when absent and can be created directly;
+    ///   `null` clears them. Invalid paths fail final validation with `E013`
+    ///   at `materials.<id>.<field>`; `pattern` + `base_color_texture` fail
+    ///   with `E008` at `materials.<id>.base_color_texture`.
+    ///
+    /// Model assets (RFC-0009):
+    /// * `entities.<id>.model` is the optional glTF/GLB reference: a whole
+    ///   object `{path, material?, cast_shadow?}` or `null` to remove it
+    ///   (the key is omitted from the serialized scene when absent). Sub-paths
+    ///   `path`, `material` (value or `null` to clear) and `cast_shadow` are
+    ///   addressable; when `model` is absent, a sub-path materializes
+    ///   `ModelRenderer::default()` first (`path: ""`, `cast_shadow: true`),
+    ///   which final validation rejects with `E013` at `.path` until a valid
+    ///   `assets/...glb|gltf` path is assigned. `spawn` accepts `model`
+    ///   through the Entity schema.
+    ///
+    /// Animation data:
+    /// * `animations` is the whole clip map: `set animations = {...}` replaces
+    ///   (and can add) clips, `set animations = {}` clears it (the key is
+    ///   omitted from the wire format when empty). Existing clips are editable
+    ///   through `animations.<clip>` (whole clip object) and its fields:
+    ///   `duration_s`, `loop`, `tracks` (whole array), `tracks.N`,
+    ///   `tracks.N.target` / `.property` / `.keys` (whole array),
+    ///   `tracks.N.keys.M`, `.keys.M.at` / `.value` / `.value.K` / `.easing`.
+    ///   Adding a new clip entry through `set animations.<new>` is **not**
+    ///   allowed (`C_PATH_NOT_FOUND`): replace the whole `animations` map.
+    /// * `entities.<id>.animator` is the optional playback binding: whole
+    ///   object or `null`, or sub-paths `clip`, `speed`, `loop` (a missing
+    ///   animator materializes `Animator::default()` first, i.e. `clip: ""`
+    ///   which final validation rejects until a real clip is assigned).
+    ///
+    /// New map entries (`entities.<new>`, `materials.<new>`,
+    /// `animations.<new>`) are not created by `set`; use `spawn` or replace the
     /// whole map. `revision`/`version` cannot be set directly.
     Set { path: String, value: Value },
     /// Update one or more transform fields of an existing entity.
@@ -293,10 +332,12 @@ impl std::error::Error for CommandError {}
 /// addressable; typos still fail.
 const SET_PATH_HINT: &str = "check the field name; `set` can create optional/defaulted schema fields \
 (runtime{fps,duration_s,loop}, entities.<id>.motion{spin_deg_per_s,orbit{center,speed_deg_per_s}}, \
-materials.<id>.pattern{kind,color_a,color_b,scale}/unlit, transform.rotation_euler_deg, \
-entities.<id>.name/description/camera/light/mesh, camera.aspect, point-light range, \
-settings.active_camera) and clear optional fields with null, but it cannot create new map \
-entries; use `spawn` for new entities";
+materials.<id>.pattern{kind,color_a,color_b,scale}/unlit/{base_color_texture,metallic_roughness_texture,normal_texture,occlusion_texture,emissive_texture}, transform.rotation_euler_deg, \
+entities.<id>.name/description/camera/light/mesh/model{path,material,cast_shadow}, camera.aspect, point-light range, \
+settings.active_camera, entities.<id>.animator{clip,speed,loop}, \
+animations.<clip>{duration_s,loop,tracks[N]{target,property,keys[M]{at,value,easing}}}) and \
+clear optional fields with null, but it cannot create new map entries; use `spawn` for new \
+entities or replace the whole `materials`/`animations` map";
 
 fn path_not_found(path: &str) -> CommandError {
     CommandError::new(
@@ -352,11 +393,17 @@ enum SchemaNode {
     Camera,
     Light,
     Mesh,
+    Model,
     Motion,
     Orbit,
     Materials,
     Material,
     Pattern,
+    Animations,
+    AnimationClip,
+    AnimationTrack,
+    AnimKey,
+    Animator,
     /// Numeric `[f32; 3]` array (`translation`, `scale`, `clear_color`,
     /// `emissive`, light `color`, `motion.spin_deg_per_s`,
     /// `motion.orbit.center`).
@@ -365,6 +412,10 @@ enum SchemaNode {
     Vec4,
     /// `Vec<String>` (`tags`).
     Tags,
+    /// `Vec<AnimationTrack>` (`animations.<clip>.tracks`).
+    Tracks,
+    /// `Vec<AnimKey>` (`animations.<clip>.tracks[N].keys`).
+    Keys,
     Scalar,
 }
 
@@ -407,6 +458,18 @@ fn default_pattern() -> Value {
     serde_json::to_value(Pattern::default()).expect("pattern defaults serialize")
 }
 
+fn default_animations() -> Value {
+    Value::Object(serde_json::Map::new())
+}
+
+fn default_animator() -> Value {
+    serde_json::to_value(Animator::default()).expect("animator defaults serialize")
+}
+
+fn default_model() -> Value {
+    serde_json::to_value(ModelRenderer::default()).expect("model defaults serialize")
+}
+
 #[derive(Clone, Copy, Debug)]
 struct FieldSpec {
     node: SchemaNode,
@@ -428,6 +491,10 @@ fn field_spec(node: SchemaNode, field: &str, light_is_point: bool) -> Option<Fie
             // (8 fps, 2 s, loop) so `set runtime.fps = 12` works on a scene
             // without a runtime block.
             "runtime" => spec(Runtime, Defaulted(default_runtime)),
+            // `animations` is omitted while empty. `set animations = {...}`
+            // creates/replaces the map; a child path materializes `{}` and then
+            // reports the missing clip with a "replace whole animations" hint.
+            "animations" => spec(Animations, Defaulted(default_animations)),
             "entities" => spec(Entities, NotAllowed),
             "materials" => spec(Materials, NotAllowed),
             _ => None,
@@ -449,10 +516,16 @@ fn field_spec(node: SchemaNode, field: &str, light_is_point: bool) -> Option<Fie
             "camera" => spec(Camera, OptionalComponent),
             "light" => spec(Light, OptionalComponent),
             "mesh" => spec(Mesh, OptionalComponent),
+            // ModelRenderer::default() has an empty `path`, which validation
+            // rejects (E013) until a valid asset path is assigned.
+            "model" => spec(Model, Defaulted(default_model)),
             // Motion/Orbit have full `Default` values, so a child path can
             // materialize them before writing (unlike camera/light/mesh, whose
             // required fields make an implicit default ambiguous).
             "motion" => spec(Motion, Defaulted(default_motion)),
+            // Animator::default() has `clip: ""`, which validation rejects
+            // until a real clip is assigned (documented in the Set doc).
+            "animator" => spec(Animator, Defaulted(default_animator)),
             "hidden" => spec(Scalar, NotAllowed),
             _ => None,
         },
@@ -477,6 +550,14 @@ fn field_spec(node: SchemaNode, field: &str, light_is_point: bool) -> Option<Fie
             "primitive" | "material" | "cast_shadow" => spec(Scalar, NotAllowed),
             _ => None,
         },
+        Model => match field {
+            // `path` is required and always serialized. `material` is omitted
+            // while None (set to null to clear); `cast_shadow` is omitted
+            // while true and can be created directly (false).
+            "path" => spec(Scalar, NotAllowed),
+            "material" | "cast_shadow" => spec(Scalar, OptionalScalar),
+            _ => None,
+        },
         Motion => match field {
             // Both fields are omitted at their defaults: spin zero is skipped,
             // orbit is Option. Materialize on child access.
@@ -498,6 +579,13 @@ fn field_spec(node: SchemaNode, field: &str, light_is_point: bool) -> Option<Fie
             "pattern" => spec(Pattern, Defaulted(default_pattern)),
             // `unlit` is omitted from the wire format while false.
             "unlit" => spec(Scalar, OptionalScalar),
+            // Optional image asset paths (RFC-0011): omitted while None, so
+            // an absent field can be created directly and null clears it.
+            "base_color_texture"
+            | "metallic_roughness_texture"
+            | "normal_texture"
+            | "occlusion_texture"
+            | "emissive_texture" => spec(Scalar, OptionalScalar),
             _ => None,
         },
         Pattern => match field {
@@ -506,8 +594,30 @@ fn field_spec(node: SchemaNode, field: &str, light_is_point: bool) -> Option<Fie
             "color_b" => spec(Vec4, NotAllowed),
             _ => None,
         },
+        AnimationClip => match field {
+            "duration_s" | "loop" => spec(Scalar, NotAllowed),
+            "tracks" => spec(Tracks, NotAllowed),
+            _ => None,
+        },
+        AnimationTrack => match field {
+            "target" | "property" => spec(Scalar, NotAllowed),
+            "keys" => spec(Keys, NotAllowed),
+            _ => None,
+        },
+        AnimKey => match field {
+            // `at` (default 0) and `value` are always serialized; `easing` is
+            // omitted while linear (the default) and can be created on write.
+            "at" => spec(Scalar, NotAllowed),
+            "value" => spec(Vec3, NotAllowed),
+            "easing" => spec(Scalar, OptionalScalar),
+            _ => None,
+        },
+        Animator => match field {
+            "clip" | "speed" | "loop" => spec(Scalar, NotAllowed),
+            _ => None,
+        },
         // Maps, arrays and scalars have no named fields.
-        Entities | Materials | Vec3 | Vec4 | Tags | Scalar => None,
+        Entities | Materials | Animations | Vec3 | Vec4 | Tags | Tracks | Keys | Scalar => None,
     }
 }
 
@@ -525,7 +635,7 @@ fn unknown_field_error(node: SchemaNode, field: &str, point_light: bool, path: &
         );
     } else if node == SchemaNode::Root {
         error = error.with_hint(
-            "root fields are `settings`, `runtime`, `entities` and `materials`; `revision`/`version` are managed by the transaction system",
+            "root fields are `settings`, `runtime`, `animations`, `entities` and `materials`; `revision`/`version` are managed by the transaction system",
         );
     }
     error
@@ -549,6 +659,14 @@ fn map_key_not_found_error(kind: SchemaNode, key: &str, path: &str) -> CommandEr
         .with_path(path)
         .with_hint(format!(
             "material '{key}' does not exist; set cannot create new map entries, so add it by replacing the whole `materials` object (or reference an existing material)"
+        )),
+        SchemaNode::Animations => CommandError::new(
+            code::PATH_NOT_FOUND,
+            format!("path '{path}' does not exist in the scene"),
+        )
+        .with_path(path)
+        .with_hint(format!(
+            "animation clip '{key}' does not exist; set cannot create new map entries, so add it by replacing the whole `animations` object (set path `animations` to the complete clip map)"
         )),
         _ => path_not_found(path),
     }
@@ -588,10 +706,15 @@ fn descend<'a>(
         | SchemaNode::Camera
         | SchemaNode::Light
         | SchemaNode::Mesh
+        | SchemaNode::Model
         | SchemaNode::Motion
         | SchemaNode::Orbit
         | SchemaNode::Material
-        | SchemaNode::Pattern => {
+        | SchemaNode::Pattern
+        | SchemaNode::AnimationClip
+        | SchemaNode::AnimationTrack
+        | SchemaNode::AnimKey
+        | SchemaNode::Animator => {
             let point_light = node == SchemaNode::Light && light_is_point(current);
             let Some(spec) = field_spec(node, segment, point_light) else {
                 return Err(unknown_field_error(node, segment, point_light, path));
@@ -617,11 +740,12 @@ fn descend<'a>(
             let slot = map.get_mut(segment).expect("field exists after materialization");
             Ok((slot, spec.node))
         }
-        SchemaNode::Entities | SchemaNode::Materials => {
-            let child = if node == SchemaNode::Entities {
-                SchemaNode::Entity
-            } else {
-                SchemaNode::Material
+        SchemaNode::Entities | SchemaNode::Materials | SchemaNode::Animations => {
+            let child = match node {
+                SchemaNode::Entities => SchemaNode::Entity,
+                SchemaNode::Materials => SchemaNode::Material,
+                SchemaNode::Animations => SchemaNode::AnimationClip,
+                _ => unreachable!("map nodes are enumerated above"),
             };
             let map = match current {
                 Value::Object(map) => map,
@@ -632,14 +756,25 @@ fn descend<'a>(
                 None => Err(map_key_not_found_error(node, segment, path)),
             }
         }
-        SchemaNode::Vec3 | SchemaNode::Vec4 | SchemaNode::Tags => {
+        SchemaNode::Vec3
+        | SchemaNode::Vec4
+        | SchemaNode::Tags
+        | SchemaNode::Tracks
+        | SchemaNode::Keys => {
+            // Elements of numeric/string arrays are scalars; `tracks` and
+            // `keys` hold objects whose fields can be addressed by child paths.
+            let element_node = match node {
+                SchemaNode::Tracks => SchemaNode::AnimationTrack,
+                SchemaNode::Keys => SchemaNode::AnimKey,
+                _ => SchemaNode::Scalar,
+            };
             let array = match current {
                 Value::Array(array) => array,
                 _ => return Err(path_not_found(path)),
             };
             let array_index = parse_index(segment, path)?;
             match array.get_mut(array_index) {
-                Some(slot) => Ok((slot, SchemaNode::Scalar)),
+                Some(slot) => Ok((slot, element_node)),
                 None => Err(path_not_found(path)),
             }
         }
@@ -664,10 +799,15 @@ fn assign(
         | SchemaNode::Camera
         | SchemaNode::Light
         | SchemaNode::Mesh
+        | SchemaNode::Model
         | SchemaNode::Motion
         | SchemaNode::Orbit
         | SchemaNode::Material
-        | SchemaNode::Pattern => {
+        | SchemaNode::Pattern
+        | SchemaNode::AnimationClip
+        | SchemaNode::AnimationTrack
+        | SchemaNode::AnimKey
+        | SchemaNode::Animator => {
             let point_light = node == SchemaNode::Light && light_is_point(current);
             let Some(spec) = field_spec(node, segment, point_light) else {
                 return Err(unknown_field_error(node, segment, point_light, path));
@@ -691,7 +831,7 @@ fn assign(
                 }
             }
         }
-        SchemaNode::Entities | SchemaNode::Materials => {
+        SchemaNode::Entities | SchemaNode::Materials | SchemaNode::Animations => {
             let map = match current {
                 Value::Object(map) => map,
                 _ => return Err(path_not_found(path)),
@@ -704,7 +844,11 @@ fn assign(
                 None => Err(map_key_not_found_error(node, segment, path)),
             }
         }
-        SchemaNode::Vec3 | SchemaNode::Vec4 | SchemaNode::Tags => {
+        SchemaNode::Vec3
+        | SchemaNode::Vec4
+        | SchemaNode::Tags
+        | SchemaNode::Tracks
+        | SchemaNode::Keys => {
             let array = match current {
                 Value::Array(array) => array,
                 _ => return Err(path_not_found(path)),

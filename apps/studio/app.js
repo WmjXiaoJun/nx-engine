@@ -73,6 +73,8 @@
     runtimeBar: $('#runtime-bar'),
     runtimeTag: $('#runtime-tag'),
     runtimeInfo: $('#runtime-info'),
+    runtimeScrub: $('#runtime-scrub'),
+    runtimeScrubLabel: $('#runtime-scrub-label'),
     runtimeMsg: $('#runtime-msg'),
     runtimeStepBtn: $('#runtime-step-btn'),
     sceneMeta: $('#scene-meta'),
@@ -633,7 +635,7 @@
     if (!isPlainObject(entity)) return 'empty';
     if (isPlainObject(entity.light)) return 'light';
     if (isPlainObject(entity.camera)) return 'camera';
-    if (isPlainObject(entity.mesh)) return 'mesh';
+    if (isPlainObject(entity.mesh) || isPlainObject(entity.model)) return 'mesh';
     return 'empty';
   }
 
@@ -641,7 +643,7 @@
     const type = entityType(entity);
     if (type === 'light') return entity.light?.type === 'point' ? 'point' : 'light';
     if (type === 'camera') return 'camera';
-    if (type === 'mesh') return entity.mesh?.primitive ?? 'mesh';
+    if (type === 'mesh') return entity.mesh?.primitive ?? (entity.model ? 'model' : 'mesh');
     return 'entity';
   }
 
@@ -695,7 +697,7 @@
   }
 
   function diffCounts(diff) {
-    if (!isPlainObject(diff)) return { entities: 0, materials: 0, settings: false, runtime: false };
+    if (!isPlainObject(diff)) return { entities: 0, materials: 0, settings: false, runtime: false, animations: false };
     return {
       entities:
         (diff.added_entities?.length ?? 0) + (diff.removed_entities?.length ?? 0) + (diff.changed_entities?.length ?? 0),
@@ -703,6 +705,7 @@
         (diff.added_materials?.length ?? 0) + (diff.removed_materials?.length ?? 0) + (diff.changed_materials?.length ?? 0),
       settings: Boolean(diff.settings_changed),
       runtime: Boolean(diff.runtime_changed),
+      animations: Boolean(diff.animations_changed),
     };
   }
 
@@ -1063,14 +1066,14 @@
     const rtUsable = runtimeUsable();
     if (state.runtimeView && !rtUsable) state.runtimeView = false;
     const runtimeActive = state.runtimeView && !!rtUsable;
-    const frameCount = rtUsable ? rtUsable.frames.length : (rt?.frame_count ?? 0);
+    const frameCount = rtUsable ? rtUsable.frames.length : Math.max(0, rt?.frame_count ?? 0);
     let frameIndex = 0;
-    if (rtUsable) {
+    if (frameCount > 0) {
       frameIndex = Math.min(
         Math.max(Number.isInteger(state.runtimeFrame) ? state.runtimeFrame : 0, 0),
-        rtUsable.frames.length - 1,
+        frameCount - 1,
       );
-      state.runtimeFrame = frameIndex;
+      if (rtUsable) state.runtimeFrame = frameIndex;
     }
     const runtimeBusy = state.busy === 'runtime' || state.runtimeBusy;
     const staticPlaying = state.playing && online;
@@ -1224,6 +1227,18 @@
         const fps = rt.fps || 8;
         const t = (frameIndex / fps).toFixed(2);
         els.runtimeInfo.textContent = `frame ${frameIndex} / ${frameCount} · t ${t} s · ${fps} fps · ${rt.loop ? 'loop' : 'once'}`;
+        if (els.runtimeScrub) {
+          els.runtimeScrub.max = String(Math.max(0, frameCount - 1));
+          els.runtimeScrub.value = String(frameCount > 0 ? frameIndex : 0);
+          els.runtimeScrub.disabled = !online || state.busy !== null || state.runtimeActionPending || frameCount <= 1;
+          els.runtimeScrub.setAttribute(
+            'aria-valuetext',
+            frameCount > 0 ? `frame ${frameIndex} / ${frameCount} · t ${t} s` : '没有可滚动帧',
+          );
+        }
+        if (els.runtimeScrubLabel) {
+          els.runtimeScrubLabel.textContent = frameCount > 0 ? `frame ${frameIndex} / ${frameCount} · ${t} s` : '—';
+        }
         let msg = '';
         let tone = 'idle';
         if (runtimeBusy) {
@@ -1342,6 +1357,21 @@
               el('span', {
                 class: `dchip ${diff.runtime_changed ? 'dchip-changed' : 'dchip-none'}`,
                 text: diff.runtime_changed ? '~ 有变化' : '无变化',
+              }),
+            ),
+          )
+        : null,
+      Object.hasOwn(diff, 'animations_changed') || diff.animations_changed
+        ? el(
+            'div',
+            { class: 'diff-row' },
+            el('span', { class: 'diff-key mono', text: 'animations' }),
+            el(
+              'div',
+              { class: 'diff-chips' },
+              el('span', {
+                class: `dchip ${diff.animations_changed ? 'dchip-changed' : 'dchip-none'}`,
+                text: diff.animations_changed ? '~ 有变化' : '无变化',
               }),
             ),
           )
@@ -2577,7 +2607,7 @@
     return { ok: failed === 0, failed };
   }
 
-  async function requestRuntimePreview(mode = 'play') {
+  async function requestRuntimePreview(mode = 'play', targetFrame = null) {
     if (state.busy || !(state.connected && state.server) || !runtimeAvailable()) {
       return false;
     }
@@ -2641,7 +2671,11 @@
         return false;
       }
       state.runtimeView = true;
-      state.runtimeFrame = 0;
+      const wantedFrame = targetFrame === null || targetFrame === undefined ? 0 : Math.trunc(Number(targetFrame));
+      state.runtimeFrame =
+        Number.isFinite(wantedFrame) && descriptor.frames.length > 0
+          ? Math.min(Math.max(wantedFrame, 0), descriptor.frames.length - 1)
+          : 0;
       state.imageFailed = false;
       state.runtimeError = null;
       state.runtimeNeedRebake = false;
@@ -2818,6 +2852,59 @@
       renderViewport();
     } finally {
       state.runtimeActionPending = false;
+    }
+  }
+
+  function onRuntimeScrubInput() {
+    if (!(state.connected && state.server) || state.busy || state.runtimeActionPending || !runtimeAvailable()) return;
+    const rt = state.runtime;
+    const usable = runtimeUsable();
+    const frameCount = usable ? usable.frames.length : Math.max(0, rt?.frame_count ?? 0);
+    if (!rt || frameCount <= 0) return;
+    const raw = Number(els.runtimeScrub?.value);
+    const index = Math.min(Math.max(Number.isFinite(raw) ? Math.round(raw) : 0, 0), frameCount - 1);
+    stopRuntimePlayback();
+    state.runtimeFrame = index;
+    state.imageFailed = false;
+    state.runtimeError = null;
+    // Scrubbing pauses playback. A usable cached frame shows immediately; a
+    // dirty/unbaked preview waits for the slider commit (change) to bake once.
+    if (usable && !state.runtimeNeedRebake) state.runtimeView = true;
+    renderViewport();
+  }
+
+  async function onRuntimeScrubChange() {
+    if (!(state.connected && state.server) || state.busy || state.runtimeActionPending || !runtimeAvailable()) return;
+    const before = state.runtime;
+    const beforeUsable = runtimeUsable();
+    const beforeCount = beforeUsable ? beforeUsable.frames.length : Math.max(0, before?.frame_count ?? 0);
+    if (!before || beforeCount <= 0) return;
+    const raw = Number(els.runtimeScrub?.value ?? state.runtimeFrame);
+    let index = Math.min(Math.max(Number.isFinite(raw) ? Math.round(raw) : 0, 0), beforeCount - 1);
+    state.runtimeActionPending = true;
+    try {
+      await refreshRuntimeQuiet();
+      if (state.busy || !runtimeAvailable()) return;
+      const rt = state.runtime;
+      const usable = runtimeUsable();
+      const count = usable ? usable.frames.length : Math.max(0, rt?.frame_count ?? 0);
+      if (!rt || count <= 0) return;
+      index = Math.min(index, count - 1);
+      state.runtimeFrame = index;
+      if (usable && !state.runtimeNeedRebake) {
+        stopRuntimePlayback();
+        state.runtimeView = true;
+        state.imageFailed = false;
+        state.runtimeError = null;
+        renderViewport();
+        return;
+      }
+      // Dirty or never-baked preview: bake once, then show the chosen frame
+      // (paused). requestRuntimePreview clamps to the freshly baked frame list.
+      await requestRuntimePreview('scrub', index);
+    } finally {
+      state.runtimeActionPending = false;
+      renderViewport();
     }
   }
 
@@ -3643,6 +3730,29 @@
       }
     }
 
+    // 4b) imported model -> whole-object set on entities.<id>.model (or null)
+    const modelPathNode = container.querySelector('[name="model-path"]');
+    if (modelPathNode) {
+      const baseModel = isPlainObject(entity.model) ? entity.model : null;
+      const path = String(modelPathNode.value ?? '').trim();
+      if (path.length === 0) {
+        if (baseModel) ops.push({ op: 'set', path: `entities.${id}.model`, value: null });
+      } else {
+        const materialNode = container.querySelector('[name="model-material"]');
+        const material = materialNode ? String(materialNode.value ?? '') : '';
+        const castBox = container.querySelector('[name="model-cast-shadow"]');
+        const castShadow = castBox ? Boolean(castBox.checked) : true;
+        const basePath = baseModel?.path ?? '';
+        const baseMaterial = baseModel?.material ?? '';
+        const baseCastShadow = baseModel ? baseModel.cast_shadow !== false : true;
+        if (!baseModel || basePath !== path || baseMaterial !== material || baseCastShadow !== castShadow) {
+          const value = { path, cast_shadow: castShadow };
+          if (material.length > 0) value.material = material;
+          ops.push({ op: 'set', path: `entities.${id}.model`, value });
+        }
+      }
+    }
+
     // 5) camera -> set fov/near/far + settings.active_camera
     if (isPlainObject(entity.camera)) {
       const cam = entity.camera;
@@ -3728,6 +3838,29 @@
       }
     }
 
+    // 7) animation binding -> whole-object set on entities.<id>.animator (or null)
+    const animatorClipNode = container.querySelector('[name="animator-clip"]');
+    if (animatorClipNode) {
+      const baseAnimator = isPlainObject(entity.animator) ? entity.animator : null;
+      const clip = String(animatorClipNode.value ?? '');
+      if (clip.length === 0) {
+        if (baseAnimator) ops.push({ op: 'set', path: `entities.${id}.animator`, value: null });
+      } else {
+        const speed = readNumber(container, 'animator-speed');
+        if (!Number.isFinite(speed) || speed < 0.01 || speed > 20) {
+          return { ops: [], error: 'animator.speed 必须在 0.01..20 内。' };
+        }
+        const loopBox = container.querySelector('[name="animator-loop"]');
+        const loop = loopBox ? Boolean(loopBox.checked) : true;
+        const baseClip = baseAnimator?.clip ?? '';
+        const baseSpeed = baseAnimator?.speed ?? 1;
+        const baseLoop = baseAnimator ? baseAnimator.loop !== false : true;
+        if (!baseAnimator || baseClip !== clip || baseSpeed !== speed || baseLoop !== loop) {
+          ops.push({ op: 'set', path: `entities.${id}.animator`, value: { clip, speed, loop } });
+        }
+      }
+    }
+
     return { ops, error: null };
   }
 
@@ -3808,6 +3941,24 @@
         ops.push({ op: 'set', path: `materials.${name}.unlit`, value: wantUnlit });
       }
     }
+
+    // P2-2 scene-material image textures (RFC-0011): optional scalar paths.
+    // Empty input clears with null; non-empty sets the field path directly.
+    for (const field of [
+      'base_color_texture',
+      'metallic_roughness_texture',
+      'normal_texture',
+      'occlusion_texture',
+      'emissive_texture',
+    ]) {
+      const node = container.querySelector(`[name="mat-${field.replaceAll('_', '-')}"]`);
+      if (!node) continue;
+      const want = String(node.value ?? '').trim();
+      const baseValue = typeof material[field] === 'string' ? material[field] : '';
+      if (want === baseValue) continue;
+      ops.push({ op: 'set', path: `materials.${name}.${field}`, value: want.length > 0 ? want : null });
+    }
+
     return { ops, error: null };
   }
 
@@ -4101,6 +4252,60 @@
       );
     }
 
+    // P2-2 model assets: an optional glTF/GLB reference, editable as a
+    // whole-object set (or null to remove). Kept separate from the primitive
+    // `mesh` block; an entity can use either or both.
+    const model = isPlainObject(entity.model) ? entity.model : null;
+    const modelMaterialIds = Object.keys(scene.materials ?? {}).sort();
+    const modelMaterialOptions = [
+      { value: '', label: 'glTF 内置材质（不覆盖）' },
+      ...modelMaterialIds.map((name) => ({ value: name, label: name })),
+    ];
+    if (model?.material && !modelMaterialIds.includes(model.material)) {
+      modelMaterialOptions.push({ value: model.material, label: `${model.material}（缺失材质）` });
+    }
+    const modelCastShadowBox = el('input', { type: 'checkbox', name: 'model-cast-shadow', id: 'model-cast-shadow' });
+    modelCastShadowBox.checked = !model || model.cast_shadow !== false;
+    parts.push(
+      el(
+        'div',
+        { class: 'prop-section', id: 'entity-model-section' },
+        el('span', { class: 'prop-section-title', text: 'MODEL · glTF / GLB' }),
+        el(
+          'div',
+          { class: 'field-row' },
+          el('span', { class: 'field-label', text: 'path' }),
+          inputNode(
+            {
+              type: 'text',
+              name: 'model-path',
+              id: 'model-path',
+              placeholder: 'assets/models/nx/model.glb',
+              autocomplete: 'off',
+              spellcheck: 'false',
+              'aria-label': 'glTF/GLB 模型路径',
+            },
+            model?.path ?? '',
+          ),
+        ),
+        el(
+          'div',
+          { class: 'field-row' },
+          el('span', { class: 'field-label', text: 'material' }),
+          selectNode(
+            { name: 'model-material', id: 'model-material', 'aria-label': '模型材质覆盖' },
+            modelMaterialOptions,
+            model?.material ?? '',
+          ),
+        ),
+        el('label', { class: 'field-inline' }, modelCastShadowBox, el('span', { text: '投射阴影（cast_shadow）' })),
+        el('p', {
+          class: 'field-note',
+          text: 'assets/ 下的相对 .glb/.gltf 路径（如 assets/models/nx/twin_pump_station.glb）；空路径 = 无模型。应用时整体 set entities.<id>.model；material 留空用 glTF 内置 PBR 系数，选中则覆盖所有 primitive。glTF 贴图/骨骼/动画暂不支持。',
+        }),
+      ),
+    );
+
     // P2-1 per-entity motion: whole-object set on entities.<id>.motion (or null).
     const motion = isPlainObject(entity.motion) ? entity.motion : null;
     const motionOrbit = isPlainObject(motion?.orbit) ? motion.orbit : null;
@@ -4143,8 +4348,76 @@
       ),
     );
 
+    // P2-2 per-entity property animation: whole-object set on
+    // entities.<id>.animator (or null to remove). Missing animator fields take
+    // Animator defaults: speed 1.0, loop true.
+    const animations = isPlainObject(scene.animations) ? scene.animations : {};
+    const animationIds = Object.keys(animations).sort();
+    const animator = isPlainObject(entity.animator) ? entity.animator : null;
+    const animatorClipOptions = [
+      { value: '', label: 'None（无动画）' },
+      ...animationIds.map((clipId) => {
+        const clip = isPlainObject(animations[clipId]) ? animations[clipId] : {};
+        const duration = finiteNumber(clip.duration_s) ? `${clip.duration_s}s` : '?s';
+        const tracks = Array.isArray(clip.tracks) ? clip.tracks.length : 0;
+        return { value: clipId, label: `${clipId} · ${duration} · ${tracks} tracks` };
+      }),
+    ];
+    if (animator?.clip && !animationIds.includes(animator.clip)) {
+      animatorClipOptions.push({ value: animator.clip, label: `${animator.clip}（缺失 clip）` });
+    }
+    const animatorLoopBox = el('input', { type: 'checkbox', name: 'animator-loop', id: 'animator-loop' });
+    animatorLoopBox.checked = animator ? animator.loop !== false : true;
+    parts.push(
+      el(
+        'div',
+        { class: 'prop-section', id: 'entity-animator-section' },
+        el('span', { class: 'prop-section-title', text: 'ANIMATION' }),
+        el(
+          'div',
+          { class: 'field-row' },
+          el('span', { class: 'field-label', text: 'clip' }),
+          selectNode(
+            { id: 'animator-clip', name: 'animator-clip', 'aria-label': '动画片段 clip' },
+            animatorClipOptions,
+            animator?.clip ?? '',
+          ),
+        ),
+        el(
+          'div',
+          { class: 'field-row' },
+          el('span', { class: 'field-label', text: 'speed' }),
+          inputNode(
+            {
+              type: 'number',
+              step: '0.01',
+              min: '0.01',
+              max: '20',
+              name: 'animator-speed',
+              id: 'animator-speed',
+              'aria-label': '动画播放速度 0.01..20',
+            },
+            animator?.speed ?? 1,
+          ),
+        ),
+        el('label', { class: 'field-inline' }, animatorLoopBox, el('span', { text: '循环播放（animator.loop）' })),
+        el('p', {
+          class: 'field-note',
+          text:
+            animationIds.length === 0
+              ? '场景中还没有动画片段（animations）。可在 JSON / LLM 中用 set animations = {...} 添加 clip、tracks 与 keys；这里可绑定或移除已有 clip。'
+              : `选择 clip 即启用 animator；speed 0.01..20，loop 默认 true。应用时整体 set entities.${id}.animator = {clip,speed,loop}；None → null。静态渲染仍用 authored transform，播放 / 单步 / scrub 时预览采样动画。`,
+        }),
+      ),
+    );
+
     if (type === 'empty') {
-      parts.push(el('p', { class: 'field-note', text: '该实体没有 mesh / light / camera 组件，仅可编辑名称、transform 与 motion。' }));
+      parts.push(
+        el('p', {
+          class: 'field-note',
+          text: '该实体没有 mesh / light / camera 组件，仍可编辑名称、transform、model、motion 与 animator。',
+        }),
+      );
     }
 
     parts.push(el('p', { class: 'prop-error', id: 'entity-form-error', hidden: true }));
@@ -4315,6 +4588,45 @@
           text: 'pattern：color_a/b 为 RGBA 0–1；scale 2..64（UV 每轴单元数）；纹理与 base_color 相乘（精确 pattern 色请把 base_color 设为 [1,1,1,1]）。应用时整体 set materials.<id>.pattern 对象 / null 移除；unlit 用 set materials.<id>.unlit；base_color 等仍用 set_material。修改任一 pattern 字段会自动勾选「启用 pattern」。',
         }),
       ),
+      el(
+        'div',
+        { class: 'prop-section', id: 'material-textures-section' },
+        el('span', { class: 'prop-section-title', text: 'IMAGE TEXTURES · PBR' }),
+        el(
+          'div',
+          { class: 'field-row' },
+          el('span', { class: 'field-label', text: 'baseColor' }),
+          inputNode({ type: 'text', name: 'mat-base-color-texture', id: 'material-base-color-texture', placeholder: 'assets/textures/...png', autocomplete: 'off', spellcheck: 'false', 'aria-label': '材质 base_color_texture 路径' }, material.base_color_texture ?? ''),
+        ),
+        el(
+          'div',
+          { class: 'field-row' },
+          el('span', { class: 'field-label', text: 'metal/rough' }),
+          inputNode({ type: 'text', name: 'mat-metallic-roughness-texture', id: 'material-metallic-roughness-texture', placeholder: 'assets/textures/...png', autocomplete: 'off', spellcheck: 'false', 'aria-label': '材质 metallic_roughness_texture 路径' }, material.metallic_roughness_texture ?? ''),
+        ),
+        el(
+          'div',
+          { class: 'field-row' },
+          el('span', { class: 'field-label', text: 'normal' }),
+          inputNode({ type: 'text', name: 'mat-normal-texture', id: 'material-normal-texture', placeholder: 'assets/textures/...png', autocomplete: 'off', spellcheck: 'false', 'aria-label': '材质 normal_texture 路径' }, material.normal_texture ?? ''),
+        ),
+        el(
+          'div',
+          { class: 'field-row' },
+          el('span', { class: 'field-label', text: 'occlusion' }),
+          inputNode({ type: 'text', name: 'mat-occlusion-texture', id: 'material-occlusion-texture', placeholder: 'assets/textures/...png', autocomplete: 'off', spellcheck: 'false', 'aria-label': '材质 occlusion_texture 路径' }, material.occlusion_texture ?? ''),
+        ),
+        el(
+          'div',
+          { class: 'field-row' },
+          el('span', { class: 'field-label', text: 'emissive' }),
+          inputNode({ type: 'text', name: 'mat-emissive-texture', id: 'material-emissive-texture', placeholder: 'assets/textures/...png', autocomplete: 'off', spellcheck: 'false', 'aria-label': '材质 emissive_texture 路径' }, material.emissive_texture ?? ''),
+        ),
+        el('p', {
+          class: 'field-note',
+          text: '图片贴图（可选）：assets/ 下 .png/.jpg/.jpeg，≤240 字节；留空 = 清除（set null）。baseColor / emissive 为 sRGB，metallic-roughness / normal / occlusion 为 linear。base_color_texture 与 pattern 互斥（服务端 E008，先取消勾选 pattern 或清空贴图）。emissive_texture 与 emissive 相乘（emissive 为 0 时不发光）；缺文件会在渲染前报错。',
+        }),
+      ),
       el('p', { class: 'field-note', text: 'base_color 分量 0–1；metallic ∈ [0,1]；roughness ∈ (0,1]；emissive ≥ 0。修改会通过 set_material 影响所有引用该材质的实体。' }),
       el('p', { class: 'prop-error', id: 'material-form-error', hidden: true }),
       el(
@@ -4346,6 +4658,9 @@
               const tags = [];
               if (isPlainObject(material.pattern)) tags.push(`pattern:${material.pattern.kind ?? '?'}`);
               if (material.unlit === true) tags.push('unlit');
+              if (typeof material.base_color_texture === 'string') tags.push('tex:base');
+              if (typeof material.emissive_texture === 'string') tags.push('tex:emissive');
+              if (typeof material.normal_texture === 'string') tags.push('tex:normal');
               return el(
                 'li',
                 {},
@@ -4476,6 +4791,8 @@
     const isMock = state.server?.server?.mode === 'mock';
     const baseRuntime = isPlainObject(scene.runtime) ? scene.runtime : null;
     const motionCount = Object.values(scene.entities ?? {}).filter((entity) => isPlainObject(entity?.motion)).length;
+    const animatorCount = Object.values(scene.entities ?? {}).filter((entity) => isPlainObject(entity?.animator)).length;
+    const animationCount = Object.keys(scene.animations ?? {}).length;
     const runtimeEnabledBox = el('input', {
       type: 'checkbox',
       name: 'settings-runtime-enabled',
@@ -4547,7 +4864,7 @@
           el('label', { class: 'field-inline' }, runtimeLoopBox, el('span', { text: '循环播放（loop）' })),
           el('p', {
             class: 'field-note',
-            text: `runtime 块以整体对象 set runtime 提交 / 取消勾选以 null 移除；fps 1..12，duration_s 1..4；帧数 = ceil(duration_s × fps)（至少 2）。当前场景 motion 实体：${motionCount} 个；${baseRuntime ? 'runtime 已启用' : 'runtime 未设置（无 runtime 但有 motion 时按默认 8 fps / 2 s / loop）'}。${isMock ? 'Node mock 无运行时渲染器：/api/runtime available=false，preview 422；请用真实后端 + demos/scenes/orbit-showcase.json 播放。' : '应用后需重新播放 / 单步以烘焙新预览（场景变更后旧帧失效）。'}`,
+            text: `runtime 块以整体对象 set runtime 提交 / 取消勾选以 null 移除；fps 1..12，duration_s 1..4；帧数 = ceil(duration_s × fps)（至少 2）。当前场景 motion 实体：${motionCount} 个；animator 实体：${animatorCount} 个；动画片段：${animationCount} 个；${baseRuntime ? 'runtime 已启用' : 'runtime 未设置（无 runtime 但有 motion / animator 时按默认 8 fps / 2 s / loop）'}。${isMock ? 'Node mock 无运行时渲染器：/api/runtime available=false，preview 422；请用真实后端 + demos/scenes/orbit-showcase.json 或 animation-showcase.json 播放。' : '应用后需重新播放 / 单步 / scrub 以烘焙新预览（场景变更后旧帧失效）。'}`,
           }),
         ),
         el('p', {
@@ -5261,6 +5578,10 @@
     });
     els.runtimeStepBtn?.addEventListener('click', () => {
       void onRuntimeStepClick();
+    });
+    els.runtimeScrub?.addEventListener('input', onRuntimeScrubInput);
+    els.runtimeScrub?.addEventListener('change', () => {
+      void onRuntimeScrubChange();
     });
     els.resetViewBtn.addEventListener('click', () => {
       onRuntimeResetClick();

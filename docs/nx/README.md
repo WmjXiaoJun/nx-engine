@@ -33,7 +33,7 @@ cargo run -p nx_demo --bin nx_llm_loop_demo
 
 # Studio web prototype + mock API (Node.js, no npm deps)
 cd apps/studio && PORT=4174 node server.mjs   # 4173 may be used by other local services
-node smoke-test.mjs                            # 56 assertions against the mock API
+node smoke-test.mjs                            # 234 assertions against the mock API
 
 # Studio with the REAL engine backend (SceneStore + DeepSeek or offline mock + render + image diff)
 cargo run -p nx_studio_server --bin nx-studio-server -- --port 4180
@@ -62,7 +62,7 @@ cargo run -p nx_studio_server --bin nx-studio-server -- --port 4180
 - `nx_gguf` — zero-dependency GGUF v2/v3 reader: metadata, tensor directory, on-demand dequantization (F32/F16/Q4_0/Q8_0) and architecture/tokenizer metadata helpers.
 - `nx_llm_local` — **interface-only** local LLM provider placeholder (`LocalProvider` + planned model catalogue; `chat_stream` returns structured `UnsupportedCapability`; no runtime/tests in this phase).
 
-See `docs/nx/KNOWN_ISSUES.md` for the known-issues list, `docs/nx/P0_REPORT.md` / `P1_REPORT.md` / `P2_REPORT.md` / `P2_1_REPORT.md` / `P2_1_RUNTIME_REPORT.md` / `P2_2_REPORT.md` for phase reports, and **`docs/nx/USER_GUIDE.md`** for the hands-on Studio v2 walkthrough. Online demo gallery: <https://wmjxiaojun.github.io/nx-engine/> (source: `demos/`, documented in `demos/README.md`). The current full design baseline is **`docs/design/DESIGN_V4.md`** (a copy of the workspace-root `DESIGN_V4.md`; with RFC-0004 Studio API, RFC-0005 local-LLM interface, RFC-0006 runtime preview and RFC-0007 materials/primitives).
+See `docs/nx/KNOWN_ISSUES.md` for the known-issues list, `docs/nx/P0_REPORT.md` / `P1_REPORT.md` / `P2_REPORT.md` / `P2_1_REPORT.md` / `P2_1_RUNTIME_REPORT.md` / `P2_2_REPORT.md` / `P2_2_ANIMATION_REPORT.md` / `P2_2_MODEL_ASSETS_REPORT.md` / `P2_2_TEXTURES_REPORT.md` / `P2_2_MATERIAL_TEXTURES_REPORT.md` for phase reports, and **`docs/nx/USER_GUIDE.md`** for the hands-on Studio v2 walkthrough. Online demo gallery: <https://wmjxiaojun.github.io/nx-engine/> (source: `demos/`, documented in `demos/README.md`). The current full design baseline is **`docs/design/DESIGN_V4.md`** (a copy of the workspace-root `DESIGN_V4.md`; with RFC-0004 Studio API, RFC-0005 local-LLM interface, RFC-0006 runtime preview, RFC-0007 materials/primitives, RFC-0008 property animation, RFC-0009 model assets, RFC-0010 glTF textures and RFC-0011 scene-material textures). The product direction is **`docs/design/DIGITAL_TWIN.md`** (digital-twin-first, game-capable).
 
 ## Fork discipline
 
@@ -72,8 +72,8 @@ See `docs/nx/KNOWN_ISSUES.md` for the known-issues list, `docs/nx/P0_REPORT.md` 
 
 ## Next (P2 → P3, see DESIGN_V4.md)
 
-- P2-1 (partly done): baked runtime preview Play/Pause/Step + motion/runtime editing + persistence/diagnostics are in; remaining: a live fixed-step/real-time loop, camera/render improvements, animation clips, live playback progress/cancel.
-- P2-2 (started): **new primitives + procedural material patterns + unlit + Studio editors** are in (RFC-0007 / P2_2_REPORT); remaining: image-file/glTF asset pipeline, animation clips, audio, runtime UI, 2D/VFX.
+- P2-1 (partly done): baked runtime preview Play/Pause/Step + motion/runtime editing + persistence/diagnostics are in; remaining: a live fixed-step/real-time loop, camera/render improvements, live playback progress/cancel.
+- P2-2 (first increments): **new primitives + procedural material patterns + unlit + Studio editors** (RFC-0007 / P2_2_REPORT), **property animation clip + animator + scrub** (RFC-0008 / P2_2_ANIMATION_REPORT), **glTF/GLB model assets** (RFC-0009 / P2_2_MODEL_ASSETS_REPORT), **glTF material textures** (RFC-0010 / P2_2_TEXTURES_REPORT), and **scene-material image textures** (RFC-0011 / P2_2_MATERIAL_TEXTURES_REPORT) are in; remaining: asset browser/manifest/upload, audio, runtime UI, 2D/VFX, skeletal/state-machine animation, real-time loop.
 - P2-3: scripting VM, physics, navigation/classic AI, native build, replay; model catalog/roles/router/Gateway/cost ledger.
 - P3: wasm build + browser verification, CI on GitHub, record/replay + agent evals.
 - Local LLM (optional, per user: interface only this phase): see RFC-0005 — Q8_0 Qwen2.5-0.5B on the shared RenderDevice first, then Q4_K etc.
