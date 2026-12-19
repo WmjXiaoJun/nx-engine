@@ -20,7 +20,7 @@
 use std::path::{Path, PathBuf};
 
 use nx_bevy_render::{render_scene_sequence, render_scene_to_png};
-use nx_scene::Scene;
+use nx_scene::{RuntimeSettings, Scene};
 
 fn engine_root() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("../..")
@@ -310,5 +310,66 @@ fn digital_twin_showcase_renders_imported_glb_model() {
     assert!(
         diff.changed_pixels > 2_000,
         "the imported GLB must visibly contribute to the render: {diff:?}"
+    );
+}
+
+/// P2-2 telemetry (RFC-0012): the runtime sequence must sample telemetry
+/// bindings per frame. A 2-frame bake (fps 1 x 1 s -> t=0 and t=1.0) is rendered
+/// with bindings and again with the same motion but no bindings; the t=1.0
+/// difference isolates the telemetry-driven material state. Frame 0 matches
+/// the authored static scene because binding `from` values equal the authored
+/// material fields.
+#[test]
+#[ignore = "requires a GPU / wgpu adapter; run manually with --ignored --nocapture"]
+fn digital_twin_telemetry_bindings_change_preview_frames() {
+    let out_dir = engine_root().join("out/telemetry_gpu_check");
+    let baseline_dir = engine_root().join("out/telemetry_gpu_check_without");
+    let static_png = engine_root().join("out/visual_check/digital-twin-telemetry-static.png");
+    let scene = digital_twin_showcase();
+    assert!(scene.has_telemetry(), "demo carries telemetry channels/bindings");
+    assert_eq!(scene.telemetry.len(), 2);
+    assert_eq!(scene.bindings.len(), 3);
+
+    // 1 fps x 1 s clamps to at least 2 samples: t = 0.0 and t = 1.0 (the
+    // bearing-temperature peak). Motion is identical in both bakes.
+    let mut short = scene.clone();
+    short.runtime = Some(RuntimeSettings {
+        fps: 1,
+        duration_s: 1.0,
+        looping: true,
+    });
+    assert_eq!(short.preview_times(), vec![0.0, 1.0]);
+
+    render_scene_to_png(&short, &static_png).expect("telemetry demo static render");
+    let frames = render_scene_sequence(&short, &out_dir).expect("telemetry demo sequence renders");
+    assert_eq!(frames.len(), 2);
+
+    let zero_diff = pixel_diff(&frames[0], &static_png);
+    eprintln!(
+        "telemetry frame 0 vs static: changed_pixels={} MAE={:.3}",
+        zero_diff.changed_pixels, zero_diff.mean_abs_error
+    );
+    assert_eq!(
+        zero_diff.changed_pixels, 0,
+        "frame 0 must match the authored static scene when binding.from == authored values: {zero_diff:?}"
+    );
+
+    // Same t=1.0 and same motion, but without bindings. Only telemetry-driven
+    // material states differ between these two images.
+    let mut no_bindings = short.clone();
+    no_bindings.bindings.clear();
+    let baseline = render_scene_sequence(&no_bindings, &baseline_dir)
+        .expect("telemetry demo sequence without bindings renders");
+    assert_eq!(baseline.len(), 2);
+    let telemetry_diff = pixel_diff(&frames[1], &baseline[1]);
+    eprintln!(
+        "telemetry t=1.0 with vs without bindings: changed_pixels={} ratio={:.4} MAE={:.2}",
+        telemetry_diff.changed_pixels,
+        telemetry_diff.changed_ratio,
+        telemetry_diff.mean_abs_error
+    );
+    assert!(
+        telemetry_diff.changed_pixels > 500,
+        "telemetry bindings must visibly change material colours at t=1.0: {telemetry_diff:?}"
     );
 }

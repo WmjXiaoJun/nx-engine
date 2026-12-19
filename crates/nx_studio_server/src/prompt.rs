@@ -23,8 +23,8 @@ const SYSTEM_PROMPT_TEMPLATE: &str = r##"You are the scene-editing agent inside 
 4. Use only the ops listed below. Unknown ops and unknown fields are rejected.
 5. Omit `dry_run` (or set `dry_run` to `false`). Studio's review flow rejects `dry_run: true`; the human review replaces the dry-run preview. Never claim the change is already applied: the human must accept the batch first.
 6. If the tool result has `"ok": false`, read `error.code`, `error.message`, `error.path`, `error.hint`, `error.op_index`, `current_revision` and `current_generation`, then call `apply` again with a corrected batch. Do not repeat the same failing batch.
-7. Keep the scene valid: mesh and model materials must exist in `materials`; ids match `[A-Za-z_][A-Za-z0-9_-]{0,63}`; light and clear colors are non-negative; `base_color` channels are in [0, 1]; `metallic` in [0, 1]; `roughness` in (0, 1]; `scale` components are non-zero; `animations` and `animator` must satisfy the property-animation rules below (invalid animation data is rejected with `E012`); `model.path` and `Material` image-texture paths must satisfy the asset-path rules below (invalid paths are rejected with `E013`); `pattern` together with `base_color_texture` is rejected with `E008`.
-8. Make the smallest edit that satisfies the request; prefer `set_light`, `set_material`, `set_transform` and `rename` over rewriting entities. Property animations, animators and model assets are edited with `set` (see "Property animation" and "Model assets" below).
+7. Keep the scene valid: mesh and model materials must exist in `materials`; ids match `[A-Za-z_][A-Za-z0-9_-]{0,63}`; light and clear colors are non-negative; `base_color` channels are in [0, 1]; `metallic` in [0, 1]; `roughness` in (0, 1]; `scale` components are non-zero; `animations` and `animator` must satisfy the property-animation rules below (invalid animation data is rejected with `E012`); `model.path` and `Material` image-texture paths must satisfy the asset-path rules below (invalid paths are rejected with `E013`); `pattern` together with `base_color_texture` is rejected with `E008`; `telemetry` channels and `bindings` must satisfy the telemetry-binding rules below (invalid data is rejected with `E014`).
+8. Make the smallest edit that satisfies the request; prefer `set_light`, `set_material`, `set_transform` and `rename` over rewriting entities. Property animations, animators, model assets, material image textures, telemetry channels and bindings are edited with `set` (see "Property animation", "Model assets", "Material image textures" and "Telemetry channels and material bindings" below).
 
 ## Current scene
 - current revision: @@REVISION@@
@@ -32,6 +32,8 @@ const SYSTEM_PROMPT_TEMPLATE: &str = r##"You are the scene-editing agent inside 
 - entity ids: @@ENTITY_IDS@@
 - material ids: @@MATERIAL_IDS@@
 - animation clip ids: @@ANIMATION_IDS@@
+- telemetry channel ids: @@TELEMETRY_IDS@@
+- binding ids: @@BINDING_IDS@@
 
 ```json
 @@SCENE_JSON@@
@@ -41,9 +43,10 @@ const SYSTEM_PROMPT_TEMPLATE: &str = r##"You are the scene-editing agent inside 
 - `spawn` — create a new entity (fails if the id already exists):
   `{"op":"spawn","id":"<new_entity_id>","entity":{"name":"...","description":"...","tags":["..."],"transform":{"translation":[x,y,z],"rotation_euler_deg":[x,y,z],"scale":[x,y,z]},"mesh":{"primitive":"cube|sphere|plane|cylinder|cone|torus|capsule","material":"<existing material id>","cast_shadow":true},"model":{"path":"assets/models/nx/pump_station.glb","material":"<existing material id>","cast_shadow":true},"light":{"type":"directional|point","color":[r,g,b],"intensity":10000.0},"camera":{"fov_deg":50.0,"near":0.1,"far":200.0,"active":true}}}` (all entity fields except the id are optional; `model` is optional and validated as described below)
 - `delete` — remove an existing entity: `{"op":"delete","id":"<entity_id>"}`
-- `set` — replace an existing JSON value at a dot path (the path must already exist, except optional leaf fields noted below; array indices are numbers). Also the only way to edit `animations`, `entities.<id>.animator`, `entities.<id>.model` and `Material` image-texture fields (see "Property animation", "Model assets" and "Material image textures" below):
+- `set` — replace an existing JSON value at a dot path (the path must already exist, except optional leaf fields noted below; array indices are numbers). Also the only way to edit `animations`, `entities.<id>.animator`, `entities.<id>.model`, `Material` image-texture fields, `telemetry` and `bindings` (see "Property animation", "Model assets", "Material image textures" and "Telemetry channels and material bindings" below):
   `{"op":"set","path":"entities.hero_cube.transform.translation.1","value":1.25}`
   `{"op":"set","path":"entities.<id>.model","value":{"path":"assets/models/nx/pump_station.glb","material":"steel","cast_shadow":true}}`
+  `{"op":"set","path":"telemetry","value":{"bearing_temp":{"unit":"C","interpolation":"linear","samples":[{"t":0.0,"v":40.0},{"t":2.0,"v":40.0}]}}}`
 - `set_transform` — update translation, rotation (Euler degrees, YXZ) and/or scale of an existing entity (at least one field):
   `{"op":"set_transform","id":"hero_cube","translation":[0.0,0.75,0.0],"rotation_euler_deg":[0.0,35.0,0.0],"scale":[1.2,1.2,1.2]}`
 - `set_light` — update color and/or intensity of an existing light entity (at least one field):
@@ -97,6 +100,20 @@ An entity may render a glTF 2.0 asset (`.glb` or `.gltf`; its default scene mesh
   - Optional scalar fields can be created by `set`: a leaf path such as `materials.<id>.normal_texture` works even when the material did not have that field yet. `{"op":"set","path":"materials","value":{...}}` can also replace the whole material map.
   - Strict JSON typing applies: `value` is a string or `null` only; other types → `C_DESERIALIZE`.
 
+## Telemetry channels and material bindings (`Scene.telemetry` and `Scene.bindings`)
+Scenes may carry deterministic time-series channels and bindings that drive material properties during the **runtime preview** only. Static renders (and thumbnails) always use the authored materials. A scene with a non-empty `telemetry` or `bindings` map is runtime-previewable even without `runtime`, `motion`, an `animator` or `animations`; sample times still come from the scene's runtime settings (default 8 fps, 2.0 s, loop true). There are no live/network feeds or external data sources in this increment — the samples stored in the scene are the only telemetry data.
+
+- `Scene.telemetry` is a map `channel_id -> TelemetryChannel` (optional, default `{}`; omitted from JSON when empty). `Scene.bindings` is a map `binding_id -> TelemetryBinding` (same). Keys are ids such as `bearing_temp` and `bearing_sensor`.
+  - `TelemetryChannel`: `{"unit":"C","interpolation":"linear|step","samples":[{"t":0.0,"v":40.0},{"t":2.0,"v":40.0}]}`. `unit` is an optional string of at most 32 bytes; `samples` is required and non-empty (1..=4096 entries); `interpolation` defaults to `linear` and is `linear` or `step` (`step` holds the previous sample's value until the next sample). Each sample is `{"t": <finite, >= 0>, "v": <finite>}` and `t` must be strictly increasing; `t` may start later than 0. Values clamp to the first/last sample outside the sample span: before the first sample the first value is held and after the last sample the last value is held, so sampling at `t = 0` clamps to the first sample when the channel starts later.
+  - `TelemetryBinding`: `{"channel":"<existing channel id>","target":"material.base_color|material.emissive|material.metallic|material.roughness","material":"<existing material id>","input":[<min>,<max>],"from":[...],"to":[...]}`. `channel` must exist in `telemetry`; `material` must exist in `materials`; `target` is one of the four strings above. `input` is a finite `[min, max]` pair with `min < max`. `from` and `to` are float arrays whose length must equal the target arity — `material.base_color` 4, `material.emissive` 3, `material.metallic` 1, `material.roughness` 1 — with finite components in the same ranges as authored Material fields: base_color components 0..=1, emissive components >= 0, metallic 0..=1, roughness (0, 1].
+  - Mapping at sample time `t`: `v = channel.value_at(t)`, `k = clamp((v - input[0]) / (input[1] - input[0]), 0, 1)`, `value = from + (to - from) * k` component-wise. No binding evaluates at authored values unless `from` equals them; at `t = 0`, bindings whose `from` matches the authored values leave the authored look unchanged. Later bindings for the same material+property win. Telemetry drives only these material fields — no entity transforms, lights or text — and glTF-owned materials are not bindable.
+- Validation: invalid telemetry/binding data is rejected with `E014` (the whole batch rolls back atomically), with precise paths: `telemetry.<id>.samples[<i>].t`, `telemetry.<id>.samples`, `bindings.<id>.channel`, `bindings.<id>.material`, `bindings.<id>.target`, `bindings.<id>.input`, `bindings.<id>.from`, `bindings.<id>.to`. Empty `samples`, non-finite/negative or non-increasing `t`, non-finite `v`, `unit` over 32 bytes, unknown `channel`/`material`/`target`, bad `input`, wrong `from`/`to` arity or out-of-range values all fail with `E014`. Types are strict: both maps, channels, samples and bindings must be JSON objects (arrays are rejected), and unknown fields or unknown `interpolation`/`target` strings are errors (`E000` on import, `C_DESERIALIZE` for `set` values).
+- Editing with `set` (there is no telemetry op; `set_material` and `spawn` are unchanged):
+  - `{"op":"set","path":"telemetry","value":{...}}` replaces the whole channel map and is the way to add new channels (also works when the scene had no `telemetry` yet; absent top-level maps materialize as empty for whole-map set); `value:{}` or `value:null` clears it. `set bindings` works the same way for the whole binding map.
+  - Existing channel: `set telemetry.<existing_channel>` (whole channel object) and sub-paths `.unit`, `.interpolation`, `.samples` (whole array), `.samples[N]` (whole sample object), `.samples[N].t`, `.samples[N].v`. Existing binding: `set bindings.<existing_binding>` (whole binding object) and sub-paths `.channel`, `.target`, `.material`, `.input` (whole array), `.input[0]`, `.input[1]`, `.from` (whole array), `.from[N]`, `.to` (whole array), `.to[N]`.
+  - `set telemetry.<new_channel>` or `set bindings.<new_binding>` does **not** create an entry and fails with `C_PATH_NOT_FOUND` — add new channels/bindings by replacing the whole map (`set` never creates map entries).
+  - Telemetry and bindings are applied only in runtime preview frames (Play/Step/scrub); static renders keep authored materials. Diff flags `telemetry_changed` / `bindings_changed` report map edits.
+
 ## `apply` arguments
 `{"expected_revision": @@REVISION@@, "expected_generation": @@GENERATION@@, "dry_run": false, "ops": [ <op>, ... ]}` — `ops` is required; `expected_revision`, `expected_generation` and `dry_run` are optional. Pass the current revision in `expected_revision` and the current generation in `expected_generation`; a stale generation is rejected with `C_GENERATION`.
 "##;
@@ -132,7 +149,19 @@ pub fn apply_tool_spec() -> ToolSpec {
             prompt documents the assets/... path rules (.png/.jpg/.jpeg, max 240 bytes), E013 \
             invalid path, the `pattern` + `base_color_texture` conflict E008 at \
             `materials.<id>.base_color_texture`, sRGB/linear and channel semantics, and that \
-            `emissive_texture` is multiplied by `emissive`."
+            `emissive_texture` is multiplied by `emissive`. Telemetry channels \
+            (`Scene.telemetry`) and material bindings (`Scene.bindings`) are also edited only \
+            through `set`: path \"telemetry\" / \"bindings\" replaces the whole map (the way to \
+            add channels or bindings; {} or null clears it), existing entries can be edited \
+            whole or by sub-path (channel .unit/.interpolation/.samples[/N/.t/.v]; binding \
+            .channel/.target/.material/.input[/0|1]/.from[/N]/.to[/N]), and setting a new \
+            entry id fails with C_PATH_NOT_FOUND. The system prompt documents TelemetryChannel \
+            (unit <= 32 bytes, non-empty samples 1..=4096 with finite t >= 0 strictly increasing \
+            and finite v, interpolation linear default | step), TelemetryBinding (existing \
+            channel and material, target material.base_color arity 4 | material.emissive 3 | \
+            material.metallic 1 | material.roughness 1, finite input [min,max] with min < max, \
+            from/to arity and Material ranges, clamp/lerp mapping), E014 validation paths, \
+            runtime-preview-only application and t=0 first-sample clamping."
             .to_string(),
         parameters: json!({
             "type": "object",
@@ -154,10 +183,10 @@ pub fn apply_tool_spec() -> ToolSpec {
                 "ops": {
                     "type": "array",
                     "minItems": 1,
-                    "description": "Ordered command objects applied atomically. Each object is tagged by \"op\": spawn, delete, set, set_transform, set_light, set_material or rename. Property animations and animators use `set` (no dedicated op): path \"animations\" replaces the whole clip map (the way to add clips), \"animations.<existing_clip>[...]\" edits an existing clip/sub-path, and \"entities.<id>.animator\" (object or null) or its .clip/.speed/.loop sub-paths edits an animator; see the system prompt for fields, ranges, easing and E012 rules. Model assets also use `set`: \"entities.<id>.model\" sets the whole object or null to remove it, its .path/.material/.cast_shadow sub-paths edit fields, and `spawn` accepts a model object; see the system prompt for assets/... path rules, material override, cast_shadow and E013/E004 rules. Material image textures also use `set` (no dedicated op; `set_material` does not take them): \"materials.<id>.base_color_texture\" and the other four fields accept an assets/... path string or null to clear it; see the system prompt for .png/.jpg/.jpeg path rules, E013 invalid path, E008 pattern + base_color_texture conflict, color-space/channel semantics and emissive multiplication. Field shapes are listed in the system prompt.",
+                    "description": "Ordered command objects applied atomically. Each object is tagged by \"op\": spawn, delete, set, set_transform, set_light, set_material or rename. Property animations and animators use `set` (no dedicated op): path \"animations\" replaces the whole clip map (the way to add clips), \"animations.<existing_clip>[...]\" edits an existing clip/sub-path, and \"entities.<id>.animator\" (object or null) or its .clip/.speed/.loop sub-paths edits an animator; see the system prompt for fields, ranges, easing and E012 rules. Model assets also use `set`: \"entities.<id>.model\" sets the whole object or null to remove it, its .path/.material/.cast_shadow sub-paths edit fields, and `spawn` accepts a model object; see the system prompt for assets/... path rules, material override, cast_shadow and E013/E004 rules. Material image textures also use `set` (no dedicated op; `set_material` does not take them): \"materials.<id>.base_color_texture\" and the other four fields accept an assets/... path string or null to clear it; see the system prompt for .png/.jpg/.jpeg path rules, E013 invalid path, E008 pattern + base_color_texture conflict, color-space/channel semantics and emissive multiplication. Telemetry channels and material bindings also use `set` (no dedicated op): \"telemetry\" and \"bindings\" replace the whole map (the way to add entries; {} or null clears it), existing entries are edited whole or by sub-path (telemetry.<existing_channel> .unit/.interpolation/.samples[/N/.t/.v]; bindings.<existing_binding> .channel/.target/.material/.input[/0|1]/.from[/N]/.to[/N]), and setting a new entry id fails with C_PATH_NOT_FOUND; see the system prompt for sample ordering, interpolation, target arities/ranges, input/from/to mapping, E014 paths and runtime-preview-only application. Field shapes are listed in the system prompt.",
                     "items": {
                         "type": "object",
-                        "description": "One command object tagged by \"op\". `set` example for animation: {\"op\":\"set\",\"path\":\"animations.<existing_clip>.tracks.0.keys.0.easing\",\"value\":\"smooth\"}; to add a new clip use {\"op\":\"set\",\"path\":\"animations\",\"value\":{\"<new_clip>\":{...}}} (whole map replacement). `set` example for a model asset: {\"op\":\"set\",\"path\":\"entities.<id>.model\",\"value\":{\"path\":\"assets/models/nx/pump_station.glb\",\"material\":\"steel\",\"cast_shadow\":true}}; value:null removes the model. `set` example for a material texture: {\"op\":\"set\",\"path\":\"materials.<id>.base_color_texture\",\"value\":\"assets/textures/nx/twin_telemetry_screen.png\"}; value:null clears the texture."
+                        "description": "One command object tagged by \"op\". `set` example for animation: {\"op\":\"set\",\"path\":\"animations.<existing_clip>.tracks.0.keys.0.easing\",\"value\":\"smooth\"}; to add a new clip use {\"op\":\"set\",\"path\":\"animations\",\"value\":{\"<new_clip>\":{...}}} (whole map replacement). `set` example for a model asset: {\"op\":\"set\",\"path\":\"entities.<id>.model\",\"value\":{\"path\":\"assets/models/nx/pump_station.glb\",\"material\":\"steel\",\"cast_shadow\":true}}; value:null removes the model. `set` example for a material texture: {\"op\":\"set\",\"path\":\"materials.<id>.base_color_texture\",\"value\":\"assets/textures/nx/twin_telemetry_screen.png\"}; value:null clears the texture. `set` example for telemetry: {\"op\":\"set\",\"path\":\"telemetry\",\"value\":{\"bearing_temp\":{\"unit\":\"C\",\"interpolation\":\"linear\",\"samples\":[{\"t\":0.0,\"v\":40.0},{\"t\":2.0,\"v\":40.0}]}}}; value:{} or null clears the map; add channels via whole-map replacement, and set bindings the same way with paths bindings.<existing_binding>.input.0 or bindings.<existing_binding>.from.0 for sub-paths."
                     }
                 }
             },
@@ -173,12 +202,18 @@ pub fn build_system_prompt(scene: &Scene, generation: u64) -> String {
     let material_ids = scene.materials.keys().cloned().collect::<Vec<_>>().join(", ");
     let animation_ids = scene.animations.keys().cloned().collect::<Vec<_>>().join(", ");
     let animation_ids = if animation_ids.is_empty() { "(none)".to_string() } else { animation_ids };
+    let telemetry_ids = scene.telemetry.keys().cloned().collect::<Vec<_>>().join(", ");
+    let telemetry_ids = if telemetry_ids.is_empty() { "(none)".to_string() } else { telemetry_ids };
+    let binding_ids = scene.bindings.keys().cloned().collect::<Vec<_>>().join(", ");
+    let binding_ids = if binding_ids.is_empty() { "(none)".to_string() } else { binding_ids };
     SYSTEM_PROMPT_TEMPLATE
         .replace("@@REVISION@@", &scene.revision.to_string())
         .replace("@@GENERATION@@", &generation.to_string())
         .replace("@@ENTITY_IDS@@", &entity_ids)
         .replace("@@MATERIAL_IDS@@", &material_ids)
         .replace("@@ANIMATION_IDS@@", &animation_ids)
+        .replace("@@TELEMETRY_IDS@@", &telemetry_ids)
+        .replace("@@BINDING_IDS@@", &binding_ids)
         .replace("@@SCENE_JSON@@", &scene.to_json_string_pretty())
 }
 
@@ -329,6 +364,12 @@ pub fn diff_brief(diff: &SceneDiff) -> String {
     }
     if diff.animations_changed {
         parts.push("animations 变化".to_string());
+    }
+    if diff.telemetry_changed {
+        parts.push("telemetry 变化".to_string());
+    }
+    if diff.bindings_changed {
+        parts.push("bindings 变化".to_string());
     }
     if parts.is_empty() {
         "无字段变化".to_string()
@@ -537,6 +578,17 @@ mod tests {
         runtime_and_animations.runtime_changed = true;
         runtime_and_animations.animations_changed = true;
         assert_eq!(diff_brief(&runtime_and_animations), "runtime 变化，animations 变化");
+        let mut telemetry = SceneDiff::default();
+        telemetry.telemetry_changed = true;
+        assert_eq!(diff_brief(&telemetry), "telemetry 变化");
+        let mut bindings = SceneDiff::default();
+        bindings.bindings_changed = true;
+        assert_eq!(diff_brief(&bindings), "bindings 变化");
+        let mut all = SceneDiff::default();
+        all.animations_changed = true;
+        all.telemetry_changed = true;
+        all.bindings_changed = true;
+        assert_eq!(diff_brief(&all), "animations 变化，telemetry 变化，bindings 变化");
         assert_eq!(truncate_chars("short", 10), "short");
         assert_eq!(truncate_chars("abcdef", 4), "abc…");
         assert_eq!(truncate_chars("暖光暖光暖光", 3), "暖光…");
@@ -699,5 +751,178 @@ mod tests {
         assert!(prompt.contains("\"base_color_texture\": \"assets/textures/nx/ground_deck.png\""));
         assert!(prompt.contains("\"emissive_texture\": \"assets/textures/nx/ground_glow.png\""));
         assert!(!prompt.contains("@@"), "template placeholders must all be substituted");
+    }
+
+    #[test]
+    fn system_prompt_documents_telemetry_channels_bindings_mapping_and_e014() {
+        let prompt = build_system_prompt(&scene(), 0);
+        // The scene has no telemetry yet, but the LLM still learns the schema and edit rules.
+        assert!(prompt.contains("telemetry channel ids: (none)"));
+        assert!(prompt.contains("binding ids: (none)"));
+        for needle in [
+            "Telemetry channels and material bindings (`Scene.telemetry` and `Scene.bindings`)",
+            "deterministic time-series channels",
+            "runtime preview** only",
+            "Static renders (and thumbnails) always use the authored materials",
+            "non-empty `telemetry` or `bindings` map is runtime-previewable",
+            "default 8 fps, 2.0 s, loop true",
+            "no live/network feeds",
+            "`Scene.telemetry` is a map `channel_id -> TelemetryChannel`",
+            "`Scene.bindings` is a map `binding_id -> TelemetryBinding`",
+            "omitted from JSON when empty",
+            "optional string of at most 32 bytes",
+            "non-empty (1..=4096 entries)",
+            "`interpolation` defaults to `linear` and is `linear` or `step`",
+            "`step` holds the previous sample's value until the next sample",
+            "`t` must be strictly increasing",
+            "`t` may start later than 0",
+            "before the first sample the first value is held",
+            "sampling at `t = 0` clamps to the first sample",
+            "`channel` must exist in `telemetry`",
+            "`material` must exist in `materials`",
+            "\"target\":\"material.base_color|material.emissive|material.metallic|material.roughness\"",
+            "`target` is one of the four strings above",
+            "`input` is a finite `[min, max]` pair with `min < max`",
+            "`material.base_color` 4, `material.emissive` 3, `material.metallic` 1, `material.roughness` 1",
+            "base_color components 0..=1, emissive components >= 0, metallic 0..=1, roughness (0, 1]",
+            "`v = channel.value_at(t)`",
+            "`k = clamp((v - input[0]) / (input[1] - input[0]), 0, 1)`",
+            "`value = from + (to - from) * k` component-wise",
+            "No binding evaluates at authored values unless `from` equals them",
+            "at `t = 0`, bindings whose `from` matches the authored values leave the authored look unchanged",
+            "Later bindings for the same material+property win",
+            "no entity transforms, lights or text",
+            "glTF-owned materials are not bindable",
+            "invalid telemetry/binding data is rejected with `E014`",
+            "`telemetry.<id>.samples[<i>].t`",
+            "`telemetry.<id>.samples`",
+            "`bindings.<id>.channel`",
+            "`bindings.<id>.material`",
+            "`bindings.<id>.target`",
+            "`bindings.<id>.input`",
+            "`bindings.<id>.from`",
+            "`bindings.<id>.to`",
+            "Empty `samples`",
+            "non-finite/negative or non-increasing `t`",
+            "`unit` over 32 bytes",
+            "arrays are rejected",
+            "`E000` on import, `C_DESERIALIZE` for `set` values",
+            "`{\"op\":\"set\",\"path\":\"telemetry\",\"value\":{...}}` replaces the whole channel map",
+            "absent top-level maps materialize as empty for whole-map set",
+            "`value:{}` or `value:null` clears it",
+            "`set bindings` works the same way for the whole binding map",
+            "`set telemetry.<existing_channel>` (whole channel object)",
+            "`.samples[N].t`, `.samples[N].v`",
+            "`set bindings.<existing_binding>` (whole binding object)",
+            "`.input[0]`, `.input[1]`",
+            "`.from[N]`",
+            "`.to[N]`",
+            "`set telemetry.<new_channel>` or `set bindings.<new_binding>` does **not** create an entry and fails with `C_PATH_NOT_FOUND`",
+            "Telemetry and bindings are applied only in runtime preview frames (Play/Step/scrub)",
+            "Diff flags `telemetry_changed` / `bindings_changed` report map edits",
+        ] {
+            assert!(prompt.contains(needle), "prompt is missing `{needle}`");
+        }
+        assert!(prompt.contains("`telemetry` channels and `bindings` must satisfy the telemetry-binding rules below"));
+        assert!(!prompt.contains("@@"), "template placeholders must all be substituted");
+    }
+
+    #[test]
+    fn system_prompt_embeds_telemetry_channels_and_bindings_from_scene() {
+        let mut value: Value = serde_json::from_str(MINIMAL_SCENE_JSON).expect("minimal scene JSON");
+        value["telemetry"] = json!({
+            "bearing_temp": {
+                "unit": "C",
+                "interpolation": "linear",
+                "samples": [
+                    {"t": 0.0, "v": 40.0},
+                    {"t": 0.9, "v": 86.0},
+                    {"t": 2.0, "v": 40.0}
+                ]
+            },
+            "valve_state": {
+                "unit": "bool",
+                "interpolation": "step",
+                "samples": [{"t": 0.0, "v": 0.0}, {"t": 1.55, "v": 1.0}]
+            }
+        });
+        value["bindings"] = json!({
+            "bearing_sensor": {
+                "channel": "bearing_temp",
+                "target": "material.base_color",
+                "material": "ground",
+                "input": [40.0, 90.0],
+                "from": [0.22, 0.24, 0.22, 1.0],
+                "to": [1.0, 0.18, 0.06, 1.0]
+            },
+            "board_alert": {
+                "channel": "bearing_temp",
+                "target": "material.emissive",
+                "material": "red_metal",
+                "input": [40.0, 90.0],
+                "from": [0.0, 0.0, 0.0],
+                "to": [1.0, 0.15, 0.08]
+            }
+        });
+        let scene = Scene::from_json_str(&value.to_string())
+            .expect("scene with telemetry channels and bindings is valid");
+        let prompt = build_system_prompt(&scene, 0);
+        assert!(prompt.contains("telemetry channel ids: bearing_temp, valve_state"));
+        assert!(prompt.contains("binding ids: bearing_sensor, board_alert"));
+        assert!(prompt.contains("\"telemetry\": {"));
+        assert!(prompt.contains("\"bindings\": {"));
+        assert!(prompt.contains("\"interpolation\": \"step\""));
+        assert!(prompt.contains("\"channel\": \"bearing_temp\""));
+        assert!(prompt.contains("\"target\": \"material.base_color\""));
+        assert!(prompt.contains("\"input\": ["));
+        assert!(!prompt.contains("telemetry channel ids: (none)"));
+        assert!(!prompt.contains("binding ids: (none)"));
+        assert!(!prompt.contains("@@"), "template placeholders must all be substituted");
+    }
+
+    #[test]
+    fn apply_tool_schema_documents_telemetry_and_bindings_set_editing() {
+        let tool = apply_tool_spec();
+        let ops = &tool.parameters["properties"]["ops"];
+        let ops_description = ops["description"].as_str().expect("ops description");
+        let item_description = ops["items"]["description"].as_str().expect("ops item description");
+        for needle in [
+            "Telemetry channels (`Scene.telemetry`) and material bindings (`Scene.bindings`)",
+            "also edited only through `set`",
+            "path \"telemetry\" / \"bindings\" replaces the whole map",
+            "the way to add channels or bindings; {} or null clears it",
+            "C_PATH_NOT_FOUND",
+            "TelemetryChannel (unit <= 32 bytes, non-empty samples 1..=4096 with finite t >= 0 strictly increasing and finite v, interpolation linear default | step)",
+            "TelemetryBinding (existing channel and material, target material.base_color arity 4 | material.emissive 3 | material.metallic 1 | material.roughness 1",
+            "finite input [min,max] with min < max",
+            "from/to arity and Material ranges",
+            "clamp/lerp mapping",
+            "E014 validation paths",
+            "runtime-preview-only application and t=0 first-sample clamping",
+        ] {
+            assert!(tool.description.contains(needle), "tool description is missing `{needle}`");
+        }
+        for needle in [
+            "Telemetry channels and material bindings also use `set` (no dedicated op)",
+            "\"telemetry\" and \"bindings\" replace the whole map",
+            "the way to add entries; {} or null clears it",
+            "setting a new entry id fails with C_PATH_NOT_FOUND",
+            "telemetry.<existing_channel> .unit/.interpolation/.samples[/N/.t/.v]",
+            "bindings.<existing_binding> .channel/.target/.material/.input[/0|1]/.from[/N]/.to[/N]",
+            "sample ordering, interpolation, target arities/ranges, input/from/to mapping, E014 paths and runtime-preview-only application",
+        ] {
+            assert!(ops_description.contains(needle), "ops description is missing `{needle}`");
+        }
+        for needle in [
+            "`set` example for telemetry",
+            "\"path\":\"telemetry\"",
+            "\"bearing_temp\"",
+            "value:{} or null clears the map",
+            "bindings.<existing_binding>.input.0",
+            "bindings.<existing_binding>.from.0",
+        ] {
+            assert!(item_description.contains(needle), "ops item description is missing `{needle}`");
+        }
+        assert_eq!(ops["items"]["type"], "object");
     }
 }

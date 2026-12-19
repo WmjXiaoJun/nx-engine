@@ -1,9 +1,21 @@
 # P0 已知问题 / 待修清单（由边界测试发现）
 
-日期：2026-12-15；最近更新：2026-12-20（P2-2 属性动画、模型资产、glTF 贴图、scene-material 图片贴图 RFC-0008..0011）。来源：`core-tests` teammate 新增的边界测试（见各 crate 的 `tests/edge_cases.rs`）。
+日期：2026-12-15；最近更新：2026-12-20（P2-2 属性动画、模型资产、glTF 贴图、scene-material 图片贴图、遥测材质绑定 RFC-0008..0012）。来源：`core-tests` teammate 新增的边界测试（见各 crate 的 `tests/edge_cases.rs`）。
 状态：P0 已修 5 项；原 P1 高优第 1–8 项全部已修（第 1–4、8 项 `core-fixes`，第 5 项 lead task-6，原第 6、7 项 task-19）；剩余为原 P1 的后续/设计项与新发现的残余（见下）。
 
 ## 已修
+
+### P2-2 遥测通道 + 材质绑定（2026-12-20，RFC-0012）
+
+- 已实现：`Scene.telemetry`（`unit`、`samples` 1..=4096、`linear`/`step`）与 `Scene.bindings`
+  （`channel`、`target` = `material.base_color|emissive|metallic|roughness`、`material`、`input`、`from`/`to`）；
+  `E014` 校验及精确 path；`set` 整 map/已有条目子路径、`C_PATH_NOT_FOUND` 新增限制、diff `telemetry_changed`/
+  `bindings_changed`；renderer 逐帧应用（static 不应用）；runtime 可用性含 telemetry；Studio Settings 只读计数；
+  prompt/mock（smoke 332）；digital-twin 2 通道/3 绑定 + 20 帧重烘焙 + `browser-telemetry-e2e.mjs` 9/9；
+  详见 [P2_2_TELEMETRY_REPORT.md](P2_2_TELEMETRY_REPORT.md)。
+- 仍存在：仅烘焙式场景数据采样，无网络/轮询/推送/外部数据源、无历史回放 UI、无阈值/滞回/单位换算、
+  仅 linear/step；仅绑定 scene material（glTF 内置材质不可），不能绑定 transform/light/text/visible；
+  无专用 telemetry 编辑器（JSON/LLM set 编辑），无仪表盘/标签；仍不是 60 fps 实时循环。
 
 ### P2-2 scene-material 图片贴图（2026-12-20，RFC-0011）
 

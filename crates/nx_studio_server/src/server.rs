@@ -2178,7 +2178,10 @@ mod tests {
             ]
         );
         assert_eq!(runtime["available"], false);
-        assert_eq!(runtime["reason"], "scene has no runtime, motion or animation");
+        assert_eq!(
+            runtime["reason"],
+            "scene has no runtime, motion, animation or telemetry"
+        );
         assert_eq!(runtime["frames"], json!([]));
         assert_eq!(runtime["rendered"], false);
         assert_eq!(runtime["dirty"], false);
@@ -2212,8 +2215,11 @@ mod tests {
             let (status, _, error) = roundtrip(shared.clone(), &post("/api/runtime/preview", body));
             assert_eq!(status, 422, "body: {body:?}");
             assert_eq!(error["code"], "E_NO_RUNTIME");
-            assert_eq!(error["reason"], "scene has no runtime, motion or animation");
-            assert!(error["error"].as_str().expect("error message").contains("scene has no runtime, motion or animation"));
+        assert_eq!(
+            error["reason"],
+            "scene has no runtime, motion, animation or telemetry"
+        );
+        assert!(error["error"].as_str().expect("error message").contains("scene has no runtime, motion, animation or telemetry"));
             assert!(error["hint"].as_str().expect("hint").contains("/api/runtime/preview"));
         }
         // Non-empty / non-object bodies → 400; malformed JSON → 400 E_BAD_JSON; oversized → 413.

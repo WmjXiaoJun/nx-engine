@@ -37,7 +37,7 @@ cd D:\BaiduSyncdisk\wmj_work\XJ\Wgpu\engine
 | `-Scene demos\scenes\neon-tidal.json` | 用某个 demo 场景全新启动（隐含 `-Fresh`）；可玩 `demos/scenes/` 里的原创场景 |
 | `-Scene demos\scenes\orbit-showcase.json` | **运行时预览 demo**（16 帧 orbit 相机/自转/绕场，带 runtime + motion）——进去点「播放」 |
 | `-Scene demos\scenes\animation-showcase.json` | **属性动画 demo**（24 帧：bounce / orbit / pulse / wobble / float，带 runtime + animations + animator）——播放、拖动 scrub、编辑实体动画 |
-| `-Scene demos\scenes\digital-twin-showcase.json` | **数字孪生 demo**：GLB 泵站模型（26 节点/22 primitive，含内嵌遥测屏贴图）+ 外置甲板四贴图 + 外置 emissive 状态屏 + 蓝图网格地面 + 传感器标记 + 旋转扫描环；可在 Studio 改 MODEL / 材质贴图并播放 20 帧运行时预览 |
+| `-Scene demos\scenes\digital-twin-showcase.json` | **数字孪生 demo**：GLB 泵站模型（26 节点/22 primitive，含内嵌遥测屏贴图）+ 外置甲板四贴图 + 外置 emissive 状态屏 + 蓝图网格地面 + 传感器标记 + 旋转扫描环 + 2 遥测通道/3 材质绑定（高温 / 阀门告警）；可在 Studio 改 MODEL / 材质贴图并播放 20 帧运行时预览 |
 | `-Scene demos\scenes\pattern-gallery.json` | **表现层 demo**：4 种新 primitive（圆柱/圆锥/圆环/胶囊）+ 程序化图案（checker/stripes/grid/dots）+ unlit 霓虹方块 + chrome 球（960×540） |
 | `-NoPersist` | 本次不读也不写项目状态文件（纯内存，`autosave=关`） |
 
@@ -186,13 +186,37 @@ cd D:\BaiduSyncdisk\wmj_work\XJ\Wgpu\engine
    静态/序列渲染命令同上（把 scene 换成 digital-twin-showcase）。限制：无 sampler 参数（统一线性）、
    KHR_texture_transform、UV2+、alphaMode/透明、浮点图像、mip/压缩/热重载；也没有资产面板/缩略图/上传。
 
+### I. 遥测通道与材质绑定（P2-2）
+
+1. digital-twin demo 现有 **2 个通道 / 3 条绑定**：`bearing_temp`（linear，40→94→40，t=1.0 峰值）驱动
+   `sensor_cyan.base_color` 与 `telemetry_board.emissive` 由青/白转红；`valve_state`（step，0.8 s 开、1.5 s 关）
+   驱动 `sensor_amber.base_color` 琥珀→红。`.\start-studio.ps1 -Scene demos\scenes\digital-twin-showcase.json`
+   后点「播放」或把帧滑块拖到 **frame 10**（t=1.00 s）即可看到告警；frame 0 与静态渲染一致。
+2. `telemetry.<id>`：`unit`（可选，≤32 字节）、`samples`（1..=4096 个 `{t,v}`，`t` 有限 ≥0 严格递增，`v` 有限）、
+   `interpolation` = `linear`（默认）| `step`；首/末样本外 clamp，非有限时间用首值。`bindings.<id>`：`channel`、
+   `material`（必须存在）、`target` = `material.base_color`（4 个值）/ `material.emissive`（3）/
+   `material.metallic`（1）/ `material.roughness`（1）、`input=[min,max]`（有限 min<max）、`from`/`to`（长度=arity，
+   值域同 Material：baseColor 0..=1、emissive ≥0、metallic 0..=1、roughness (0,1]）。映射：
+   `k=clamp((v-input[0])/(input[1]-input[0]),0,1)`，`value=from+(to-from)*k`；同 material+property 多条按 binding id 顺序后者生效。
+3. 校验 `E014`（`error_code::TELEMETRY`），路径如 `telemetry.<id>.samples[2].t`、`telemetry.<id>.samples`、
+   `bindings.<id>.channel/material/input/from/to`；strict JSON 数组/未知字段按既有规则。静态渲染不应用 telemetry；
+   只有在 runtime 预览（播放/单步/scrub 烘焙）逐帧采样。仅 scene material 可绑定，glTF 内置材质不可。
+4. 编辑入口：目前用 JSON 或 LLM 的 `set`——`set telemetry = {...}` / `set bindings = {...}` 整体替换（可增删）；
+   已有条目可 `set telemetry.<id>.<子路径>`（如 `.samples.1.v`、`.samples.1.t`、`.interpolation`、`.unit`）与
+   `set bindings.<id>.<子路径>`（`.channel`、`.target`、`.material`、`.input.0`、`.from.1`、`.to.2` 等）；
+   新条目 id 必须整体替换 map（`set telemetry.<new>` / `bindings.<new>` → `C_PATH_NOT_FOUND`）；`{}` / `null` 清空。
+   Settings → RUNTIME PREVIEW 显示「遥测通道：N 个；材质绑定：M 条」，暂无专用 telemetry 编辑表单。
+5. 渲染：`cargo run -q -p nx_bevy_render --bin nx_render_sequence -- demos\scenes\digital-twin-showcase.json out\telemetry_preview_check`
+   输出 20 帧；`browser-telemetry-e2e.mjs` 验证真实后端 20 帧 scrub。限制：仅 linear/step、无外部/实时数据源、
+   无阈值/滞回/单位换算、不能绑定 transform/light/text、无历史回放 UI/仪表盘、无 60 fps 实时循环。
+
 ## 4. 现在能做到 / 还不能做到
 
-**能（已实测）**：场景 JSON 实体/材质/灯光/相机/分辨率直接编辑；Before/After/Diff PNG 渲染与像素差异；prompt → 审核 → apply 闭环（真实 DeepSeek / 离线 mock / DeepSeek V4 Pro）；undo/redo；检查点创建/恢复；模型列表与切换（local 仅占位不可选）；usage 统计；409 冲突处理；完整四区响应式页面（桌面 + 移动窄屏）；**状态自动保存并在重启后恢复（场景/revision/检查点/日志/usage/选中模型）**，顶部有恢复提示；诊断端点 `/api/diagnostics`；在线 demo 画廊；**烘焙运行时预览（有 runtime/motion/animator 的场景：Play/Pause/Step/Reset/scrub，16 帧 orbit demo ~4.5s 烘焙；可编辑 motion、runtime 与 animator）**；**属性动画（transform clip + animator + 时间轴 scrub；24 帧 animation-showcase demo ~6s 烘焙）**；**glTF/GLB 模型资产（Entity.model + Studio MODEL 编辑 + material 覆盖 + PBR factors + baseColor/metallicRoughness/normal/occlusion/emissive 贴图 + 数字孪生 20 帧 demo）**；**scene material 独立图片贴图（Material 五类 `_texture` 字段 + 材质面板五输入 + E013/E008 + 真实重渲染 + 20 帧 demo）**；**新 primitive（圆柱/圆锥/圆环/胶囊）、程序化材质图案（checker/stripes/grid/dots）与 unlit，可编辑并实时看渲染变化；严格场景 JSON（拒绝数组式 struct 与重复 key）**。
+**能（已实测）**：场景 JSON 实体/材质/灯光/相机/分辨率直接编辑；Before/After/Diff PNG 渲染与像素差异；prompt → 审核 → apply 闭环（真实 DeepSeek / 离线 mock / DeepSeek V4 Pro）；undo/redo；检查点创建/恢复；模型列表与切换（local 仅占位不可选）；usage 统计；409 冲突处理；完整四区响应式页面（桌面 + 移动窄屏）；**状态自动保存并在重启后恢复（场景/revision/检查点/日志/usage/选中模型）**，顶部有恢复提示；诊断端点 `/api/diagnostics`；在线 demo 画廊；**烘焙运行时预览（有 runtime/motion/animator 的场景：Play/Pause/Step/Reset/scrub，16 帧 orbit demo ~4.5s 烘焙；可编辑 motion、runtime 与 animator）**；**属性动画（transform clip + animator + 时间轴 scrub；24 帧 animation-showcase demo ~6s 烘焙）**；**glTF/GLB 模型资产（Entity.model + Studio MODEL 编辑 + material 覆盖 + PBR factors + baseColor/metallicRoughness/normal/occlusion/emissive 贴图 + 数字孪生 20 帧 demo）**；**scene material 独立图片贴图（Material 五类 `_texture` 字段 + 材质面板五输入 + E013/E008 + 真实重渲染 + 20 帧 demo）**；**遥测→材质绑定（telemetry linear/step + bindings → baseColor/emissive/metallic/roughness + E014 + 20 帧 scrub 告警变色）**；**新 primitive（圆柱/圆锥/圆环/胶囊）、程序化材质图案（checker/stripes/grid/dots）与 unlit，可编辑并实时看渲染变化；严格场景 JSON（拒绝数组式 struct 与重复 key）**。
 
 **不能（下一步 P2-1 起，见 `DESIGN_V4.md`）**：
 
-- 运行时目前是**烘焙帧预览**：有 runtime/motion/animator 的场景可 Play/Pause/Step/Reset/scrub；无运动场景的播放仍是 before/after 静态对比。还没有实时 60 fps 循环 / PIE、输入、物理、脚本、骨骼/状态机/混合动画、音频、运行时 UI、网络；烘焙 16 帧约 4.3–4.7s、24 帧约 6s（持状态锁），预览不持久化（重启/改动后需重新烘焙）。
+- 运行时目前是**烘焙帧预览**：有 runtime/motion/animator 的场景可 Play/Pause/Step/Reset/scrub；无运动场景的播放仍是 before/after 静态对比。还没有实时 60 fps 循环 / PIE、输入、物理、脚本、骨骼/状态机/混合动画、音频、运行时 UI、网络；遥测只是场景内时间序列的烘焙采样，没有外部/实时数据源、transform/light 绑定、历史回放 UI 或仪表盘；烘焙 16 帧约 4.3–4.7s、24 帧约 6s（持状态锁），预览不持久化（重启/改动后需重新烘焙）。
 - 已有 glTF/GLB 几何 + PBR 系数 + glTF 贴图 + scene material 图片贴图；仍没有字体/音频资产、资产 manifest/面板/缩略图/上传/热重载、glTF sampler/alphaMode、纹理压缩/mip、glTF 骨骼/蒙皮/动画；没有 2D/VFX/粒子/地形/后处理/IBL。
 - 持久化是**部分**：只保存当前场景、检查点快照、最近日志、usage、选中的模型；**undo/redo 栈、generation（恢复后从 0）、待审核批、计时/错误统计不保存**（重启后 generation 变化，旧待审核批会 409）；没有多存档槽/项目切换/页面内 load/检查点删除或重命名、无备份/迁移；损坏文件会被启动时回退并覆盖。多用户/鉴权/公网 Gateway 仍没有。
 - 没有流式输出（prompt 等整段返回）；没有本地 LLM 推理（`nx_llm_local` 仅接口占位，`local/*` 不可选；按你的要求本轮不测试本地）；没有 Bevy 引擎 wasm 实测（只通过核心 crate 的 wasm32 编译检查）；GitHub Actions 的 `nx-ci` 已真跑通过（5/5）。
@@ -217,6 +241,7 @@ cd D:\BaiduSyncdisk\wmj_work\XJ\Wgpu\engine
 - 数字孪生模型资产（P2-2）：`P2_2_MODEL_ASSETS_REPORT.md`、`../rfcs/0009-model-assets.md`
 - glTF 材质贴图（P2-2）：`P2_2_TEXTURES_REPORT.md`、`../rfcs/0010-gltf-textures.md`
 - scene material 图片贴图（P2-2）：`P2_2_MATERIAL_TEXTURES_REPORT.md`、`../rfcs/0011-material-textures.md`
+- 遥测通道/材质绑定（P2-2）：`P2_2_TELEMETRY_REPORT.md`、`../rfcs/0012-telemetry-bindings.md`
 - 产品方向：`../design/DIGITAL_TWIN.md`（数字孪生优先、同时服务游戏）
 - Demo 画廊：`../demos/README.md`（在线：<https://wmjxiaojun.github.io/nx-engine/>）
 - 设计基线：`../design/DESIGN_V4.md`（仓库内副本；工作区根也有同一份）

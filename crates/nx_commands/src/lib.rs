@@ -136,9 +136,30 @@ pub enum Command {
     ///   animator materializes `Animator::default()` first, i.e. `clip: ""`
     ///   which final validation rejects until a real clip is assigned).
     ///
+    /// Telemetry data (RFC-0012):
+    /// * `telemetry` is the whole channel map: `set telemetry = {...}`
+    ///   replaces (and can add/remove) channels, `set telemetry = {}` clears it
+    ///   and `set telemetry = null` also clears it. Existing channels are
+    ///   editable through `telemetry.<channel>` (whole channel object) and its
+    ///   fields: `unit` (string or `null` to clear), `interpolation`
+    ///   (`linear`/`step`, omitted while linear), `samples` (whole array),
+    ///   `samples.N`, `samples.N.t` / `.v`. Adding a channel through
+    ///   `set telemetry.<new>` is **not** allowed (`C_PATH_NOT_FOUND`): replace
+    ///   the whole `telemetry` map. A missing top-level `telemetry` field is
+    ///   materialized as `{}` for whole-map set.
+    /// * `bindings` is the whole material-binding map: `set bindings = {...}`
+    ///   replaces it, `{}` or `null` clears it. Existing bindings are editable
+    ///   through `bindings.<binding>` (whole object) and its fields: `channel`,
+    ///   `target`, `material`, `input` (whole `[min, max]`), `input.0` /
+    ///   `input.1`, `from` (whole array), `from.N`, `to` (whole array),
+    ///   `to.N`. New bindings only via replacing the whole `bindings` map
+    ///   (`C_PATH_NOT_FOUND` otherwise). Invalid telemetry/bindings state is
+    ///   rejected atomically by final validation with `E014`.
+    ///
     /// New map entries (`entities.<new>`, `materials.<new>`,
-    /// `animations.<new>`) are not created by `set`; use `spawn` or replace the
-    /// whole map. `revision`/`version` cannot be set directly.
+    /// `animations.<new>`, `telemetry.<new>`, `bindings.<new>`) are not created
+    /// by `set`; use `spawn` or replace the whole map.
+    /// `revision`/`version` cannot be set directly.
     Set { path: String, value: Value },
     /// Update one or more transform fields of an existing entity.
     SetTransform {
@@ -335,9 +356,10 @@ const SET_PATH_HINT: &str = "check the field name; `set` can create optional/def
 materials.<id>.pattern{kind,color_a,color_b,scale}/unlit/{base_color_texture,metallic_roughness_texture,normal_texture,occlusion_texture,emissive_texture}, transform.rotation_euler_deg, \
 entities.<id>.name/description/camera/light/mesh/model{path,material,cast_shadow}, camera.aspect, point-light range, \
 settings.active_camera, entities.<id>.animator{clip,speed,loop}, \
-animations.<clip>{duration_s,loop,tracks[N]{target,property,keys[M]{at,value,easing}}}) and \
+animations.<clip>{duration_s,loop,tracks[N]{target,property,keys[M]{at,value,easing}}}, \
+telemetry.<channel>{unit,interpolation,samples[N]{t,v}}, bindings.<binding>{channel,target,material,input[0..1],from[N],to[N]}) and \
 clear optional fields with null, but it cannot create new map entries; use `spawn` for new \
-entities or replace the whole `materials`/`animations` map";
+entities or replace the whole `materials`/`animations`/`telemetry`/`bindings` map";
 
 fn path_not_found(path: &str) -> CommandError {
     CommandError::new(
@@ -404,6 +426,11 @@ enum SchemaNode {
     AnimationTrack,
     AnimKey,
     Animator,
+    Telemetry,
+    TelemetryChannel,
+    TelemetrySample,
+    Bindings,
+    TelemetryBinding,
     /// Numeric `[f32; 3]` array (`translation`, `scale`, `clear_color`,
     /// `emissive`, light `color`, `motion.spin_deg_per_s`,
     /// `motion.orbit.center`).
@@ -416,6 +443,12 @@ enum SchemaNode {
     Tracks,
     /// `Vec<AnimKey>` (`animations.<clip>.tracks[N].keys`).
     Keys,
+    /// `Vec<TelemetrySample>` (`telemetry.<id>.samples`).
+    Samples,
+    /// Numeric `[f32; 2]` array (binding `input`).
+    Vec2,
+    /// Numeric `Vec<f32>` array (binding `from` / `to`).
+    FloatList,
     Scalar,
 }
 
@@ -466,6 +499,18 @@ fn default_animator() -> Value {
     serde_json::to_value(Animator::default()).expect("animator defaults serialize")
 }
 
+fn default_empty_map() -> Value {
+    Value::Object(serde_json::Map::new())
+}
+
+fn default_telemetry() -> Value {
+    default_empty_map()
+}
+
+fn default_bindings() -> Value {
+    default_empty_map()
+}
+
 fn default_model() -> Value {
     serde_json::to_value(ModelRenderer::default()).expect("model defaults serialize")
 }
@@ -495,6 +540,12 @@ fn field_spec(node: SchemaNode, field: &str, light_is_point: bool) -> Option<Fie
             // creates/replaces the map; a child path materializes `{}` and then
             // reports the missing clip with a "replace whole animations" hint.
             "animations" => spec(Animations, Defaulted(default_animations)),
+            // `telemetry` / `bindings` are omitted while empty. Whole-map set
+            // (including `null`, normalized to `{}` in `assign`) creates or
+            // clears the map; a child path materializes `{}` and reports the
+            // missing channel/binding with a map-specific hint.
+            "telemetry" => spec(Telemetry, Defaulted(default_telemetry)),
+            "bindings" => spec(Bindings, Defaulted(default_bindings)),
             "entities" => spec(Entities, NotAllowed),
             "materials" => spec(Materials, NotAllowed),
             _ => None,
@@ -616,8 +667,39 @@ fn field_spec(node: SchemaNode, field: &str, light_is_point: bool) -> Option<Fie
             "clip" | "speed" | "loop" => spec(Scalar, NotAllowed),
             _ => None,
         },
+        TelemetryChannel => match field {
+            // `unit` is omitted while None and `interpolation` is omitted while
+            // linear (default), so both may be created directly; `null` clears
+            // `unit` and is rejected for `interpolation` (enum) by deserialize.
+            "unit" | "interpolation" => spec(Scalar, OptionalScalar),
+            "samples" => spec(Samples, NotAllowed),
+            _ => None,
+        },
+        TelemetrySample => match field {
+            "t" | "v" => spec(Scalar, NotAllowed),
+            _ => None,
+        },
+        TelemetryBinding => match field {
+            "channel" | "target" | "material" => spec(Scalar, NotAllowed),
+            "input" => spec(Vec2, NotAllowed),
+            "from" | "to" => spec(FloatList, NotAllowed),
+            _ => None,
+        },
         // Maps, arrays and scalars have no named fields.
-        Entities | Materials | Animations | Vec3 | Vec4 | Tags | Tracks | Keys | Scalar => None,
+        Entities
+        | Materials
+        | Animations
+        | Telemetry
+        | Bindings
+        | Vec3
+        | Vec4
+        | Vec2
+        | Tags
+        | Tracks
+        | Keys
+        | Samples
+        | FloatList
+        | Scalar => None,
     }
 }
 
@@ -635,7 +717,7 @@ fn unknown_field_error(node: SchemaNode, field: &str, point_light: bool, path: &
         );
     } else if node == SchemaNode::Root {
         error = error.with_hint(
-            "root fields are `settings`, `runtime`, `animations`, `entities` and `materials`; `revision`/`version` are managed by the transaction system",
+            "root fields are `settings`, `runtime`, `animations`, `telemetry`, `bindings`, `entities` and `materials`; `revision`/`version` are managed by the transaction system",
         );
     }
     error
@@ -667,6 +749,22 @@ fn map_key_not_found_error(kind: SchemaNode, key: &str, path: &str) -> CommandEr
         .with_path(path)
         .with_hint(format!(
             "animation clip '{key}' does not exist; set cannot create new map entries, so add it by replacing the whole `animations` object (set path `animations` to the complete clip map)"
+        )),
+        SchemaNode::Telemetry => CommandError::new(
+            code::PATH_NOT_FOUND,
+            format!("path '{path}' does not exist in the scene"),
+        )
+        .with_path(path)
+        .with_hint(format!(
+            "telemetry channel '{key}' does not exist; set cannot create new map entries, so add it by replacing the whole `telemetry` object (set path `telemetry` to the complete channel map)"
+        )),
+        SchemaNode::Bindings => CommandError::new(
+            code::PATH_NOT_FOUND,
+            format!("path '{path}' does not exist in the scene"),
+        )
+        .with_path(path)
+        .with_hint(format!(
+            "binding '{key}' does not exist; set cannot create new map entries, so add it by replacing the whole `bindings` object (set path `bindings` to the complete binding map)"
         )),
         _ => path_not_found(path),
     }
@@ -714,7 +812,10 @@ fn descend<'a>(
         | SchemaNode::AnimationClip
         | SchemaNode::AnimationTrack
         | SchemaNode::AnimKey
-        | SchemaNode::Animator => {
+        | SchemaNode::Animator
+        | SchemaNode::TelemetryChannel
+        | SchemaNode::TelemetrySample
+        | SchemaNode::TelemetryBinding => {
             let point_light = node == SchemaNode::Light && light_is_point(current);
             let Some(spec) = field_spec(node, segment, point_light) else {
                 return Err(unknown_field_error(node, segment, point_light, path));
@@ -740,11 +841,17 @@ fn descend<'a>(
             let slot = map.get_mut(segment).expect("field exists after materialization");
             Ok((slot, spec.node))
         }
-        SchemaNode::Entities | SchemaNode::Materials | SchemaNode::Animations => {
+        SchemaNode::Entities
+        | SchemaNode::Materials
+        | SchemaNode::Animations
+        | SchemaNode::Telemetry
+        | SchemaNode::Bindings => {
             let child = match node {
                 SchemaNode::Entities => SchemaNode::Entity,
                 SchemaNode::Materials => SchemaNode::Material,
                 SchemaNode::Animations => SchemaNode::AnimationClip,
+                SchemaNode::Telemetry => SchemaNode::TelemetryChannel,
+                SchemaNode::Bindings => SchemaNode::TelemetryBinding,
                 _ => unreachable!("map nodes are enumerated above"),
             };
             let map = match current {
@@ -758,14 +865,18 @@ fn descend<'a>(
         }
         SchemaNode::Vec3
         | SchemaNode::Vec4
+        | SchemaNode::Vec2
         | SchemaNode::Tags
         | SchemaNode::Tracks
-        | SchemaNode::Keys => {
+        | SchemaNode::Keys
+        | SchemaNode::Samples
+        | SchemaNode::FloatList => {
             // Elements of numeric/string arrays are scalars; `tracks` and
             // `keys` hold objects whose fields can be addressed by child paths.
             let element_node = match node {
                 SchemaNode::Tracks => SchemaNode::AnimationTrack,
                 SchemaNode::Keys => SchemaNode::AnimKey,
+                SchemaNode::Samples => SchemaNode::TelemetrySample,
                 _ => SchemaNode::Scalar,
             };
             let array = match current {
@@ -790,6 +901,17 @@ fn assign(
     path: &str,
     value: Value,
 ) -> Result<(), CommandError> {
+    // RFC-0012: `null` for a whole `telemetry` / `bindings` map clears it
+    // (unlike `animations`, whose whole map rejects null). Normalize to `{}`
+    // before assigning so the defaulted empty map semantics apply.
+    let value = if node == SchemaNode::Root
+        && matches!(segment, "telemetry" | "bindings")
+        && value.is_null()
+    {
+        Value::Object(serde_json::Map::new())
+    } else {
+        value
+    };
     match node {
         SchemaNode::Root
         | SchemaNode::Settings
@@ -807,7 +929,10 @@ fn assign(
         | SchemaNode::AnimationClip
         | SchemaNode::AnimationTrack
         | SchemaNode::AnimKey
-        | SchemaNode::Animator => {
+        | SchemaNode::Animator
+        | SchemaNode::TelemetryChannel
+        | SchemaNode::TelemetrySample
+        | SchemaNode::TelemetryBinding => {
             let point_light = node == SchemaNode::Light && light_is_point(current);
             let Some(spec) = field_spec(node, segment, point_light) else {
                 return Err(unknown_field_error(node, segment, point_light, path));
@@ -831,7 +956,11 @@ fn assign(
                 }
             }
         }
-        SchemaNode::Entities | SchemaNode::Materials | SchemaNode::Animations => {
+        SchemaNode::Entities
+        | SchemaNode::Materials
+        | SchemaNode::Animations
+        | SchemaNode::Telemetry
+        | SchemaNode::Bindings => {
             let map = match current {
                 Value::Object(map) => map,
                 _ => return Err(path_not_found(path)),
@@ -846,9 +975,12 @@ fn assign(
         }
         SchemaNode::Vec3
         | SchemaNode::Vec4
+        | SchemaNode::Vec2
         | SchemaNode::Tags
         | SchemaNode::Tracks
-        | SchemaNode::Keys => {
+        | SchemaNode::Keys
+        | SchemaNode::Samples
+        | SchemaNode::FloatList => {
             let array = match current {
                 Value::Array(array) => array,
                 _ => return Err(path_not_found(path)),
@@ -1014,6 +1146,70 @@ fn relevant_state_changed(error: &SceneError, before: &Value, after: &Value) -> 
                 (None, None) => false,
                 (Some(before_entity), Some(after_entity)) => before_entity != after_entity,
                 _ => true,
+            }
+        }
+        nx_scene::error_code::TELEMETRY => {
+            // Telemetry references and binding arities depend on other parts
+            // of the scene, not only the value stored at the error path:
+            // * `bindings.<id>.channel` becomes dangling when the whole
+            //   `telemetry` map (replaced in one op) drops that channel;
+            // * `bindings.<id>.material` becomes dangling when the whole
+            //   `materials` map drops that material;
+            // * `bindings.<id>.from` / `.to` arity and ranges depend on the
+            //   binding's `target`.
+            let Some(segments) = path.and_then(parse_error_path) else {
+                return false;
+            };
+            let [ErrorPathSegment::Key(root), ErrorPathSegment::Key(binding_id), ErrorPathSegment::Key(field), ..] =
+                segments.as_slice()
+            else {
+                return false;
+            };
+            if root != "bindings" {
+                return false;
+            }
+            let before_binding = before
+                .get("bindings")
+                .and_then(|bindings| bindings.get(binding_id.as_str()));
+            let after_binding = after
+                .get("bindings")
+                .and_then(|bindings| bindings.get(binding_id.as_str()));
+            match field.as_str() {
+                "channel" => {
+                    let Some(Value::String(channel)) = after_binding.and_then(|b| b.get("channel"))
+                    else {
+                        return false;
+                    };
+                    let before_has = before
+                        .get("telemetry")
+                        .and_then(|telemetry| telemetry.get(channel.as_str()))
+                        .is_some();
+                    let after_has = after
+                        .get("telemetry")
+                        .and_then(|telemetry| telemetry.get(channel.as_str()))
+                        .is_some();
+                    before_has != after_has
+                }
+                "material" => {
+                    let Some(Value::String(material)) = after_binding.and_then(|b| b.get("material"))
+                    else {
+                        return false;
+                    };
+                    let before_has = before
+                        .get("materials")
+                        .and_then(|materials| materials.get(material.as_str()))
+                        .is_some();
+                    let after_has = after
+                        .get("materials")
+                        .and_then(|materials| materials.get(material.as_str()))
+                        .is_some();
+                    before_has != after_has
+                }
+                "from" | "to" | "input" => {
+                    before_binding.and_then(|b| b.get("target"))
+                        != after_binding.and_then(|b| b.get("target"))
+                }
+                _ => false,
             }
         }
         _ => false,

@@ -51,7 +51,7 @@ use bevy::{
 };
 use nx_scene::{
     Entity as NxEntity, Light as NxLight, Material as NxMaterial, Pattern, PatternKind,
-    Primitive, Scene, Transform as NxTransform,
+    Primitive, Scene, TelemetryTarget, Transform as NxTransform,
 };
 
 /// Number of frames pumped before the first screenshot to let asset upload,
@@ -85,6 +85,12 @@ struct NxBounds {
 
 #[derive(Resource)]
 struct NxCameraId(String);
+
+/// Handles for every scene material, inserted by the startup spawner so the
+/// sequence loop can apply telemetry bindings to `Assets<StandardMaterial>`
+/// before each frame.
+#[derive(Resource, Clone)]
+struct NxMaterialHandles(HashMap<String, Handle<StandardMaterial>>);
 
 /// A finished headless app ready to be pumped, plus the offscreen image target
 /// every camera renders into and every screenshot reads back from.
@@ -227,12 +233,24 @@ pub fn render_scene_sequence(
     }
 
     let targets = named_transform_targets(scene, &mut sub_apps)?;
+    let material_handles = sub_apps
+        .main
+        .world()
+        .resource::<NxMaterialHandles>()
+        .0
+        .clone();
 
     let mut written: Vec<PathBuf> = Vec::with_capacity(frame_paths.len());
     for (index, (&time_s, path)) in times.iter().zip(frame_paths.iter()).enumerate() {
-        if let Err(error) =
-            capture_sequence_frame(scene, &mut sub_apps, &target_image, &targets, time_s, path)
-        {
+        if let Err(error) = capture_sequence_frame(
+            scene,
+            &mut sub_apps,
+            &target_image,
+            &targets,
+            &material_handles,
+            time_s,
+            path,
+        ) {
             // Do not leave a partial sequence behind that looks renderable.
             for frame in &written {
                 let _ = std::fs::remove_file(frame);
@@ -866,6 +884,42 @@ fn collect_gltf_node_primitives(
     }
 }
 
+/// Writes telemetry-bound material states for `time_s` into the scene material
+/// assets. Bindings are ordered by binding id; later bindings on the same
+/// material + property win. Only scene `materials.<id>` handles are targeted
+/// (glTF-embedded materials are not bindable). Values were validated by
+/// `nx_scene`, so invalid lengths are skipped defensively here.
+fn apply_telemetry_material_updates(
+    scene: &Scene,
+    time_s: f32,
+    material_handles: &HashMap<String, Handle<StandardMaterial>>,
+    materials: &mut Assets<StandardMaterial>,
+) {
+    for (material_id, target, values) in scene.telemetry_material_updates_at(time_s) {
+        let Some(handle) = material_handles.get(&material_id) else {
+            continue;
+        };
+        let Some(mut material) = materials.get_mut(handle) else {
+            continue;
+        };
+        match target {
+            TelemetryTarget::MaterialBaseColor if values.len() >= 4 => {
+                material.base_color = Color::srgba(values[0], values[1], values[2], values[3]);
+            }
+            TelemetryTarget::MaterialEmissive if values.len() >= 3 => {
+                material.emissive = LinearRgba::rgb(values[0], values[1], values[2]);
+            }
+            TelemetryTarget::MaterialMetallic if !values.is_empty() => {
+                material.metallic = values[0];
+            }
+            TelemetryTarget::MaterialRoughness if !values.is_empty() => {
+                material.perceptual_roughness = values[0].max(0.04);
+            }
+            _ => {}
+        }
+    }
+}
+
 /// Poses the entities at `time_s`, renders one frame, captures it to `path`
 /// with a fresh screenshot observer, and waits for that capture to finish.
 fn capture_sequence_frame(
@@ -873,6 +927,7 @@ fn capture_sequence_frame(
     sub_apps: &mut SubApps,
     target_image: &Handle<Image>,
     targets: &[(Entity, String)],
+    material_handles: &HashMap<String, Handle<StandardMaterial>>,
     time_s: f32,
     path: &Path,
 ) -> Result<(), String> {
@@ -891,11 +946,21 @@ fn capture_sequence_frame(
         }
     }
 
-    // 2. Pump one frame so transform propagation and the camera render pick up
+    // 2. Apply telemetry-driven material states for this sample time (RFC-0012).
+    //    Static renders never call this; scenes without bindings are untouched.
+    {
+        let mut material_assets = sub_apps
+            .main
+            .world_mut()
+            .resource_mut::<Assets<StandardMaterial>>();
+        apply_telemetry_material_updates(scene, time_s, material_handles, &mut material_assets);
+    }
+
+    // 3. Pump one frame so transform propagation and the camera render pick up
     //    the new pose before the screenshot request is extracted.
     pump(sub_apps);
 
-    // 3. Fresh observer per frame. Never leave a previous file around that the
+    // 4. Fresh observer per frame. Never leave a previous file around that the
     //    wait loop could mistake for this capture.
     if path.exists() {
         std::fs::remove_file(path)
@@ -1079,6 +1144,7 @@ fn spawn_nx_scene(
             materials.add(nx_material_to_bevy(material, &mut images)),
         );
     }
+    commands.insert_resource(NxMaterialHandles(material_handles.clone()));
     let default_material = materials.add(Color::WHITE);
     let mut gltf_texture_cache: HashMap<(usize, bool), Handle<Image>> = HashMap::new();
 
@@ -1997,6 +2063,107 @@ mod tests {
         assert!(error.contains("material `bad_texture`"), "{error}");
         assert!(error.contains("base_color_texture"), "{error}");
         assert!(error.contains("assets/textures/nx/definitely_missing.png"), "{error}");
+    }
+
+    // ---- P2-2 telemetry material bindings (RFC-0012, pure CPU) ----
+
+    #[test]
+    fn telemetry_bindings_apply_linear_and_step_values_to_standard_materials() {
+        let doc = serde_json::json!({
+            "version": 1,
+            "revision": 0,
+            "runtime": {"fps": 4, "duration_s": 2.0, "loop": true},
+            "materials": {
+                "pulse": {
+                    "base_color": [0.1, 0.2, 0.3, 1.0],
+                    "metallic": 0.2,
+                    "roughness": 0.5,
+                    "emissive": [0.0, 0.0, 0.0]
+                },
+                "state_mat": {
+                    "base_color": [0.5, 0.5, 0.5, 1.0],
+                    "metallic": 0.1,
+                    "roughness": 0.5
+                }
+            },
+            "telemetry": {
+                "temp": {"samples": [{"t": 0.0, "v": 0.0}, {"t": 1.0, "v": 100.0}, {"t": 2.0, "v": 0.0}]},
+                "state": {
+                    "interpolation": "step",
+                    "samples": [{"t": 0.0, "v": 0.0}, {"t": 1.0, "v": 1.0}, {"t": 2.0, "v": 0.0}]
+                }
+            },
+            "bindings": {
+                "a_base": {
+                    "channel": "temp", "target": "material.base_color", "material": "pulse",
+                    "input": [0.0, 100.0],
+                    "from": [0.1, 0.2, 0.3, 1.0], "to": [1.0, 0.6, 0.5, 1.0]
+                },
+                "b_emissive": {
+                    "channel": "temp", "target": "material.emissive", "material": "pulse",
+                    "input": [0.0, 100.0], "from": [0.0, 0.0, 0.0], "to": [2.0, 0.5, 0.0]
+                },
+                "c_metallic": {
+                    "channel": "temp", "target": "material.metallic", "material": "pulse",
+                    "input": [0.0, 100.0], "from": [0.2], "to": [0.8]
+                },
+                "d_roughness": {
+                    "channel": "temp", "target": "material.roughness", "material": "pulse",
+                    "input": [0.0, 100.0], "from": [0.5], "to": [1.0]
+                },
+                "e_state": {
+                    "channel": "state", "target": "material.metallic", "material": "state_mat",
+                    "input": [0.0, 1.0], "from": [0.1], "to": [0.9]
+                }
+            },
+            "entities": {"camera": {"camera": {"active": true}}}
+        });
+        let scene = Scene::from_json_str(&doc.to_string()).expect("telemetry scene is valid");
+        assert!(scene.validate().is_empty(), "{:?}", scene.validate());
+        assert!(scene.supports_runtime_preview());
+        assert!(scene.has_telemetry());
+
+        let mut images = Assets::<Image>::default();
+        let mut material_assets = Assets::<StandardMaterial>::default();
+        let pulse_handle = material_assets.add(nx_material_to_bevy(&scene.materials["pulse"], &mut images));
+        let state_handle = material_assets.add(nx_material_to_bevy(&scene.materials["state_mat"], &mut images));
+        let handles: HashMap<String, Handle<StandardMaterial>> = [
+            ("pulse".to_string(), pulse_handle.clone()),
+            ("state_mat".to_string(), state_handle.clone()),
+        ]
+        .into_iter()
+        .collect();
+
+        // Half-way up the linear ramp: all four pulse properties interpolate.
+        apply_telemetry_material_updates(&scene, 0.5, &handles, &mut material_assets);
+        let pulse = material_assets.get(&pulse_handle).unwrap();
+        let base = pulse.base_color.to_srgba();
+        assert!((base.red - 0.55).abs() < 1e-5, "{base:?}");
+        assert!((base.green - 0.4).abs() < 1e-5, "{base:?}");
+        assert!((base.blue - 0.4).abs() < 1e-5, "{base:?}");
+        assert!((pulse.emissive.red - 1.0).abs() < 1e-5, "{:?}", pulse.emissive);
+        assert!((pulse.emissive.green - 0.25).abs() < 1e-5);
+        assert!((pulse.metallic - 0.5).abs() < 1e-5);
+        assert!((pulse.perceptual_roughness - 0.75).abs() < 1e-5);
+        let state = material_assets.get(&state_handle).unwrap();
+        assert!((state.metallic - 0.1).abs() < 1e-5, "step holds the previous sample: {}", state.metallic);
+
+        // Peak: pulse reaches its `to` endpoints; the step channel switches at 1.0.
+        apply_telemetry_material_updates(&scene, 1.0, &handles, &mut material_assets);
+        let pulse = material_assets.get(&pulse_handle).unwrap();
+        assert_eq!(pulse.base_color.to_srgba().red.round(), 1.0);
+        assert!((pulse.emissive.red - 2.0).abs() < 1e-5);
+        assert!((pulse.metallic - 0.8).abs() < 1e-5);
+        assert!((pulse.perceptual_roughness - 1.0).abs() < 1e-5);
+        let state = material_assets.get(&state_handle).unwrap();
+        assert!((state.metallic - 0.9).abs() < 1e-5, "step switches to the new sample: {}", state.metallic);
+
+        // After the last sample both channels clamp to their final values.
+        apply_telemetry_material_updates(&scene, 5.0, &handles, &mut material_assets);
+        let pulse = material_assets.get(&pulse_handle).unwrap();
+        assert!((pulse.metallic - 0.2).abs() < 1e-5);
+        let state = material_assets.get(&state_handle).unwrap();
+        assert!((state.metallic - 0.1).abs() < 1e-5);
     }
 
     // ---- P2-2 model assets: glTF / GLB loading (pure CPU, no GPU needed) ----

@@ -331,6 +331,7 @@ const SCENE_CODE = {
   MOTION: 'E011',
   ANIMATION: 'E012',
   ASSET: 'E013',
+  TELEMETRY: 'E014',
 };
 
 const ID_PATTERN = /^[A-Za-z_][A-Za-z0-9_-]{0,63}$/;
@@ -342,6 +343,18 @@ const ANIMATION_MIN_DURATION_S = 0.1;
 const ANIMATION_MAX_DURATION_S = 600;
 const ANIMATION_MIN_SPEED = 0.01;
 const ANIMATION_MAX_SPEED = 20;
+
+// P2 telemetry channels + material bindings (RFC-0012, mirror nx_scene).
+const TELEMETRY_MAX_SAMPLES = 4096;
+const TELEMETRY_UNIT_MAX_BYTES = 32;
+const TELEMETRY_INTERPOLATIONS = ['linear', 'step'];
+const TELEMETRY_TARGETS = ['material.base_color', 'material.emissive', 'material.metallic', 'material.roughness'];
+const TELEMETRY_TARGET_ARITY = {
+  'material.base_color': 4,
+  'material.emissive': 3,
+  'material.metallic': 1,
+  'material.roughness': 1,
+};
 
 function defaultPattern() {
   return {
@@ -627,6 +640,159 @@ function normalizeMaterialsMap(value, pathValue) {
   const out = {};
   for (const id of Object.keys(value)) out[id] = normalizeMaterial(value[id], pathValue);
   return out;
+}
+
+// ---------------------------------------------------------------------------
+// P2 telemetry channels + material bindings (RFC-0012, mirror nx_scene serde)
+// ---------------------------------------------------------------------------
+
+function telemetryDeserializeError(pathValue, message) {
+  return new StudioError(422, 'C_DESERIALIZE', `路径 '${pathValue}' 的值不符合场景 schema：${message}`, {
+    path: pathValue,
+    hint: 'check the JSON type/shape of the value（telemetry/bindings 字段严格校验类型、枚举与未知字段）',
+  });
+}
+
+function telemetryString(value, pathValue, label) {
+  if (typeof value !== 'string') throw telemetryDeserializeError(pathValue, `${label} 必须是字符串`);
+  return value;
+}
+
+function telemetryNumber(value, pathValue, label) {
+  if (typeof value !== 'number') throw telemetryDeserializeError(pathValue, `${label} 必须是数字`);
+  return value;
+}
+
+function telemetryInterpolation(value, pathValue) {
+  const interpolation = telemetryString(value, pathValue, 'channel.interpolation');
+  if (!TELEMETRY_INTERPOLATIONS.includes(interpolation)) {
+    throw telemetryDeserializeError(
+      pathValue,
+      `channel.interpolation 必须是 ${TELEMETRY_INTERPOLATIONS.join('/')} 之一，实际为 ${JSON.stringify(interpolation)}`,
+    );
+  }
+  return interpolation;
+}
+
+function telemetryTarget(value, pathValue) {
+  const target = telemetryString(value, pathValue, 'binding.target');
+  if (!TELEMETRY_TARGETS.includes(target)) {
+    throw telemetryDeserializeError(
+      pathValue,
+      `binding.target 必须是 ${TELEMETRY_TARGETS.join('/')} 之一，实际为 ${JSON.stringify(target)}`,
+    );
+  }
+  return target;
+}
+
+function telemetryNumberArray(value, pathValue, label) {
+  if (!Array.isArray(value) || value.some((component) => typeof component !== 'number')) {
+    throw telemetryDeserializeError(pathValue, `${label} 必须是数字数组`);
+  }
+  return value.slice();
+}
+
+function normalizeTelemetrySample(value, pathValue) {
+  if (!isPlainObject(value)) throw telemetryDeserializeError(pathValue, 'telemetry sample 必须是 JSON 对象');
+  for (const key of Object.keys(value)) {
+    if (!['t', 'v'].includes(key)) throw telemetryDeserializeError(pathValue, `telemetry sample 包含未知字段 '${key}'`);
+  }
+  for (const key of ['t', 'v']) {
+    if (!Object.hasOwn(value, key)) throw telemetryDeserializeError(pathValue, `telemetry sample 缺少必填字段 '${key}'`);
+  }
+  return { t: telemetryNumber(value.t, pathValue, 'sample.t'), v: telemetryNumber(value.v, pathValue, 'sample.v') };
+}
+
+function normalizeTelemetrySamples(value, pathValue) {
+  if (!Array.isArray(value)) throw telemetryDeserializeError(pathValue, 'samples 必须是数组');
+  return value.map((sample) => normalizeTelemetrySample(sample, pathValue));
+}
+
+/**
+ * Normalize one `TelemetryChannel`: `unit` is omitted while None,
+ * `interpolation` is omitted while `linear` (the serde default), `samples` is
+ * required. Non-finite numbers survive to validation (E014), like serde f32.
+ */
+function normalizeTelemetryChannel(value, pathValue) {
+  if (!isPlainObject(value)) throw telemetryDeserializeError(pathValue, 'telemetry channel 必须是 JSON 对象');
+  for (const key of Object.keys(value)) {
+    if (!['unit', 'interpolation', 'samples'].includes(key)) {
+      throw telemetryDeserializeError(pathValue, `telemetry channel 包含未知字段 '${key}'`);
+    }
+  }
+  if (!Object.hasOwn(value, 'samples')) throw telemetryDeserializeError(pathValue, "telemetry channel 缺少必填字段 'samples'");
+  const out = {};
+  if (value.unit !== undefined && value.unit !== null) out.unit = telemetryString(value.unit, pathValue, 'channel.unit');
+  if (value.interpolation !== undefined) {
+    const interpolation = telemetryInterpolation(value.interpolation, pathValue);
+    if (interpolation !== 'linear') out.interpolation = interpolation;
+  }
+  out.samples = normalizeTelemetrySamples(value.samples, pathValue);
+  return out;
+}
+
+/** Normalize the whole `telemetry` map (keys sorted like `BTreeMap`). */
+function normalizeTelemetryMap(value, pathValue) {
+  if (!isPlainObject(value)) throw telemetryDeserializeError(pathValue, 'telemetry 必须是 channel_id → TelemetryChannel 的 JSON 对象');
+  const out = {};
+  for (const channelId of Object.keys(value).sort()) {
+    out[channelId] = normalizeTelemetryChannel(value[channelId], pathValue);
+  }
+  return out;
+}
+
+/** Normalize one `TelemetryBinding`: all six fields required; strict types. */
+function normalizeBinding(value, pathValue) {
+  if (!isPlainObject(value)) throw telemetryDeserializeError(pathValue, 'telemetry binding 必须是 JSON 对象');
+  for (const key of Object.keys(value)) {
+    if (!['channel', 'target', 'material', 'input', 'from', 'to'].includes(key)) {
+      throw telemetryDeserializeError(pathValue, `telemetry binding 包含未知字段 '${key}'`);
+    }
+  }
+  for (const key of ['channel', 'target', 'material', 'input', 'from', 'to']) {
+    if (!Object.hasOwn(value, key)) throw telemetryDeserializeError(pathValue, `telemetry binding 缺少必填字段 '${key}'`);
+  }
+  if (
+    !Array.isArray(value.input) ||
+    value.input.length !== 2 ||
+    value.input.some((component) => typeof component !== 'number')
+  ) {
+    throw telemetryDeserializeError(pathValue, 'binding.input 必须是 2 个数字的数组');
+  }
+  return {
+    channel: telemetryString(value.channel, pathValue, 'binding.channel'),
+    target: telemetryTarget(value.target, pathValue),
+    material: telemetryString(value.material, pathValue, 'binding.material'),
+    input: value.input.slice(),
+    from: telemetryNumberArray(value.from, pathValue, 'binding.from'),
+    to: telemetryNumberArray(value.to, pathValue, 'binding.to'),
+  };
+}
+
+/** Normalize the whole `bindings` map (keys sorted like `BTreeMap`). */
+function normalizeBindingsMap(value, pathValue) {
+  if (!isPlainObject(value)) {
+    throw telemetryDeserializeError(pathValue, 'bindings 必须是 binding_id → TelemetryBinding 的 JSON 对象');
+  }
+  const out = {};
+  for (const bindingId of Object.keys(value).sort()) {
+    out[bindingId] = normalizeBinding(value[bindingId], pathValue);
+  }
+  return out;
+}
+
+function telemetryChannelNotFound(pathValue, channelId) {
+  return new StudioError(422, 'C_PATH_NOT_FOUND', `path '${pathValue}' 在场景中不存在`, {
+    path: pathValue,
+    hint: `telemetry channel '${channelId}' 不存在；set 不能创建新的 map 条目，请用 set path 'telemetry' 替换整个通道 map`,
+  });
+}
+
+function bindingNotFound(pathValue, bindingId) {
+  return new StudioError(422, 'C_PATH_NOT_FOUND', `path '${pathValue}' 在场景中不存在`, {
+    path: pathValue,
+    hint: `telemetry binding '${bindingId}' 不存在；set 不能创建新的 map 条目，请用 set path 'bindings' 替换整个 binding map`,
+  });
 }
 
 function validateScene(scene) {
@@ -1147,6 +1313,182 @@ function validateScene(scene) {
     }
   }
 
+  // P2 telemetry channels (RFC-0012: mirrors nx_scene error_code::TELEMETRY / E014).
+  if (scene.telemetry !== undefined) {
+    if (!isPlainObject(scene.telemetry)) {
+      push(SCENE_CODE.TELEMETRY, 'telemetry 必须是 channel_id → TelemetryChannel 的 JSON 对象', 'telemetry');
+    } else {
+      for (const channelId of Object.keys(scene.telemetry).sort()) {
+        const channelPath = `telemetry.${channelId}`;
+        const channel = scene.telemetry[channelId];
+        if (!isPlainObject(channel)) {
+          push(SCENE_CODE.TELEMETRY, `telemetry channel '${channelId}' 必须是 JSON 对象`, channelPath);
+          continue;
+        }
+        if (channel.unit !== undefined && channel.unit !== null) {
+          if (typeof channel.unit !== 'string') {
+            push(SCENE_CODE.TELEMETRY, `telemetry channel '${channelId}' unit 必须是字符串`, `${channelPath}.unit`);
+          } else {
+            const unitBytes = Buffer.byteLength(channel.unit, 'utf8');
+            if (unitBytes > TELEMETRY_UNIT_MAX_BYTES) {
+              push(
+                SCENE_CODE.TELEMETRY,
+                `telemetry channel '${channelId}' unit 超过 ${TELEMETRY_UNIT_MAX_BYTES} 字节上限（${unitBytes} 字节）`,
+                `${channelPath}.unit`,
+              );
+            }
+          }
+        }
+        if (channel.interpolation !== undefined && !TELEMETRY_INTERPOLATIONS.includes(channel.interpolation)) {
+          push(
+            SCENE_CODE.TELEMETRY,
+            `telemetry channel '${channelId}' interpolation 必须是 ${TELEMETRY_INTERPOLATIONS.join('/')} 之一，实际为 ${JSON.stringify(channel.interpolation)}`,
+            `${channelPath}.interpolation`,
+          );
+        }
+        if (!Array.isArray(channel.samples)) {
+          push(SCENE_CODE.TELEMETRY, `telemetry channel '${channelId}' samples 必须是数组`, `${channelPath}.samples`);
+          continue;
+        }
+        if (channel.samples.length === 0) {
+          push(SCENE_CODE.TELEMETRY, `telemetry channel '${channelId}' 至少需要 1 个 sample`, `${channelPath}.samples`);
+        }
+        if (channel.samples.length > TELEMETRY_MAX_SAMPLES) {
+          push(
+            SCENE_CODE.TELEMETRY,
+            `telemetry channel '${channelId}' samples 数量 ${channel.samples.length} 超过上限 ${TELEMETRY_MAX_SAMPLES}`,
+            `${channelPath}.samples`,
+          );
+        }
+        let previousT = null;
+        for (let sampleIndex = 0; sampleIndex < channel.samples.length; sampleIndex += 1) {
+          const sample = channel.samples[sampleIndex];
+          const samplePath = `${channelPath}.samples[${sampleIndex}]`;
+          if (!isPlainObject(sample)) {
+            push(SCENE_CODE.TELEMETRY, `telemetry channel '${channelId}' sample 必须是 JSON 对象`, samplePath);
+            continue;
+          }
+          const t = sample.t;
+          if (!isFiniteNumber(t) || t < 0) {
+            push(
+              SCENE_CODE.TELEMETRY,
+              `telemetry sample.t 必须是有限数且 >= 0，实际为 ${String(t)}`,
+              `${samplePath}.t`,
+            );
+          }
+          if (previousT !== null && isFiniteNumber(t) && t <= previousT) {
+            push(
+              SCENE_CODE.TELEMETRY,
+              `telemetry sample.t 必须严格递增（前一个 sample 在 ${String(previousT)}，当前 ${String(t)}）`,
+              `${samplePath}.t`,
+            );
+          }
+          previousT = t;
+          if (!isFiniteNumber(sample.v)) {
+            push(SCENE_CODE.TELEMETRY, `telemetry sample.v 必须是有限数，实际为 ${String(sample.v)}`, `${samplePath}.v`);
+          }
+        }
+      }
+    }
+  }
+
+  // P2 telemetry material bindings (E014).
+  if (scene.bindings !== undefined) {
+    if (!isPlainObject(scene.bindings)) {
+      push(SCENE_CODE.TELEMETRY, 'bindings 必须是 binding_id → TelemetryBinding 的 JSON 对象', 'bindings');
+    } else {
+      for (const bindingId of Object.keys(scene.bindings).sort()) {
+        const bindingPath = `bindings.${bindingId}`;
+        const binding = scene.bindings[bindingId];
+        if (!isPlainObject(binding)) {
+          push(SCENE_CODE.TELEMETRY, `telemetry binding '${bindingId}' 必须是 JSON 对象`, bindingPath);
+          continue;
+        }
+        if (
+          typeof binding.channel !== 'string' ||
+          !isPlainObject(scene.telemetry) ||
+          !Object.hasOwn(scene.telemetry, binding.channel)
+        ) {
+          push(
+            SCENE_CODE.TELEMETRY,
+            `telemetry binding '${bindingId}' 引用了不存在的 channel '${String(binding.channel)}'`,
+            `${bindingPath}.channel`,
+            '添加该 telemetry channel 或修正 binding.channel',
+          );
+        }
+        if (
+          typeof binding.material !== 'string' ||
+          !isPlainObject(scene.materials) ||
+          !Object.hasOwn(scene.materials, binding.material)
+        ) {
+          push(
+            SCENE_CODE.TELEMETRY,
+            `telemetry binding '${bindingId}' 引用了不存在的材质 '${String(binding.material)}'`,
+            `${bindingPath}.material`,
+            '添加该材质或修正 binding.material',
+          );
+        }
+        const target = binding.target;
+        if (!TELEMETRY_TARGETS.includes(target)) {
+          push(
+            SCENE_CODE.TELEMETRY,
+            `telemetry binding target 必须是 ${TELEMETRY_TARGETS.join('/')} 之一，实际为 ${JSON.stringify(target)}`,
+            `${bindingPath}.target`,
+          );
+          continue;
+        }
+        const arity = TELEMETRY_TARGET_ARITY[target];
+        const inRange = (component) => {
+          if (!isFiniteNumber(component)) return false;
+          if (target === 'material.base_color' || target === 'material.metallic') return component >= 0 && component <= 1;
+          if (target === 'material.emissive') return component >= 0;
+          return component > 0 && component <= 1; // material.roughness: (0, 1]
+        };
+        for (const field of ['from', 'to']) {
+          const values = binding[field];
+          const fieldPath = `${bindingPath}.${field}`;
+          if (!Array.isArray(values)) {
+            push(SCENE_CODE.TELEMETRY, `telemetry binding '${bindingId}' ${field} 必须是数字数组`, fieldPath);
+            continue;
+          }
+          if (values.length !== arity) {
+            push(
+              SCENE_CODE.TELEMETRY,
+              `telemetry binding '${bindingId}' ${field} 长度必须为 ${arity}（target ${target}），实际为 ${values.length}`,
+              fieldPath,
+            );
+            continue;
+          }
+          if (!values.every(isFiniteNumber)) {
+            push(SCENE_CODE.TELEMETRY, `telemetry binding '${bindingId}' ${field} 的分量必须是有限数`, fieldPath);
+            continue;
+          }
+          if (!values.every(inRange)) {
+            push(
+              SCENE_CODE.TELEMETRY,
+              `telemetry binding '${bindingId}' ${field} 的分量超出 target ${target} 的取值范围（base_color 0..=1, emissive >= 0, metallic 0..=1, roughness (0, 1]）`,
+              fieldPath,
+            );
+          }
+        }
+        const input = binding.input;
+        if (
+          !Array.isArray(input) ||
+          input.length !== 2 ||
+          !isFiniteNumber(input[0]) ||
+          !isFiniteNumber(input[1]) ||
+          !(input[0] < input[1])
+        ) {
+          push(
+            SCENE_CODE.TELEMETRY,
+            `telemetry binding '${bindingId}' input 必须是 [min, max] 两个有限数且 min < max`,
+            `${bindingPath}.input`,
+          );
+        }
+      }
+    }
+  }
+
   if (isPlainObject(settings) && settings.active_camera !== undefined && settings.active_camera !== null) {
     const camId = settings.active_camera;
     const camEntity = isPlainObject(entities) ? entities[camId] : undefined;
@@ -1172,6 +1514,8 @@ function diffScenes(before, after) {
     settings_changed: !deepEqual(before.settings ?? {}, after.settings ?? {}),
     runtime_changed: !deepEqual(before.runtime ?? null, after.runtime ?? null),
     animations_changed: !deepEqual(before.animations ?? {}, after.animations ?? {}),
+    telemetry_changed: !deepEqual(before.telemetry ?? {}, after.telemetry ?? {}),
+    bindings_changed: !deepEqual(before.bindings ?? {}, after.bindings ?? {}),
     added_entities: [],
     removed_entities: [],
     changed_entities: [],
@@ -1550,6 +1894,152 @@ function applyModelSet(scene, pathValue, segments, value) {
   }
 }
 
+function arrayIndexAt(segment, length, pathValue) {
+  const index = parseIndex(segment, pathValue);
+  if (index >= length) throw pathNotFound(pathValue);
+  return index;
+}
+
+/**
+ * RFC-0012 `set telemetry...`: whole map / null / `{}` clear; existing channels
+ * only (new ids need the whole-map replacement), whole channel objects and the
+ * sub-paths `.unit`, `.interpolation`, `.samples`, `.samples[N]`,
+ * `.samples[N].t`, `.samples[N].v`.
+ */
+function applyTelemetrySetInner(scene, pathValue, segments, value) {
+  if (segments.length === 1) {
+    if (value === null) {
+      delete scene.telemetry;
+      return;
+    }
+    const telemetry = normalizeTelemetryMap(value, pathValue);
+    if (Object.keys(telemetry).length === 0) delete scene.telemetry;
+    else scene.telemetry = telemetry;
+    return;
+  }
+  const channelId = segments[1];
+  const telemetry = isPlainObject(scene.telemetry) ? scene.telemetry : {};
+  if (!Object.hasOwn(telemetry, channelId)) throw telemetryChannelNotFound(pathValue, channelId);
+  const channel = telemetry[channelId];
+  if (segments.length === 2) {
+    telemetry[channelId] = normalizeTelemetryChannel(value, pathValue);
+    return;
+  }
+  if (!isPlainObject(channel)) throw pathNotFound(pathValue);
+  const field = segments[2];
+  if (field === 'unit') {
+    if (segments.length !== 3) throw pathNotFound(pathValue);
+    if (value === null) delete channel.unit;
+    else channel.unit = telemetryString(value, pathValue, 'channel.unit');
+    return;
+  }
+  if (field === 'interpolation') {
+    if (segments.length !== 3) throw pathNotFound(pathValue);
+    const interpolation = telemetryInterpolation(value, pathValue);
+    // `interpolation` is optional (omitted while linear): materialize/delete.
+    if (interpolation === 'linear') delete channel.interpolation;
+    else channel.interpolation = interpolation;
+    return;
+  }
+  if (field !== 'samples') throw pathNotFound(pathValue);
+  if (segments.length === 3) {
+    channel.samples = normalizeTelemetrySamples(value, pathValue);
+    return;
+  }
+  if (!Array.isArray(channel.samples)) throw pathNotFound(pathValue);
+  const sampleIndex = arrayIndexAt(segments[3], channel.samples.length, pathValue);
+  if (segments.length === 4) {
+    channel.samples[sampleIndex] = normalizeTelemetrySample(value, pathValue);
+    return;
+  }
+  const sampleField = segments[4];
+  if (segments.length !== 5 || !['t', 'v'].includes(sampleField)) throw pathNotFound(pathValue);
+  channel.samples[sampleIndex][sampleField] = telemetryNumber(value, pathValue, `sample.${sampleField}`);
+}
+
+function applyTelemetrySet(scene, pathValue, segments, value) {
+  applyTelemetrySetInner(scene, pathValue, segments, value);
+  // Sub-path edits mutate an existing channel in place; re-serialize the map
+  // through the normalizer so JSON keeps nx_scene's struct field order
+  // (unit, interpolation, samples) and optional-key omission.
+  if (segments.length > 1 && isPlainObject(scene.telemetry)) {
+    for (const channelId of Object.keys(scene.telemetry)) {
+      const channel = scene.telemetry[channelId];
+      if (isPlainObject(channel) && Array.isArray(channel.samples)) {
+        scene.telemetry[channelId] = normalizeTelemetryChannel(channel, pathValue);
+      }
+    }
+  }
+}
+
+/**
+ * RFC-0012 `set bindings...`: whole map / null / `{}` clear; existing bindings
+ * only, whole binding objects and sub-paths `.channel`, `.target`, `.material`,
+ * `.input`, `.input[N]`, `.from`, `.from[N]`, `.to`, `.to[N]`.
+ */
+function applyBindingsSet(scene, pathValue, segments, value) {
+  if (segments.length === 1) {
+    if (value === null) {
+      delete scene.bindings;
+      return;
+    }
+    const bindings = normalizeBindingsMap(value, pathValue);
+    if (Object.keys(bindings).length === 0) delete scene.bindings;
+    else scene.bindings = bindings;
+    return;
+  }
+  const bindingId = segments[1];
+  const bindings = isPlainObject(scene.bindings) ? scene.bindings : {};
+  if (!Object.hasOwn(bindings, bindingId)) throw bindingNotFound(pathValue, bindingId);
+  const binding = bindings[bindingId];
+  if (segments.length === 2) {
+    bindings[bindingId] = normalizeBinding(value, pathValue);
+    return;
+  }
+  if (!isPlainObject(binding)) throw pathNotFound(pathValue);
+  const field = segments[2];
+  if (field === 'channel' || field === 'material') {
+    if (segments.length !== 3) throw pathNotFound(pathValue);
+    binding[field] = telemetryString(value, pathValue, `binding.${field}`);
+    return;
+  }
+  if (field === 'target') {
+    if (segments.length !== 3) throw pathNotFound(pathValue);
+    binding.target = telemetryTarget(value, pathValue);
+    return;
+  }
+  if (field === 'input') {
+    if (segments.length === 3) {
+      if (!Array.isArray(value) || value.length !== 2 || value.some((component) => typeof component !== 'number')) {
+        throw telemetryDeserializeError(pathValue, 'binding.input 必须是 2 个数字的数组');
+      }
+      binding.input = value.slice();
+      return;
+    }
+    if (segments.length === 4) {
+      if (!Array.isArray(binding.input)) throw pathNotFound(pathValue);
+      const index = arrayIndexAt(segments[3], 2, pathValue);
+      binding.input[index] = telemetryNumber(value, pathValue, `binding.input[${index}]`);
+      return;
+    }
+    throw pathNotFound(pathValue);
+  }
+  if (field === 'from' || field === 'to') {
+    if (segments.length === 3) {
+      binding[field] = telemetryNumberArray(value, pathValue, `binding.${field}`);
+      return;
+    }
+    if (segments.length === 4) {
+      if (!Array.isArray(binding[field])) throw pathNotFound(pathValue);
+      const index = arrayIndexAt(segments[3], binding[field].length, pathValue);
+      binding[field][index] = telemetryNumber(value, pathValue, `binding.${field}[${index}]`);
+      return;
+    }
+    throw pathNotFound(pathValue);
+  }
+  throw pathNotFound(pathValue);
+}
+
 function applySet(scene, pathValue, value) {
   if (pathValue.length === 0) throw pathNotFound(pathValue);
   const segments = pathValue.split('.');
@@ -1568,6 +2058,15 @@ function applySet(scene, pathValue, value) {
   // P2-2: animations map / existing clip sub-paths, and entity animator.
   if (segments[0] === 'animations') {
     applyAnimationsSet(scene, pathValue, segments, value);
+    return;
+  }
+  // RFC-0012: telemetry channels + telemetry material bindings.
+  if (segments[0] === 'telemetry') {
+    applyTelemetrySet(scene, pathValue, segments, value);
+    return;
+  }
+  if (segments[0] === 'bindings') {
+    applyBindingsSet(scene, pathValue, segments, value);
     return;
   }
   if (segments.length >= 3 && segments[0] === 'entities' && segments[2] === 'animator') {
@@ -1839,6 +2338,8 @@ function diffBrief(diff) {
   if (diff.settings_changed) parts.push('settings 变化');
   if (diff.runtime_changed) parts.push('runtime 变化');
   if (diff.animations_changed) parts.push('动画变化');
+  if (diff.telemetry_changed) parts.push('遥测通道变化');
+  if (diff.bindings_changed) parts.push('材质绑定变化');
   return parts.length > 0 ? parts.join('，') : '无字段变化';
 }
 
@@ -2152,8 +2653,15 @@ function runtimeSettingsOf(scene) {
   return { fps, duration_s: duration, loop, frame_count: Math.max(2, Math.ceil(duration * fps)) };
 }
 
+function sceneHasTelemetry(scene) {
+  const telemetry = isPlainObject(scene?.telemetry) ? scene.telemetry : {};
+  const bindings = isPlainObject(scene?.bindings) ? scene.bindings : {};
+  return Object.keys(telemetry).length > 0 || Object.keys(bindings).length > 0;
+}
+
 function sceneSupportsRuntime(scene) {
   if (isPlainObject(scene?.runtime)) return true;
+  if (sceneHasTelemetry(scene)) return true;
   const entities = isPlainObject(scene?.entities) ? scene.entities : {};
   return Object.values(entities).some((entity) => isPlainObject(entity?.motion) || isPlainObject(entity?.animator));
 }
@@ -2164,8 +2672,8 @@ function runtimeDescriptor() {
   return {
     available: false,
     reason: supports
-      ? 'Node mock has no runtime renderer (scene has runtime/motion/animation, but no frames can be baked)'
-      : 'scene has no runtime, motion or animation (Node mock has no runtime renderer)',
+      ? 'Node mock has no runtime renderer (scene has runtime/motion/animation/telemetry, but no frames can be baked)'
+      : 'scene has no runtime, motion, animation or telemetry (Node mock has no runtime renderer)',
     scene_revision: store.revision,
     scene_generation: store.generation,
     fps: settings.fps,
@@ -2189,11 +2697,11 @@ function runtimePreviewUnavailable() {
     'E_NO_RUNTIME',
     supports
       ? 'Node mock 不渲染运行时预览帧（没有帧渲染器）'
-      : 'scene has no runtime, motion or animation（Node mock 也没有帧渲染器）',
+      : 'scene has no runtime, motion, animation or telemetry（Node mock 也没有帧渲染器）',
     {
       hint: 'Node mock 只返回 available:false 的形状；请用真实 nx-studio-server + demos/scenes/orbit-showcase.json 播放烘焙帧。',
       available: false,
-      reason: supports ? 'Node mock has no runtime renderer' : 'scene has no runtime, motion or animation',
+      reason: supports ? 'Node mock has no runtime renderer' : 'scene has no runtime, motion, animation or telemetry',
     },
   );
 }

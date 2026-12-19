@@ -143,7 +143,7 @@ async function main() {
       'GET /api/runtime -> 200 available:false descriptor shape (mock, default scene)',
       runtime?.available === false &&
         typeof runtime?.reason === 'string' &&
-        runtime.reason.includes('scene has no runtime, motion or animation') &&
+        runtime.reason.includes('scene has no runtime, motion, animation or telemetry') &&
         runtime?.scene_revision === 0 &&
         runtime?.scene_generation === 0 &&
         runtime?.fps === 8 &&
@@ -648,7 +648,7 @@ async function main() {
         !Object.hasOwn(scene.scene, 'runtime') &&
         !Object.hasOwn(scene.scene.entities.hero_cube, 'motion') &&
         runtime.available === false &&
-        runtime.reason.includes('scene has no runtime, motion or animation') &&
+        runtime.reason.includes('scene has no runtime, motion, animation or telemetry') &&
         runtime.fps === 8 &&
         runtime.frame_count === 16,
       `status=${r.status} rev=${rev} gen=${gen} reason=${runtime.reason}`,
@@ -886,7 +886,7 @@ async function main() {
       !Object.hasOwn(beforeAnimationScene.scene, 'animations') &&
         Object.values(beforeAnimationScene.scene.entities).every((entity) => !Object.hasOwn(entity, 'animator')) &&
         runtime.available === false &&
-        runtime.reason.includes('scene has no runtime, motion or animation'),
+        runtime.reason.includes('scene has no runtime, motion, animation or telemetry'),
       `animations=${JSON.stringify(beforeAnimationScene.scene.animations)} reason=${runtime.reason}`,
     );
     r = await request('POST', '/api/apply', {
@@ -926,7 +926,7 @@ async function main() {
     runtime = await getJson('/api/runtime');
     check(
       'P2-2 clips without any animator do NOT enable runtime preview (reason still missing runtime/motion/animation)',
-      runtime.available === false && runtime.reason.includes('scene has no runtime, motion or animation'),
+      runtime.available === false && runtime.reason.includes('scene has no runtime, motion, animation or telemetry'),
       `reason=${runtime.reason}`,
     );
 
@@ -1425,7 +1425,7 @@ async function main() {
       runtime.available === false &&
         /Node mock/.test(runtime.reason) &&
         /runtime\/motion\/animation/.test(runtime.reason) &&
-        !/no runtime, motion or animation/.test(runtime.reason) &&
+        !/no runtime, motion, animation/.test(runtime.reason) &&
         runtime.fps === 8 &&
         runtime.duration_s === 2 &&
         runtime.loop === true &&
@@ -1507,7 +1507,7 @@ async function main() {
         !Object.hasOwn(scene.scene.entities.hero_cube, 'animator') &&
         r.json.outcome.diff.changed_entities.includes('hero_cube') &&
         runtime.available === false &&
-        runtime.reason.includes('scene has no runtime, motion or animation') &&
+        runtime.reason.includes('scene has no runtime, motion, animation or telemetry') &&
         runtime.frame_count === 16,
       `reason=${runtime.reason}`,
     );
@@ -1574,7 +1574,7 @@ async function main() {
         deepEq(state.scene_summary.animation_ids, []) &&
         deepEq(state.scene_summary.animated_entities, []) &&
         runtime.available === false &&
-        runtime.reason.includes('scene has no runtime, motion or animation'),
+        runtime.reason.includes('scene has no runtime, motion, animation or telemetry'),
       `summary=${JSON.stringify({ animations: state.scene_summary.animations, ids: state.scene_summary.animation_ids, animated: state.scene_summary.animated_entities })} reason=${runtime.reason}`,
     );
 
@@ -2760,6 +2760,1160 @@ async function main() {
         !Object.hasOwn(scene.scene.entities, 'sign_model') &&
         state.scene_summary.models === 0,
       `materials=${JSON.stringify(Object.fromEntries(Object.entries(scene.scene.materials).map(([id, material]) => [id, Object.keys(material)])))}`,
+    );
+
+    // ── Q. RFC-0012 telemetry channels + material bindings (E014) ───────────
+    const telemetrySamples = [
+      { t: 0, v: 40 },
+      { t: 0.9, v: 86 },
+      { t: 1, v: 94 },
+      { t: 2, v: 40 },
+    ];
+    const valveSamples = [
+      { t: 0, v: 0 },
+      { t: 0.85, v: 1 },
+      { t: 1.55, v: 0 },
+    ];
+    const telemetryWhole = {
+      bearing_temp: { unit: 'C', interpolation: 'linear', samples: telemetrySamples },
+      valve_state: { unit: 'bool', interpolation: 'step', samples: valveSamples },
+    };
+    const bindingsWhole = {
+      bearing_sensor: {
+        channel: 'bearing_temp',
+        target: 'material.base_color',
+        material: 'red_metal',
+        input: [40, 90],
+        from: [0.75, 0.12, 0.08, 1],
+        to: [1, 0.18, 0.06, 1],
+      },
+      board_alert: {
+        channel: 'bearing_temp',
+        target: 'material.emissive',
+        material: 'ground',
+        input: [40, 90],
+        from: [1, 1, 1],
+        to: [1, 0.15, 0.08],
+      },
+      valve_alert: {
+        channel: 'valve_state',
+        target: 'material.metallic',
+        material: 'red_metal',
+        input: [0, 1],
+        from: [0.55],
+        to: [0.95],
+      },
+      rough_alert: {
+        channel: 'bearing_temp',
+        target: 'material.roughness',
+        material: 'steel',
+        input: [40, 90],
+        from: [0.25],
+        to: [0.35],
+      },
+    };
+    const sortedBindings = Object.fromEntries(
+      Object.keys(bindingsWhole)
+        .sort()
+        .map((id) => [id, bindingsWhole[id]]),
+    );
+    const expectedTelemetryWhole = {
+      bearing_temp: { unit: 'C', samples: telemetrySamples },
+      valve_state: { unit: 'bool', interpolation: 'step', samples: valveSamples },
+    };
+    const cloneQ = (value) => JSON.parse(JSON.stringify(value));
+
+    scene = await getJson('/api/scene');
+    state = await getJson('/api/state');
+    runtime = await getJson('/api/runtime');
+    check(
+      'RFC-0012 telemetry baseline: scene has no telemetry/bindings keys; runtime reason mentions telemetry',
+      !Object.hasOwn(scene.scene, 'telemetry') &&
+        !Object.hasOwn(scene.scene, 'bindings') &&
+        runtime.available === false &&
+        runtime.reason.includes('scene has no runtime, motion, animation or telemetry') &&
+        runtime.reason.includes('telemetry'),
+      `reason=${runtime.reason}`,
+    );
+
+    // whole telemetry map on an absent top-level field
+    let qRev = rev;
+    let qGen = gen;
+    r = await applyOk([{ op: 'set', path: 'telemetry', value: telemetryWhole }]);
+    scene = await getJson('/api/scene');
+    runtime = await getJson('/api/runtime');
+    check(
+      'RFC-0012 set telemetry whole map accepted: telemetry_changed, bindings_changed=false, entities/materials untouched',
+      r.status === 200 &&
+        rev === qRev + 1 &&
+        gen === qGen + 1 &&
+        r.json.outcome.diff.telemetry_changed === true &&
+        r.json.outcome.diff.bindings_changed === false &&
+        r.json.outcome.diff.changed_entities.length === 0 &&
+        r.json.outcome.diff.changed_materials.length === 0,
+      `status=${r.status} rev=${rev} gen=${gen} telemetry_changed=${r.json?.outcome?.diff?.telemetry_changed}`,
+    );
+    check(
+      'RFC-0012 telemetry normalization: sorted keys, unit kept, linear interpolation omitted, step kept, samples preserved',
+      deepEq(scene.scene.telemetry, expectedTelemetryWhole) &&
+        !Object.hasOwn(scene.scene.telemetry.bearing_temp, 'interpolation') &&
+        scene.scene.telemetry.valve_state.interpolation === 'step' &&
+        deepEq(Object.keys(scene.scene.telemetry), ['bearing_temp', 'valve_state']),
+      JSON.stringify(scene.scene.telemetry),
+    );
+    check(
+      'RFC-0012 telemetry-only scene supports runtime: mock reason mentions runtime/motion/animation/telemetry (available still false)',
+      runtime.available === false &&
+        /Node mock/.test(runtime.reason) &&
+        /runtime\/motion\/animation\/telemetry/.test(runtime.reason) &&
+        !/no runtime, motion, animation/.test(runtime.reason) &&
+        runtime.scene_revision === rev &&
+        runtime.scene_generation === gen &&
+        runtime.fps === 8 &&
+        runtime.duration_s === 2 &&
+        runtime.loop === true &&
+        runtime.frame_count === 16 &&
+        runtime.frames.length === 0 &&
+        runtime.rendered === false,
+      `reason=${runtime.reason}`,
+    );
+    r = await request('POST', '/api/runtime/preview', {});
+    check(
+      'RFC-0012 telemetry-only scene preview -> 422 E_NO_RUNTIME with renderer reason (not missing runtime)',
+      r.status === 422 &&
+        r.json?.code === 'E_NO_RUNTIME' &&
+        r.json?.available === false &&
+        r.json?.reason === 'Node mock has no runtime renderer',
+      `status=${r.status} reason=${r.json?.reason}`,
+    );
+
+    // whole bindings map on an absent top-level field
+    qRev = rev;
+    qGen = gen;
+    r = await applyOk([{ op: 'set', path: 'bindings', value: bindingsWhole }]);
+    scene = await getJson('/api/scene');
+    runtime = await getJson('/api/runtime');
+    check(
+      'RFC-0012 set bindings whole map accepted: bindings_changed, telemetry_changed=false, all four targets normalized',
+      r.status === 200 &&
+        rev === qRev + 1 &&
+        gen === qGen + 1 &&
+        r.json.outcome.diff.bindings_changed === true &&
+        r.json.outcome.diff.telemetry_changed === false &&
+        deepEq(scene.scene.bindings, sortedBindings) &&
+        deepEq(Object.keys(scene.scene.bindings), ['bearing_sensor', 'board_alert', 'rough_alert', 'valve_alert']) &&
+        deepEq(Object.keys(scene.scene.telemetry), ['bearing_temp', 'valve_state']),
+      `status=${r.status} bindings=${Object.keys(scene.scene.bindings ?? {})}`,
+    );
+    check(
+      'RFC-0012 telemetry+bindings scene still supports runtime on mock (reason mentions telemetry)',
+      runtime.available === false &&
+        /runtime\/motion\/animation\/telemetry/.test(runtime.reason) &&
+        runtime.scene_revision === rev,
+      `reason=${runtime.reason}`,
+    );
+
+    // existing telemetry channel: whole object + all sub-paths
+    qRev = rev;
+    r = await applyOk([
+      { op: 'set', path: 'telemetry.bearing_temp', value: { unit: 'degC', samples: [{ t: 0.25, v: 41 }, { t: 1.25, v: 95 }] } },
+    ]);
+    scene = await getJson('/api/scene');
+    check(
+      'RFC-0012 set telemetry.<existing> whole channel object accepted (normalized, other channels kept)',
+      r.status === 200 &&
+        rev === qRev + 1 &&
+        deepEq(scene.scene.telemetry.bearing_temp, { unit: 'degC', samples: [{ t: 0.25, v: 41 }, { t: 1.25, v: 95 }] }) &&
+        r.json.outcome.diff.telemetry_changed === true &&
+        r.json.outcome.diff.bindings_changed === false &&
+        Object.hasOwn(scene.scene.telemetry, 'valve_state'),
+      JSON.stringify(scene.scene.telemetry.bearing_temp),
+    );
+    qRev = rev;
+    r = await applyOk([
+      { op: 'set', path: 'telemetry.bearing_temp.unit', value: 'K' },
+      { op: 'set', path: 'telemetry.bearing_temp.interpolation', value: 'step' },
+      { op: 'set', path: 'telemetry.bearing_temp.samples.0.t', value: 0 },
+      { op: 'set', path: 'telemetry.bearing_temp.samples.0.v', value: 42 },
+      { op: 'set', path: 'telemetry.bearing_temp.samples.1', value: { t: 1.5, v: 96 } },
+    ]);
+    scene = await getJson('/api/scene');
+    check(
+      'RFC-0012 telemetry sub-paths .unit/.interpolation/.samples.N.t/.samples.N.v/.samples.N accepted',
+      r.status === 200 &&
+        rev === qRev + 1 &&
+        deepEq(scene.scene.telemetry.bearing_temp, {
+          unit: 'K',
+          interpolation: 'step',
+          samples: [
+            { t: 0, v: 42 },
+            { t: 1.5, v: 96 },
+          ],
+        }),
+      JSON.stringify(scene.scene.telemetry.bearing_temp),
+    );
+    r = await applyOk([
+      { op: 'set', path: 'telemetry.bearing_temp.interpolation', value: 'linear' },
+      { op: 'set', path: 'telemetry.bearing_temp.unit', value: null },
+    ]);
+    scene = await getJson('/api/scene');
+    check(
+      'RFC-0012 telemetry sub-paths: interpolation=linear omits the default, unit=null clears (samples kept)',
+      r.status === 200 &&
+        deepEq(scene.scene.telemetry.bearing_temp, {
+          samples: [
+            { t: 0, v: 42 },
+            { t: 1.5, v: 96 },
+          ],
+        }) &&
+        deepEq(Object.keys(scene.scene.telemetry.bearing_temp), ['samples']),
+      JSON.stringify(scene.scene.telemetry.bearing_temp),
+    );
+    r = await applyOk([{ op: 'set', path: 'telemetry.bearing_temp.samples', value: telemetrySamples }]);
+    scene = await getJson('/api/scene');
+    check(
+      'RFC-0012 set telemetry.<id>.samples whole array replaces samples',
+      r.status === 200 &&
+        deepEq(scene.scene.telemetry.bearing_temp.samples, telemetrySamples) &&
+        r.json.outcome.diff.telemetry_changed === true,
+      JSON.stringify(scene.scene.telemetry.bearing_temp.samples),
+    );
+    r = await applyOk([{ op: 'set', path: 'telemetry.bearing_temp.samples.2', value: { t: 1.1, v: 94 } }]);
+    scene = await getJson('/api/scene');
+    check(
+      'RFC-0012 set telemetry.<id>.samples.N whole sample object accepted',
+      r.status === 200 &&
+        deepEq(scene.scene.telemetry.bearing_temp.samples[2], { t: 1.1, v: 94 }) &&
+        scene.scene.telemetry.bearing_temp.samples[3].t === 2,
+      JSON.stringify(scene.scene.telemetry.bearing_temp.samples),
+    );
+    r = await applyOk([{ op: 'set', path: 'telemetry', value: telemetryWhole }]);
+    scene = await getJson('/api/scene');
+    check(
+      'RFC-0012 whole telemetry map restores normalized channels (unit/interpolation/samples)',
+      r.status === 200 && deepEq(scene.scene.telemetry, expectedTelemetryWhole),
+      JSON.stringify(scene.scene.telemetry),
+    );
+
+    // whole-map replacement adds and removes channels
+    qRev = rev;
+    r = await applyOk([
+      {
+        op: 'set',
+        path: 'telemetry',
+        value: { ...telemetryWhole, spare_temp: { unit: 'X', samples: [{ t: 0, v: 1 }] } },
+      },
+    ]);
+    scene = await getJson('/api/scene');
+    check(
+      'RFC-0012 whole telemetry map replace adds a channel (spare_temp, keys sorted)',
+      r.status === 200 &&
+        rev === qRev + 1 &&
+        deepEq(Object.keys(scene.scene.telemetry), ['bearing_temp', 'spare_temp', 'valve_state']) &&
+        deepEq(scene.scene.telemetry.spare_temp, { unit: 'X', samples: [{ t: 0, v: 1 }] }) &&
+        r.json.outcome.diff.telemetry_changed === true &&
+        r.json.outcome.diff.bindings_changed === false,
+      JSON.stringify(Object.keys(scene.scene.telemetry)),
+    );
+    qRev = rev;
+    r = await applyOk([{ op: 'set', path: 'telemetry', value: telemetryWhole }]);
+    scene = await getJson('/api/scene');
+    check(
+      'RFC-0012 whole telemetry map replace removes a channel (spare_temp dropped, existing kept)',
+      r.status === 200 &&
+        rev === qRev + 1 &&
+        deepEq(Object.keys(scene.scene.telemetry), ['bearing_temp', 'valve_state']) &&
+        !Object.hasOwn(scene.scene.telemetry, 'spare_temp') &&
+        deepEq(scene.scene.telemetry, expectedTelemetryWhole),
+      JSON.stringify(Object.keys(scene.scene.telemetry)),
+    );
+
+    // telemetry boundary values
+    r = await applyOk([{ op: 'set', path: 'telemetry.bearing_temp.unit', value: 'x'.repeat(32) }]);
+    scene = await getJson('/api/scene');
+    check(
+      'RFC-0012 telemetry unit exactly 32 ASCII bytes accepted',
+      r.status === 200 && scene.scene.telemetry.bearing_temp.unit === 'x'.repeat(32),
+      `unit=${scene.scene.telemetry.bearing_temp?.unit}`,
+    );
+    r = await applyOk([{ op: 'set', path: 'telemetry.bearing_temp.unit', value: '温'.repeat(10) }]);
+    scene = await getJson('/api/scene');
+    check(
+      'RFC-0012 telemetry unit 30 UTF-8 bytes accepted (multibyte counted as bytes)',
+      r.status === 200 && scene.scene.telemetry.bearing_temp.unit === '温'.repeat(10),
+      `unit=${scene.scene.telemetry.bearing_temp?.unit}`,
+    );
+    r = await applyOk([{ op: 'set', path: 'telemetry.bearing_temp.samples', value: [{ t: 2.5, v: 10 }] }]);
+    scene = await getJson('/api/scene');
+    check(
+      'RFC-0012 single sample with t later than 0 accepted',
+      r.status === 200 && deepEq(scene.scene.telemetry.bearing_temp.samples, [{ t: 2.5, v: 10 }]),
+      JSON.stringify(scene.scene.telemetry.bearing_temp.samples),
+    );
+    r = await applyOk([{ op: 'set', path: 'telemetry.valve_state.unit', value: '' }]);
+    scene = await getJson('/api/scene');
+    check(
+      'RFC-0012 empty telemetry unit string accepted (only the 32-byte cap applies)',
+      r.status === 200 &&
+        scene.scene.telemetry.valve_state.unit === '' &&
+        scene.scene.telemetry.valve_state.interpolation === 'step',
+      JSON.stringify(scene.scene.telemetry.valve_state),
+    );
+    r = await applyOk([{ op: 'set', path: 'telemetry', value: telemetryWhole }]);
+    scene = await getJson('/api/scene');
+    check(
+      'RFC-0012 whole telemetry map resets boundary edits back to normalized baseline',
+      r.status === 200 && deepEq(scene.scene.telemetry, expectedTelemetryWhole),
+      JSON.stringify(scene.scene.telemetry),
+    );
+
+    // binding sub-paths
+    qRev = rev;
+    r = await applyOk([
+      { op: 'set', path: 'bindings.bearing_sensor.input.0', value: 35 },
+      { op: 'set', path: 'bindings.bearing_sensor.input.1', value: 95 },
+    ]);
+    scene = await getJson('/api/scene');
+    check(
+      'RFC-0012 binding .input.0/.input.1 sub-paths accepted (bindings_changed only)',
+      r.status === 200 &&
+        rev === qRev + 1 &&
+        deepEq(scene.scene.bindings.bearing_sensor.input, [35, 95]) &&
+        r.json.outcome.diff.bindings_changed === true &&
+        r.json.outcome.diff.telemetry_changed === false,
+      JSON.stringify(scene.scene.bindings.bearing_sensor.input),
+    );
+    r = await applyOk([{ op: 'set', path: 'bindings.bearing_sensor.input', value: [40, 90] }]);
+    scene = await getJson('/api/scene');
+    check(
+      'RFC-0012 binding .input whole array accepted',
+      r.status === 200 && deepEq(scene.scene.bindings.bearing_sensor.input, [40, 90]),
+      JSON.stringify(scene.scene.bindings.bearing_sensor.input),
+    );
+    r = await applyOk([
+      { op: 'set', path: 'bindings.bearing_sensor.from.3', value: 0.75 },
+      { op: 'set', path: 'bindings.bearing_sensor.to.2', value: 0.1 },
+    ]);
+    scene = await getJson('/api/scene');
+    check(
+      'RFC-0012 binding .from.N/.to.N component sub-paths accepted (other components untouched)',
+      r.status === 200 &&
+        scene.scene.bindings.bearing_sensor.from[3] === 0.75 &&
+        scene.scene.bindings.bearing_sensor.to[2] === 0.1 &&
+        scene.scene.bindings.bearing_sensor.from[0] === 0.75 &&
+        scene.scene.bindings.bearing_sensor.from.length === 4,
+      JSON.stringify({
+        from: scene.scene.bindings.bearing_sensor.from,
+        to: scene.scene.bindings.bearing_sensor.to,
+      }),
+    );
+    r = await applyOk([
+      { op: 'set', path: 'bindings.bearing_sensor.from', value: [0.75, 0.12, 0.08, 1] },
+      { op: 'set', path: 'bindings.bearing_sensor.to', value: [1, 0.18, 0.06, 1] },
+    ]);
+    scene = await getJson('/api/scene');
+    check(
+      'RFC-0012 binding .from/.to whole arrays accepted',
+      r.status === 200 &&
+        deepEq(scene.scene.bindings.bearing_sensor.from, [0.75, 0.12, 0.08, 1]) &&
+        deepEq(scene.scene.bindings.bearing_sensor.to, [1, 0.18, 0.06, 1]),
+      JSON.stringify(scene.scene.bindings.bearing_sensor),
+    );
+    r = await applyOk([
+      { op: 'set', path: 'bindings.bearing_sensor.channel', value: 'valve_state' },
+      { op: 'set', path: 'bindings.bearing_sensor.material', value: 'steel' },
+    ]);
+    scene = await getJson('/api/scene');
+    check(
+      'RFC-0012 binding .channel/.material sub-paths accepted (valve_state/steel)',
+      r.status === 200 &&
+        scene.scene.bindings.bearing_sensor.channel === 'valve_state' &&
+        scene.scene.bindings.bearing_sensor.material === 'steel' &&
+        r.json.outcome.diff.bindings_changed === true &&
+        r.json.outcome.diff.telemetry_changed === false,
+      JSON.stringify(scene.scene.bindings.bearing_sensor),
+    );
+    r = await applyOk([
+      { op: 'set', path: 'bindings.bearing_sensor.channel', value: 'bearing_temp' },
+      { op: 'set', path: 'bindings.bearing_sensor.material', value: 'red_metal' },
+    ]);
+    scene = await getJson('/api/scene');
+    check(
+      'RFC-0012 binding .channel/.material restored to bearing_temp/red_metal',
+      r.status === 200 &&
+        scene.scene.bindings.bearing_sensor.channel === 'bearing_temp' &&
+        scene.scene.bindings.bearing_sensor.material === 'red_metal',
+      JSON.stringify(scene.scene.bindings.bearing_sensor),
+    );
+    r = await applyOk([{ op: 'set', path: 'bindings.valve_alert.target', value: 'material.roughness' }]);
+    scene = await getJson('/api/scene');
+    const valveTargetSwitchOk =
+      r.status === 200 &&
+      scene.scene.bindings.valve_alert.target === 'material.roughness' &&
+      deepEq(scene.scene.bindings.valve_alert.from, [0.55]);
+    r = await applyOk([{ op: 'set', path: 'bindings.valve_alert.target', value: 'material.metallic' }]);
+    scene = await getJson('/api/scene');
+    check(
+      'RFC-0012 binding .target sub-path switches metallic<->roughness (arity 1 compatible) and back',
+      valveTargetSwitchOk &&
+        r.status === 200 &&
+        scene.scene.bindings.valve_alert.target === 'material.metallic',
+      JSON.stringify(scene.scene.bindings.valve_alert),
+    );
+    qRev = rev;
+    r = await applyOk([
+      {
+        op: 'set',
+        path: 'bindings.valve_alert',
+        value: {
+          channel: 'valve_state',
+          target: 'material.metallic',
+          material: 'red_metal',
+          input: [0, 1],
+          from: [0.2],
+          to: [0.9],
+        },
+      },
+    ]);
+    scene = await getJson('/api/scene');
+    check(
+      'RFC-0012 set bindings.<existing> whole object replaces a binding (bindings_changed only)',
+      r.status === 200 &&
+        rev === qRev + 1 &&
+        deepEq(scene.scene.bindings.valve_alert, {
+          channel: 'valve_state',
+          target: 'material.metallic',
+          material: 'red_metal',
+          input: [0, 1],
+          from: [0.2],
+          to: [0.9],
+        }) &&
+        r.json.outcome.diff.bindings_changed === true &&
+        r.json.outcome.diff.telemetry_changed === false,
+      JSON.stringify(scene.scene.bindings.valve_alert),
+    );
+    r = await applyOk([{ op: 'set', path: 'bindings', value: bindingsWhole }]);
+    scene = await getJson('/api/scene');
+    check(
+      'RFC-0012 whole bindings map restores the baseline binding set',
+      r.status === 200 && deepEq(scene.scene.bindings, sortedBindings),
+      JSON.stringify(scene.scene.bindings),
+    );
+
+    // new map entries / bad sub-paths -> C_PATH_NOT_FOUND (set never creates entries)
+    const beforePathErrors = await getJson('/api/state');
+    const qPathErrorCases = [
+      ['telemetry whole new channel via id', { op: 'set', path: 'telemetry.new_channel', value: { samples: [{ t: 0, v: 1 }] } }, 'telemetry.new_channel'],
+      ['telemetry new channel sub-path', { op: 'set', path: 'telemetry.new_channel.unit', value: 'C' }, 'telemetry.new_channel.unit'],
+      ['binding new id', { op: 'set', path: 'bindings.new_binding', value: {} }, 'bindings.new_binding'],
+      ['binding new id sub-path', { op: 'set', path: 'bindings.new_binding.channel', value: 'bearing_temp' }, 'bindings.new_binding.channel'],
+      ['unknown telemetry sub-path', { op: 'set', path: 'telemetry.bearing_temp.nope', value: 1 }, 'telemetry.bearing_temp.nope'],
+      ['unknown binding sub-path', { op: 'set', path: 'bindings.bearing_sensor.nope', value: 1 }, 'bindings.bearing_sensor.nope'],
+      ['sample index out of range', { op: 'set', path: 'telemetry.bearing_temp.samples.9.t', value: 1 }, 'telemetry.bearing_temp.samples.9.t'],
+      ['sample unknown sub-path', { op: 'set', path: 'telemetry.bearing_temp.samples.0.nope', value: 1 }, 'telemetry.bearing_temp.samples.0.nope'],
+      ['binding input index out of range', { op: 'set', path: 'bindings.bearing_sensor.input.2', value: 1 }, 'bindings.bearing_sensor.input.2'],
+      ['binding from index out of range', { op: 'set', path: 'bindings.bearing_sensor.from.9', value: 1 }, 'bindings.bearing_sensor.from.9'],
+      ['binding to non-numeric index', { op: 'set', path: 'bindings.valve_alert.to.x', value: 1 }, 'bindings.valve_alert.to.x'],
+    ];
+    let qPathOk = true;
+    const qPathInfo = [];
+    for (const [name, op, expectedPath] of qPathErrorCases) {
+      const pr = await request('POST', '/api/apply', {
+        expected_revision: rev,
+        expected_generation: gen,
+        ops: [op],
+      });
+      const ok =
+        pr.status === 422 &&
+        pr.json?.code === 'C_PATH_NOT_FOUND' &&
+        pr.json?.path === expectedPath &&
+        pr.json?.op_index === 0;
+      if (!ok) {
+        qPathOk = false;
+        qPathInfo.push(`${name}:${pr.status}/${pr.json?.code}/${pr.json?.path}`);
+      }
+    }
+    const afterPathErrors = await getJson('/api/state');
+    check(
+      'RFC-0012 new map entries / unknown or out-of-range sub-paths -> 422 C_PATH_NOT_FOUND with exact set path',
+      qPathOk,
+      qPathInfo.join(' | '),
+    );
+    check(
+      'RFC-0012 C_PATH_NOT_FOUND cases leave rev/gen/log/undo untouched',
+      afterPathErrors.revision === beforePathErrors.revision &&
+        afterPathErrors.generation === beforePathErrors.generation &&
+        afterPathErrors.log.length === beforePathErrors.log.length &&
+        afterPathErrors.undo_depth === beforePathErrors.undo_depth,
+      `rev=${afterPathErrors.revision} gen=${afterPathErrors.generation}`,
+    );
+    r = await request('POST', '/api/apply', {
+      expected_revision: rev,
+      expected_generation: gen,
+      ops: [{ op: 'set', path: 'telemetry.new_channel', value: { samples: [{ t: 0, v: 1 }] } }],
+    });
+    check(
+      'RFC-0012 new telemetry channel C_PATH_NOT_FOUND hint points at whole-map set',
+      r.status === 422 && r.json?.code === 'C_PATH_NOT_FOUND' && (r.json?.hint ?? '').includes("set path 'telemetry'"),
+      `hint=${r.json?.hint}`,
+    );
+    r = await request('POST', '/api/apply', {
+      expected_revision: rev,
+      expected_generation: gen,
+      ops: [{ op: 'set', path: 'bindings.new_binding.channel', value: 'bearing_temp' }],
+    });
+    check(
+      'RFC-0012 new binding C_PATH_NOT_FOUND hint points at whole-map set',
+      r.status === 422 && r.json?.code === 'C_PATH_NOT_FOUND' && (r.json?.hint ?? '').includes("set path 'bindings'"),
+      `hint=${r.json?.hint}`,
+    );
+
+    // E014 validation via binding sub-paths (atomic, exact paths)
+    const beforeBindingSubErrors = await getJson('/api/state');
+    const qBindingSubErrorCases = [
+      ['base_color from > 1', { op: 'set', path: 'bindings.bearing_sensor.from.0', value: 1.5 }, ['bindings.bearing_sensor.from']],
+      ['base_color to < 0', { op: 'set', path: 'bindings.bearing_sensor.to.1', value: -0.1 }, ['bindings.bearing_sensor.to']],
+      ['base_color from arity 3', { op: 'set', path: 'bindings.bearing_sensor.from', value: [0.1, 0.2, 0.3] }, ['bindings.bearing_sensor.from']],
+      ['emissive to arity 2', { op: 'set', path: 'bindings.board_alert.to', value: [1, 0.15] }, ['bindings.board_alert.to']],
+      ['emissive from negative', { op: 'set', path: 'bindings.board_alert.from.0', value: -1 }, ['bindings.board_alert.from']],
+      ['metallic from > 1', { op: 'set', path: 'bindings.valve_alert.from.0', value: 1.5 }, ['bindings.valve_alert.from']],
+      ['metallic to < 0', { op: 'set', path: 'bindings.valve_alert.to.0', value: -0.1 }, ['bindings.valve_alert.to']],
+      ['roughness from 0', { op: 'set', path: 'bindings.rough_alert.from.0', value: 0 }, ['bindings.rough_alert.from']],
+      ['roughness to > 1', { op: 'set', path: 'bindings.rough_alert.to.0', value: 1.1 }, ['bindings.rough_alert.to']],
+      ['input min == max', { op: 'set', path: 'bindings.bearing_sensor.input.0', value: 90 }, ['bindings.bearing_sensor.input']],
+      ['input reversed', { op: 'set', path: 'bindings.bearing_sensor.input.1', value: 10 }, ['bindings.bearing_sensor.input']],
+      ['channel missing', { op: 'set', path: 'bindings.bearing_sensor.channel', value: 'ghost_channel' }, ['bindings.bearing_sensor.channel']],
+      ['material missing', { op: 'set', path: 'bindings.bearing_sensor.material', value: 'ghost_material' }, ['bindings.bearing_sensor.material']],
+      [
+        'target arity mismatch',
+        { op: 'set', path: 'bindings.valve_alert.target', value: 'material.base_color' },
+        ['bindings.valve_alert.from', 'bindings.valve_alert.to'],
+      ],
+    ];
+    let qBindingSubErrorsOk = true;
+    const qBindingSubErrorsInfo = [];
+    for (const [name, op, expectedPaths] of qBindingSubErrorCases) {
+      const vr = await request('POST', '/api/apply', {
+        expected_revision: rev,
+        expected_generation: gen,
+        ops: [op],
+      });
+      const detailsOk =
+        Array.isArray(vr.json?.details) &&
+        expectedPaths.every((expectedPath) =>
+          vr.json.details.some((detail) => detail.code === 'E014' && detail.path === expectedPath),
+        );
+      if (!(vr.status === 422 && vr.json?.code === 'C_VALIDATION' && detailsOk)) {
+        qBindingSubErrorsOk = false;
+        qBindingSubErrorsInfo.push(
+          `${name}:${vr.status}/${vr.json?.code}/${JSON.stringify(vr.json?.details?.map((d) => `${d.code}:${d.path}`))}`,
+        );
+      }
+    }
+    const afterBindingSubErrors = await getJson('/api/state');
+    check(
+      'RFC-0012 invalid binding sub-paths -> 422 C_VALIDATION E014 with exact paths (channel/material/input/arity/from/to ranges)',
+      qBindingSubErrorsOk,
+      qBindingSubErrorsInfo.join(' | '),
+    );
+    check(
+      'RFC-0012 failed binding sub-path validation leaves rev/gen/log/undo and bindings untouched (atomic)',
+      afterBindingSubErrors.revision === beforeBindingSubErrors.revision &&
+        afterBindingSubErrors.generation === beforeBindingSubErrors.generation &&
+        afterBindingSubErrors.log.length === beforeBindingSubErrors.log.length &&
+        afterBindingSubErrors.undo_depth === beforeBindingSubErrors.undo_depth &&
+        deepEq((await getJson('/api/scene')).scene.bindings, sortedBindings),
+      `rev=${afterBindingSubErrors.revision} gen=${afterBindingSubErrors.generation}`,
+    );
+
+    // E014 attribution across a batch: valid op then invalid op rolls back everything
+    const beforeQAtomic = await getJson('/api/state');
+    r = await request('POST', '/api/apply', {
+      expected_revision: rev,
+      expected_generation: gen,
+      ops: [
+        { op: 'set', path: 'bindings.bearing_sensor.material', value: 'steel' },
+        { op: 'set', path: 'bindings.bearing_sensor.from.0', value: 9 },
+      ],
+    });
+    const afterQAtomic = await getJson('/api/state');
+    scene = await getJson('/api/scene');
+    check(
+      'RFC-0012 batch E014 at op_index=1: valid material edit rolled back, details attribute bindings.bearing_sensor.from',
+      r.status === 422 &&
+        r.json?.code === 'C_VALIDATION' &&
+        r.json?.op_index === 1 &&
+        Array.isArray(r.json?.details) &&
+        r.json.details.some(
+          (detail) => detail.code === 'E014' && detail.path === 'bindings.bearing_sensor.from' && detail.op_index === 1,
+        ) &&
+        scene.scene.bindings.bearing_sensor.material === 'red_metal' &&
+        afterQAtomic.revision === beforeQAtomic.revision &&
+        afterQAtomic.generation === beforeQAtomic.generation &&
+        afterQAtomic.log.length === beforeQAtomic.log.length &&
+        afterQAtomic.undo_depth === beforeQAtomic.undo_depth,
+      `status=${r.status} op=${r.json?.op_index} details=${JSON.stringify(r.json?.details?.map((d) => `${d.code}:${d.path}@${d.op_index}`))}`,
+    );
+
+    // E014 validation via whole telemetry map
+    const beforeTelemetryMapErrors = await getJson('/api/state');
+    const qTelemetryMapErrorCases = [
+      ['empty samples', (t) => { t.bearing_temp.samples = []; }, ['telemetry.bearing_temp.samples']],
+      ['unit 33 ascii bytes', (t) => { t.bearing_temp.unit = 'x'.repeat(33); }, ['telemetry.bearing_temp.unit']],
+      ['unit 33 multibyte bytes', (t) => { t.bearing_temp.unit = '温'.repeat(11); }, ['telemetry.bearing_temp.unit']],
+      ['negative t', (t) => { t.bearing_temp.samples[1].t = -1; }, ['telemetry.bearing_temp.samples[1].t']],
+      ['equal t not strictly increasing', (t) => { t.bearing_temp.samples[2].t = 0.9; }, ['telemetry.bearing_temp.samples[2].t']],
+      ['decreasing t', (t) => { t.bearing_temp.samples[3].t = 0.5; }, ['telemetry.bearing_temp.samples[3].t']],
+      ['remove channel referenced by binding', (t) => { delete t.valve_state; }, ['bindings.valve_alert.channel']],
+    ];
+    let qTelemetryMapErrorsOk = true;
+    const qTelemetryMapErrorsInfo = [];
+    for (const [name, mutate, expectedPaths] of qTelemetryMapErrorCases) {
+      const value = cloneQ(expectedTelemetryWhole);
+      mutate(value);
+      const vr = await request('POST', '/api/apply', {
+        expected_revision: rev,
+        expected_generation: gen,
+        ops: [{ op: 'set', path: 'telemetry', value }],
+      });
+      const detailsOk =
+        Array.isArray(vr.json?.details) &&
+        expectedPaths.every((expectedPath) =>
+          vr.json.details.some((detail) => detail.code === 'E014' && detail.path === expectedPath),
+        );
+      if (!(vr.status === 422 && vr.json?.code === 'C_VALIDATION' && detailsOk)) {
+        qTelemetryMapErrorsOk = false;
+        qTelemetryMapErrorsInfo.push(
+          `${name}:${vr.status}/${vr.json?.code}/${JSON.stringify(vr.json?.details?.map((d) => `${d.code}:${d.path}`))}`,
+        );
+      }
+    }
+    const afterTelemetryMapErrors = await getJson('/api/state');
+    check(
+      'RFC-0012 invalid whole telemetry map -> 422 C_VALIDATION E014 (samples count/unit bytes/t ordering/v/channel reference)',
+      qTelemetryMapErrorsOk,
+      qTelemetryMapErrorsInfo.join(' | '),
+    );
+    check(
+      'RFC-0012 failed whole telemetry map leaves rev/gen/log/undo and telemetry/bindings untouched',
+      afterTelemetryMapErrors.revision === beforeTelemetryMapErrors.revision &&
+        afterTelemetryMapErrors.generation === beforeTelemetryMapErrors.generation &&
+        afterTelemetryMapErrors.log.length === beforeTelemetryMapErrors.log.length &&
+        afterTelemetryMapErrors.undo_depth === beforeTelemetryMapErrors.undo_depth &&
+        deepEq((await getJson('/api/scene')).scene.telemetry, expectedTelemetryWhole),
+      `rev=${afterTelemetryMapErrors.revision} gen=${afterTelemetryMapErrors.generation}`,
+    );
+
+    // E014 validation via whole bindings map
+    const beforeBindingsMapErrors = await getJson('/api/state');
+    const qBindingsMapErrorCases = [
+      ['channel missing', (b) => { b.bearing_sensor.channel = 'ghost_channel'; }, ['bindings.bearing_sensor.channel']],
+      ['material missing', (b) => { b.bearing_sensor.material = 'ghost_material'; }, ['bindings.bearing_sensor.material']],
+      ['input equal', (b) => { b.bearing_sensor.input = [50, 50]; }, ['bindings.bearing_sensor.input']],
+      ['input reversed', (b) => { b.bearing_sensor.input = [90, 40]; }, ['bindings.bearing_sensor.input']],
+      ['base_color from len 3', (b) => { b.bearing_sensor.from = [0.5, 0.5, 0.5]; }, ['bindings.bearing_sensor.from']],
+      ['base_color to len 5', (b) => { b.bearing_sensor.to = [1, 1, 1, 1, 1]; }, ['bindings.bearing_sensor.to']],
+      ['base_color from 1.5', (b) => { b.bearing_sensor.from[1] = 1.5; }, ['bindings.bearing_sensor.from']],
+      ['base_color to -0.1', (b) => { b.bearing_sensor.to[3] = -0.1; }, ['bindings.bearing_sensor.to']],
+      ['emissive from negative', (b) => { b.board_alert.from[2] = -0.01; }, ['bindings.board_alert.from']],
+      ['metallic to 1.5', (b) => { b.valve_alert.to = [1.5]; }, ['bindings.valve_alert.to']],
+      ['roughness from 0', (b) => { b.rough_alert.from = [0]; }, ['bindings.rough_alert.from']],
+      ['roughness to 1.01', (b) => { b.rough_alert.to = [1.01]; }, ['bindings.rough_alert.to']],
+    ];
+    let qBindingsMapErrorsOk = true;
+    const qBindingsMapErrorsInfo = [];
+    for (const [name, mutate, expectedPaths] of qBindingsMapErrorCases) {
+      const value = cloneQ(bindingsWhole);
+      mutate(value);
+      const vr = await request('POST', '/api/apply', {
+        expected_revision: rev,
+        expected_generation: gen,
+        ops: [{ op: 'set', path: 'bindings', value }],
+      });
+      const detailsOk =
+        Array.isArray(vr.json?.details) &&
+        expectedPaths.every((expectedPath) =>
+          vr.json.details.some((detail) => detail.code === 'E014' && detail.path === expectedPath),
+        );
+      if (!(vr.status === 422 && vr.json?.code === 'C_VALIDATION' && detailsOk)) {
+        qBindingsMapErrorsOk = false;
+        qBindingsMapErrorsInfo.push(
+          `${name}:${vr.status}/${vr.json?.code}/${JSON.stringify(vr.json?.details?.map((d) => `${d.code}:${d.path}`))}`,
+        );
+      }
+    }
+    const afterBindingsMapErrors = await getJson('/api/state');
+    check(
+      'RFC-0012 invalid whole bindings map -> 422 C_VALIDATION E014 (channel/material/input/arity/from/to target ranges)',
+      qBindingsMapErrorsOk,
+      qBindingsMapErrorsInfo.join(' | '),
+    );
+    check(
+      'RFC-0012 failed whole bindings map leaves rev/gen/log/undo and telemetry/bindings untouched',
+      afterBindingsMapErrors.revision === beforeBindingsMapErrors.revision &&
+        afterBindingsMapErrors.generation === beforeBindingsMapErrors.generation &&
+        afterBindingsMapErrors.log.length === beforeBindingsMapErrors.log.length &&
+        afterBindingsMapErrors.undo_depth === beforeBindingsMapErrors.undo_depth &&
+        deepEq((await getJson('/api/scene')).scene.bindings, sortedBindings),
+      `rev=${afterBindingsMapErrors.revision} gen=${afterBindingsMapErrors.generation}`,
+    );
+
+    // non-finite numbers arrive through raw JSON (1e999 -> Infinity) and must be E014
+    const qNonFiniteCases = [
+      [
+        'telemetry sample t = Infinity',
+        '[{"op":"set","path":"telemetry.bearing_temp.samples.0.t","value":1e999}]',
+        'telemetry.bearing_temp.samples[0].t',
+      ],
+      [
+        'telemetry sample v = Infinity',
+        '[{"op":"set","path":"telemetry.bearing_temp.samples.1.v","value":1e999}]',
+        'telemetry.bearing_temp.samples[1].v',
+      ],
+      [
+        'binding input = Infinity',
+        '[{"op":"set","path":"bindings.bearing_sensor.input.1","value":1e999}]',
+        'bindings.bearing_sensor.input',
+      ],
+      [
+        'binding from = Infinity',
+        '[{"op":"set","path":"bindings.bearing_sensor.from.2","value":1e999}]',
+        'bindings.bearing_sensor.from',
+      ],
+      [
+        'binding to = Infinity',
+        '[{"op":"set","path":"bindings.board_alert.to.1","value":1e999}]',
+        'bindings.board_alert.to',
+      ],
+    ];
+    const beforeQNonFinite = await getJson('/api/state');
+    let qNonFiniteOk = true;
+    const qNonFiniteInfo = [];
+    for (const [name, rawOps, expectedPath] of qNonFiniteCases) {
+      const nr = await rawApply(rawOps);
+      const ok =
+        nr.status === 422 &&
+        nr.json?.code === 'C_VALIDATION' &&
+        Array.isArray(nr.json?.details) &&
+        nr.json.details.some((detail) => detail.code === 'E014' && detail.path === expectedPath);
+      if (!ok) {
+        qNonFiniteOk = false;
+        qNonFiniteInfo.push(
+          `${name}:${nr.status}/${nr.json?.code}/${JSON.stringify(nr.json?.details?.map((d) => `${d.code}:${d.path}`))}`,
+        );
+      }
+    }
+    const afterQNonFinite = await getJson('/api/state');
+    check(
+      'RFC-0012 non-finite telemetry/bindings numbers (raw JSON 1e999) -> 422 E014 on sample.t/sample.v/input/from/to',
+      qNonFiniteOk,
+      qNonFiniteInfo.join(' | '),
+    );
+    check(
+      'RFC-0012 non-finite E014 validation leaves rev/gen/log/undo and scene untouched',
+      afterQNonFinite.revision === beforeQNonFinite.revision &&
+        afterQNonFinite.generation === beforeQNonFinite.generation &&
+        afterQNonFinite.log.length === beforeQNonFinite.log.length &&
+        afterQNonFinite.undo_depth === beforeQNonFinite.undo_depth,
+      `rev=${afterQNonFinite.revision} gen=${afterQNonFinite.generation}`,
+    );
+
+    // C_DESERIALIZE: strict JSON types / unknown fields / invalid enum strings
+    const beforeQDeserialize = await getJson('/api/state');
+    const qDispatchGood = {
+      channel: 'valve_state',
+      target: 'material.metallic',
+      material: 'red_metal',
+      input: [0, 1],
+      from: [0.55],
+      to: [0.95],
+    };
+    const qDeserializeCases = [
+      ['telemetry = []', { op: 'set', path: 'telemetry', value: [] }, 'telemetry'],
+      ['telemetry = string', { op: 'set', path: 'telemetry', value: 'x' }, 'telemetry'],
+      ['bindings = []', { op: 'set', path: 'bindings', value: [] }, 'bindings'],
+      ['bindings = number', { op: 'set', path: 'bindings', value: 7 }, 'bindings'],
+      ['channel = []', { op: 'set', path: 'telemetry.bearing_temp', value: [] }, 'telemetry.bearing_temp'],
+      [
+        'channel unknown field',
+        { op: 'set', path: 'telemetry.bearing_temp', value: { samples: [{ t: 0, v: 1 }], extra: 1 } },
+        'telemetry.bearing_temp',
+      ],
+      ['channel missing samples', { op: 'set', path: 'telemetry.bearing_temp', value: { unit: 'C' } }, 'telemetry.bearing_temp'],
+      ['channel samples object', { op: 'set', path: 'telemetry.bearing_temp', value: { samples: {} } }, 'telemetry.bearing_temp'],
+      ['sample = []', { op: 'set', path: 'telemetry.bearing_temp.samples', value: [[]] }, 'telemetry.bearing_temp.samples'],
+      ['sample missing v', { op: 'set', path: 'telemetry.bearing_temp.samples.0', value: { t: 0 } }, 'telemetry.bearing_temp.samples.0'],
+      ['sample t string', { op: 'set', path: 'telemetry.bearing_temp.samples.0.t', value: '0' }, 'telemetry.bearing_temp.samples.0.t'],
+      [
+        'sample unknown field',
+        { op: 'set', path: 'telemetry.bearing_temp.samples.0', value: { t: 0, v: 1, x: 1 } },
+        'telemetry.bearing_temp.samples.0',
+      ],
+      ['interpolation unknown', { op: 'set', path: 'telemetry.bearing_temp.interpolation', value: 'cubic' }, 'telemetry.bearing_temp.interpolation'],
+      ['interpolation null', { op: 'set', path: 'telemetry.bearing_temp.interpolation', value: null }, 'telemetry.bearing_temp.interpolation'],
+      ['unit wrong type', { op: 'set', path: 'telemetry.bearing_temp.unit', value: 7 }, 'telemetry.bearing_temp.unit'],
+      [
+        'whole channel unknown interpolation',
+        { op: 'set', path: 'telemetry.bearing_temp', value: { samples: [{ t: 0, v: 1 }], interpolation: 'cubic' } },
+        'telemetry.bearing_temp',
+      ],
+      [
+        'whole channel unit wrong type',
+        { op: 'set', path: 'telemetry.bearing_temp', value: { samples: [{ t: 0, v: 1 }], unit: 7 } },
+        'telemetry.bearing_temp',
+      ],
+      ['whole telemetry map channel array', { op: 'set', path: 'telemetry', value: { bearing_temp: [] } }, 'telemetry'],
+      ['binding = []', { op: 'set', path: 'bindings.valve_alert', value: [] }, 'bindings.valve_alert'],
+      ['binding = null', { op: 'set', path: 'bindings.valve_alert', value: null }, 'bindings.valve_alert'],
+      [
+        'binding unknown field',
+        { op: 'set', path: 'bindings.valve_alert', value: { ...qDispatchGood, nope: 1 } },
+        'bindings.valve_alert',
+      ],
+      [
+        'binding missing to',
+        {
+          op: 'set',
+          path: 'bindings.valve_alert',
+          value: { channel: 'valve_state', target: 'material.metallic', material: 'red_metal', input: [0, 1], from: [0.2] },
+        },
+        'bindings.valve_alert',
+      ],
+      ['binding target unknown', { op: 'set', path: 'bindings.valve_alert.target', value: 'material.nope' }, 'bindings.valve_alert.target'],
+      ['binding target non-string', { op: 'set', path: 'bindings.valve_alert.target', value: 3 }, 'bindings.valve_alert.target'],
+      ['binding channel non-string', { op: 'set', path: 'bindings.bearing_sensor.channel', value: 3 }, 'bindings.bearing_sensor.channel'],
+      ['binding material null', { op: 'set', path: 'bindings.bearing_sensor.material', value: null }, 'bindings.bearing_sensor.material'],
+      ['binding input short', { op: 'set', path: 'bindings.bearing_sensor.input', value: [1] }, 'bindings.bearing_sensor.input'],
+      ['binding input long', { op: 'set', path: 'bindings.bearing_sensor.input', value: [1, 2, 3] }, 'bindings.bearing_sensor.input'],
+      ['binding input element non-number', { op: 'set', path: 'bindings.bearing_sensor.input.0', value: 'x' }, 'bindings.bearing_sensor.input.0'],
+      ['binding from not array', { op: 'set', path: 'bindings.bearing_sensor.from', value: 'x' }, 'bindings.bearing_sensor.from'],
+      [
+        'binding from non-number element',
+        { op: 'set', path: 'bindings.bearing_sensor.from', value: [0, 0, 0, 'x'] },
+        'bindings.bearing_sensor.from',
+      ],
+      ['binding from.0 string', { op: 'set', path: 'bindings.bearing_sensor.from.0', value: 'x' }, 'bindings.bearing_sensor.from.0'],
+      [
+        'whole binding from non-number',
+        { op: 'set', path: 'bindings.bearing_sensor', value: { ...bindingsWhole.bearing_sensor, from: [0, 0, 0, 'x'] } },
+        'bindings.bearing_sensor',
+      ],
+      ['whole bindings target unknown', { op: 'set', path: 'bindings', value: { ...bindingsWhole, valve_alert: { ...qDispatchGood, target: 'material.nope' } } }, 'bindings'],
+    ];
+    let qDeserializeOk = true;
+    const qDeserializeInfo = [];
+    for (const [name, op, expectedPath] of qDeserializeCases) {
+      const dr = await request('POST', '/api/apply', {
+        expected_revision: rev,
+        expected_generation: gen,
+        ops: [op],
+      });
+      const ok =
+        dr.status === 422 &&
+        dr.json?.code === 'C_DESERIALIZE' &&
+        dr.json?.path === expectedPath &&
+        dr.json?.op_index === 0;
+      if (!ok) {
+        qDeserializeOk = false;
+        qDeserializeInfo.push(`${name}:${dr.status}/${dr.json?.code}/${dr.json?.path}`);
+      }
+    }
+    const afterQDeserialize = await getJson('/api/state');
+    check(
+      'RFC-0012 strict JSON types/unknown fields/enum strings -> 422 C_DESERIALIZE with exact set path (telemetry + bindings)',
+      qDeserializeOk,
+      qDeserializeInfo.join(' | '),
+    );
+    check(
+      'RFC-0012 failed C_DESERIALIZE telemetry/bindings sets leave rev/gen/log/undo and scene untouched',
+      afterQDeserialize.revision === beforeQDeserialize.revision &&
+        afterQDeserialize.generation === beforeQDeserialize.generation &&
+        afterQDeserialize.log.length === beforeQDeserialize.log.length &&
+        afterQDeserialize.undo_depth === beforeQDeserialize.undo_depth,
+      `rev=${afterQDeserialize.revision} gen=${afterQDeserialize.generation}`,
+    );
+
+    // range boundary acceptance (base_color 0..1, emissive >= 0 no cap, metallic 0..1, roughness (0,1])
+    const qBoundsBindings = {
+      bearing_sensor: bindingsWhole.bearing_sensor,
+      board_alert: bindingsWhole.board_alert,
+      valve_alert: { channel: 'valve_state', target: 'material.metallic', material: 'red_metal', input: [0, 1], from: [0], to: [1] },
+      rough_alert: { channel: 'bearing_temp', target: 'material.roughness', material: 'steel', input: [40, 90], from: [1], to: [1] },
+      bounds_ok: { channel: 'bearing_temp', target: 'material.emissive', material: 'steel', input: [40, 90], from: [0, 0, 0], to: [2, 3, 4] },
+    };
+    r = await applyOk([{ op: 'set', path: 'bindings', value: qBoundsBindings }]);
+    scene = await getJson('/api/scene');
+    check(
+      'RFC-0012 binding range boundaries accepted: base_color 0..1, emissive 0 and >1, metallic 0/1, roughness 1',
+      r.status === 200 &&
+        deepEq(scene.scene.bindings.valve_alert.from, [0]) &&
+        deepEq(scene.scene.bindings.valve_alert.to, [1]) &&
+        deepEq(scene.scene.bindings.rough_alert.from, [1]) &&
+        deepEq(scene.scene.bindings.bounds_ok.from, [0, 0, 0]) &&
+        deepEq(scene.scene.bindings.bounds_ok.to, [2, 3, 4]),
+      JSON.stringify(scene.scene.bindings),
+    );
+    r = await applyOk([{ op: 'set', path: 'bindings', value: bindingsWhole }]);
+    scene = await getJson('/api/scene');
+    check(
+      'RFC-0012 bindings restored to baseline after boundary checks',
+      r.status === 200 && deepEq(scene.scene.bindings, sortedBindings),
+      JSON.stringify(scene.scene.bindings),
+    );
+
+    // clearing telemetry while bindings reference channels -> E014 rollback (whole map {} and null)
+    const beforeClearReject = await getJson('/api/state');
+    r = await request('POST', '/api/apply', {
+      expected_revision: rev,
+      expected_generation: gen,
+      ops: [{ op: 'set', path: 'telemetry', value: {} }],
+    });
+    check(
+      'RFC-0012 set telemetry={} while bindings reference channels -> 422 C_VALIDATION E014 bindings.bearing_sensor.channel',
+      r.status === 422 &&
+        r.json?.code === 'C_VALIDATION' &&
+        r.json?.details?.some((d) => d.code === 'E014' && d.path === 'bindings.bearing_sensor.channel'),
+      `status=${r.status} code=${r.json?.code} details=${JSON.stringify(r.json?.details?.map((d) => `${d.code}:${d.path}`))}`,
+    );
+    r = await request('POST', '/api/apply', {
+      expected_revision: rev,
+      expected_generation: gen,
+      ops: [{ op: 'set', path: 'telemetry', value: null }],
+    });
+    check(
+      'RFC-0012 set telemetry=null also clears the whole map -> same E014 rollback while bindings reference it',
+      r.status === 422 &&
+        r.json?.code === 'C_VALIDATION' &&
+        r.json?.details?.some((d) => d.code === 'E014' && d.path === 'bindings.bearing_sensor.channel'),
+      `status=${r.status} code=${r.json?.code}`,
+    );
+    const afterClearReject = await getJson('/api/state');
+    scene = await getJson('/api/scene');
+    check(
+      'RFC-0012 failed telemetry clears leave telemetry/bindings content, rev/gen/log/undo untouched',
+      afterClearReject.revision === beforeClearReject.revision &&
+        afterClearReject.generation === beforeClearReject.generation &&
+        afterClearReject.log.length === beforeClearReject.log.length &&
+        afterClearReject.undo_depth === beforeClearReject.undo_depth &&
+        deepEq(scene.scene.telemetry, expectedTelemetryWhole) &&
+        deepEq(scene.scene.bindings, sortedBindings),
+      `rev=${afterClearReject.revision} gen=${afterClearReject.generation}`,
+    );
+
+    // clear bindings first ({}) -> telemetry-only scene still supports runtime
+    qRev = rev;
+    qGen = gen;
+    r = await applyOk([{ op: 'set', path: 'bindings', value: {} }]);
+    scene = await getJson('/api/scene');
+    runtime = await getJson('/api/runtime');
+    check(
+      'RFC-0012 set bindings={} clears map (key omitted, bindings_changed) while telemetry stays',
+      r.status === 200 &&
+        rev === qRev + 1 &&
+        gen === qGen + 1 &&
+        r.json.outcome.diff.bindings_changed === true &&
+        r.json.outcome.diff.telemetry_changed === false &&
+        !Object.hasOwn(scene.scene, 'bindings') &&
+        deepEq(scene.scene.telemetry, expectedTelemetryWhole),
+      `keys=${Object.keys(scene.scene).join(',')}`,
+    );
+    check(
+      'RFC-0012 telemetry-only (bindings cleared) still supports runtime on mock (reason mentions telemetry)',
+      runtime.available === false &&
+        /runtime\/motion\/animation\/telemetry/.test(runtime.reason) &&
+        !/no runtime, motion, animation/.test(runtime.reason) &&
+        runtime.scene_revision === rev,
+      `reason=${runtime.reason}`,
+    );
+    qRev = rev;
+    qGen = gen;
+    r = await applyOk([{ op: 'set', path: 'telemetry', value: {} }]);
+    scene = await getJson('/api/scene');
+    runtime = await getJson('/api/runtime');
+    check(
+      'RFC-0012 set telemetry={} clears map (key omitted, telemetry_changed) with bindings already gone',
+      r.status === 200 &&
+        rev === qRev + 1 &&
+        gen === qGen + 1 &&
+        r.json.outcome.diff.telemetry_changed === true &&
+        r.json.outcome.diff.bindings_changed === false &&
+        !Object.hasOwn(scene.scene, 'telemetry') &&
+        !Object.hasOwn(scene.scene, 'bindings'),
+      `keys=${Object.keys(scene.scene).join(',')}`,
+    );
+    check(
+      'RFC-0012 runtime returns to unavailable reason after telemetry+bindings cleared (defaults 8fps/2s/16)',
+      runtime.available === false &&
+        runtime.reason.includes('scene has no runtime, motion, animation or telemetry') &&
+        runtime.fps === 8 &&
+        runtime.duration_s === 2 &&
+        runtime.frame_count === 16 &&
+        runtime.scene_revision === rev,
+      `reason=${runtime.reason} fps=${runtime.fps} frames=${runtime.frame_count}`,
+    );
+
+    // batch attribution while maps are absent: valid telemetry set + invalid binding / invalid sample
+    const beforeAbsentBatch = await getJson('/api/state');
+    r = await request('POST', '/api/apply', {
+      expected_revision: rev,
+      expected_generation: gen,
+      ops: [
+        { op: 'set', path: 'telemetry', value: telemetryWhole },
+        {
+          op: 'set',
+          path: 'bindings',
+          value: { ...bindingsWhole, bearing_sensor: { ...bindingsWhole.bearing_sensor, channel: 'ghost_channel' } },
+        },
+      ],
+    });
+    check(
+      'RFC-0012 batch: valid telemetry set + invalid binding -> 422 E014 bindings.bearing_sensor.channel at op_index=1',
+      r.status === 422 &&
+        r.json?.code === 'C_VALIDATION' &&
+        r.json?.op_index === 1 &&
+        r.json?.details?.some(
+          (d) => d.code === 'E014' && d.path === 'bindings.bearing_sensor.channel' && d.op_index === 1,
+        ),
+      `status=${r.status} op=${r.json?.op_index} code=${r.json?.code}`,
+    );
+    r = await request('POST', '/api/apply', {
+      expected_revision: rev,
+      expected_generation: gen,
+      ops: [
+        { op: 'set', path: 'telemetry', value: telemetryWhole },
+        { op: 'set', path: 'telemetry.bearing_temp.samples.0.t', value: -1 },
+      ],
+    });
+    check(
+      'RFC-0012 batch: valid telemetry set + invalid sample t -> 422 E014 telemetry.bearing_temp.samples[0].t at op_index=1',
+      r.status === 422 &&
+        r.json?.code === 'C_VALIDATION' &&
+        r.json?.op_index === 1 &&
+        r.json?.details?.some(
+          (d) => d.code === 'E014' && d.path === 'telemetry.bearing_temp.samples[0].t' && d.op_index === 1,
+        ),
+      `status=${r.status} op=${r.json?.op_index} code=${r.json?.code}`,
+    );
+    const afterAbsentBatch = await getJson('/api/state');
+    scene = await getJson('/api/scene');
+    check(
+      'RFC-0012 failed batches roll back both ops: maps stay absent, rev/gen/log/undo unchanged',
+      afterAbsentBatch.revision === beforeAbsentBatch.revision &&
+        afterAbsentBatch.generation === beforeAbsentBatch.generation &&
+        afterAbsentBatch.log.length === beforeAbsentBatch.log.length &&
+        afterAbsentBatch.undo_depth === beforeAbsentBatch.undo_depth &&
+        !Object.hasOwn(scene.scene, 'telemetry') &&
+        !Object.hasOwn(scene.scene, 'bindings'),
+      `rev=${afterAbsentBatch.revision} gen=${afterAbsentBatch.generation}`,
+    );
+
+    // null clears whole maps even when already absent; {} then materialize on whole-map set
+    qRev = rev;
+    qGen = gen;
+    r = await applyOk([
+      { op: 'set', path: 'telemetry', value: null },
+      { op: 'set', path: 'bindings', value: null },
+    ]);
+    scene = await getJson('/api/scene');
+    check(
+      'RFC-0012 set telemetry=null/bindings=null on absent maps accepted as clear (no keys created, diff flags false)',
+      r.status === 200 &&
+        rev === qRev + 1 &&
+        gen === qGen + 1 &&
+        r.json.outcome.diff.telemetry_changed === false &&
+        r.json.outcome.diff.bindings_changed === false &&
+        !Object.hasOwn(scene.scene, 'telemetry') &&
+        !Object.hasOwn(scene.scene, 'bindings'),
+      `keys=${Object.keys(scene.scene).join(',')}`,
+    );
+
+    // whole-map sets on absent top-level maps materialize both maps in one batch
+    qRev = rev;
+    qGen = gen;
+    r = await applyOk([
+      { op: 'set', path: 'telemetry', value: telemetryWhole },
+      { op: 'set', path: 'bindings', value: bindingsWhole },
+    ]);
+    scene = await getJson('/api/scene');
+    runtime = await getJson('/api/runtime');
+    check(
+      'RFC-0012 absent top-level maps materialize for whole-map sets in one batch (both diff flags true, content equal)',
+      r.status === 200 &&
+        rev === qRev + 1 &&
+        gen === qGen + 1 &&
+        r.json.outcome.diff.telemetry_changed === true &&
+        r.json.outcome.diff.bindings_changed === true &&
+        deepEq(scene.scene.telemetry, expectedTelemetryWhole) &&
+        deepEq(scene.scene.bindings, sortedBindings) &&
+        /runtime\/motion\/animation\/telemetry/.test(runtime.reason),
+      `rev=${rev} gen=${gen} reason=${runtime.reason}`,
+    );
+
+    // undo/redo round-trips telemetry + bindings and reports both diff flags
+    const qBeforeUndoRev = rev;
+    const qBeforeUndoGen = gen;
+    r = await request('POST', '/api/undo', {});
+    if (r.status === 200) track(r.json);
+    scene = await getJson('/api/scene');
+    runtime = await getJson('/api/runtime');
+    check(
+      'RFC-0012 undo removes telemetry+bindings (diff flags telemetry_changed+bindings_changed, runtime unavailable again)',
+      r.status === 200 &&
+        rev === qBeforeUndoRev - 1 &&
+        gen === qBeforeUndoGen + 1 &&
+        r.json.outcome?.kind === 'undo' &&
+        r.json.outcome.diff.telemetry_changed === true &&
+        r.json.outcome.diff.bindings_changed === true &&
+        !Object.hasOwn(scene.scene, 'telemetry') &&
+        !Object.hasOwn(scene.scene, 'bindings') &&
+        runtime.available === false &&
+        runtime.reason.includes('scene has no runtime, motion, animation or telemetry'),
+      `rev=${rev} gen=${gen} reason=${runtime.reason}`,
+    );
+    r = await request('POST', '/api/redo', {});
+    if (r.status === 200) track(r.json);
+    scene = await getJson('/api/scene');
+    runtime = await getJson('/api/runtime');
+    check(
+      'RFC-0012 redo restores telemetry+bindings (diff flags true, content equal, runtime supported again)',
+      r.status === 200 &&
+        rev === qBeforeUndoRev &&
+        gen === qBeforeUndoGen + 2 &&
+        r.json.outcome?.kind === 'redo' &&
+        r.json.outcome.diff.telemetry_changed === true &&
+        r.json.outcome.diff.bindings_changed === true &&
+        deepEq(scene.scene.telemetry, expectedTelemetryWhole) &&
+        deepEq(scene.scene.bindings, sortedBindings) &&
+        runtime.available === false &&
+        /runtime\/motion\/animation\/telemetry/.test(runtime.reason),
+      `rev=${rev} gen=${gen}`,
+    );
+
+    // cleanup: clear bindings then telemetry in one atomic batch, leaving the scene clean
+    qRev = rev;
+    r = await applyOk([
+      { op: 'set', path: 'bindings', value: {} },
+      { op: 'set', path: 'telemetry', value: {} },
+    ]);
+    scene = await getJson('/api/scene');
+    state = await getJson('/api/state');
+    runtime = await getJson('/api/runtime');
+    check(
+      'RFC-0012 cleanup: clear bindings+telemetry in one batch; keys omitted, both diff flags true, runtime unavailable again',
+      r.status === 200 &&
+        rev === qRev + 1 &&
+        r.json.outcome.diff.telemetry_changed === true &&
+        r.json.outcome.diff.bindings_changed === true &&
+        !Object.hasOwn(scene.scene, 'telemetry') &&
+        !Object.hasOwn(scene.scene, 'bindings') &&
+        state.revision === rev &&
+        state.generation === gen &&
+        runtime.available === false &&
+        runtime.reason.includes('scene has no runtime, motion, animation or telemetry') &&
+        runtime.fps === 8 &&
+        runtime.duration_s === 2 &&
+        runtime.frame_count === 16,
+      `rev=${rev} gen=${gen} reason=${runtime.reason}`,
     );
 
     // final consistency: state <-> scene <-> models <-> usage

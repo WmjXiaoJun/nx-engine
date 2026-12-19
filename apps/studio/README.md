@@ -59,6 +59,13 @@
 > 贴图文件缺失为渲染 preflight 错误。真实后端 + digital-twin-showcase 的 **browser-material-texture-e2e
 > 23/23**（`crates/nx_studio_server/scripts/browser-material-texture-e2e.mjs`）；mock smoke **271/271**。
 >
+> **P2-2 遥测绑定（2026-12-20，RFC-0012）**：Settings 的 **RUNTIME PREVIEW** 说明新增只读计数
+> 「遥测通道：N 个；材质绑定：M 条」（`telemetry` / `bindings` 通过 JSON / LLM 的 `set` 编辑；本增量没有
+> 专用 telemetry 编辑表单）。runtime bar 自动识别 `telemetry`/`bindings` 并允许 Play / 单步 / scrub；
+> 烘焙帧逐帧应用遥测→材质绑定（`material.base_color|emissive|metallic|roughness`），静态 Before/After 不变。
+> 真实后端 + digital-twin-showcase 的 **browser-telemetry-e2e 9/9**
+> （`crates/nx_studio_server/scripts/browser-telemetry-e2e.mjs`）；mock smoke **332/332**。
+>
 > 本轮已用真实 `nx-studio-server` 做集成走查：**studio-backend 自带的 v2 browser E2E（58 条断言）对
 > 「本前端 + 真实后端」全部通过**；另外对 Scene 直接编辑（含 800×450 分辨率修改后的真实重渲染、CAS 冲突）
 > 做了 23 条断言的一次性浏览器走查，全部通过（见 §7.3）。
@@ -305,9 +312,10 @@ mock 与真实后端都提供。`/api/scene` 缺失（P1 后端）时面板显�
   `naturalWidth=800/naturalHeight=450`、`scene_summary.resolution=800×450`）；提交前渲染失败不会改变状态。
 - **Runtime（P2-1，`#runtime-section`）**：`启用 runtime` 勾选 + `fps`（1..12 整数）+ `duration_s`（1..4，可小数）+
   `loop` 勾选；应用以**整体对象** `set runtime {fps, duration_s, loop}` 提交，取消启用 → `set runtime: null`；无 runtime 的
-  场景可新建；输入 fps/duration/loop 会自动勾选「启用 runtime」。显示当前 motion 实体数；`duration*fps` 向上取整得到
-  `frame_count`（至少 2；如 8 fps × 2 s = 16 帧、6 fps × 1.5 s = 9 帧）。`scene.runtime` 移除但仍有 motion 时，预览按默认
-  8 fps / 2 s / loop 继续可用；两者都无 → `/api/runtime` `available:false`，回到静态播放。说明中区分 mock（无帧渲染器）与真实后端。
+      场景可新建；输入 fps/duration/loop 会自动勾选「启用 runtime」。说明中显示当前 motion 实体数、animator 实体数、动画片段数、
+      **遥测通道数、材质绑定数**；`duration*fps` 向上取整得到
+      `frame_count`（至少 2；如 8 fps × 2 s = 16 帧、6 fps × 1.5 s = 9 帧）。`scene.runtime` 移除但仍有 motion / animator /
+      telemetry 时，预览按默认 8 fps / 2 s / loop 继续可用；全都无 → `/api/runtime` `available:false`，回到静态播放。说明中区分 mock（无帧渲染器）与真实后端。
 - **mock 限制（面板内始终有说明）**：mock 没有渲染器；直接编辑只更新场景 / 日志 / revision / generation /
   历史 / 检查点，**渲染图仍是 `nx_demo` 的静态演示对，不会重渲染**；`outcome.image_diff = null`。
   为避免误导，mock 下直接编辑**不会**自动切到 After；只有 prompt 批「接受」会切 After（演示对的 after 正是

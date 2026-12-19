@@ -502,7 +502,8 @@ impl HistoryKind {
 /// Reason string used when the current scene cannot be previewed at runtime:
 /// it has no `runtime` block, no entity `motion` and no entity `animator`
 /// (P2-2 animation also makes a scene previewable).
-pub const RUNTIME_UNAVAILABLE_REASON: &str = "scene has no runtime, motion or animation";
+pub const RUNTIME_UNAVAILABLE_REASON: &str =
+    "scene has no runtime, motion, animation or telemetry";
 
 /// In-memory runtime-preview bookkeeping (P2-1 runtime).
 ///
@@ -1125,8 +1126,9 @@ impl StudioState {
 
     /// `GET /api/runtime`: the frozen runtime-preview descriptor.
     ///
-    /// * `available` is `scene.supports_runtime_preview()` (a `runtime` block, or
-    ///   any entity with `motion` or an `animator` bound to an animation clip);
+    /// * `available` is `scene.supports_runtime_preview()` (a `runtime` block, any
+    ///   entity with `motion`, an `animator` bound to an animation clip, or
+    ///   telemetry channels / bindings);
     ///   `reason` is `null` when available, otherwise
     ///   [`RUNTIME_UNAVAILABLE_REASON`];
     /// * `fps` / `duration_s` / `loop` / `frame_count` always come from
@@ -3360,7 +3362,10 @@ mod tests {
             ]
         );
         assert_eq!(descriptor["available"], false);
-        assert_eq!(descriptor["reason"], "scene has no runtime, motion or animation");
+        assert_eq!(
+            descriptor["reason"],
+            "scene has no runtime, motion, animation or telemetry"
+        );
         assert_eq!(descriptor["frames"].as_array().expect("frames array").len(), 0);
         assert_eq!(descriptor["rendered"], false);
         assert_eq!(descriptor["dirty"], false);
@@ -3403,8 +3408,8 @@ mod tests {
         assert!(!called.get(), "render must not be invoked for an unsupported scene");
         assert_eq!(error.status, 422);
         assert_eq!(error.code, "E_NO_RUNTIME");
-        assert!(error.message.contains("scene has no runtime, motion or animation"));
-        assert!(error.extra.iter().any(|(key, value)| key == "reason" && value == "scene has no runtime, motion or animation"));
+        assert!(error.message.contains("scene has no runtime, motion, animation or telemetry"));
+        assert!(error.extra.iter().any(|(key, value)| key == "reason" && value == "scene has no runtime, motion, animation or telemetry"));
         assert_eq!(state.log.len(), log_len, "422 E_NO_RUNTIME does not write an audit entry");
         assert_eq!(
             (state.store.revision(), state.store.generation(), state.store.undo_depth()),
@@ -3580,6 +3585,54 @@ mod tests {
         // Previewing an animator-only scene leaves the scene/revision/generation alone.
         assert_eq!(state.store.revision(), 0);
         assert_eq!(state.store.generation(), 0);
+    }
+
+    #[test]
+    fn runtime_telemetry_only_scene_is_available_with_default_frames() {
+        // Telemetry channels / bindings alone (no runtime block, motion or
+        // animation) make the baked preview meaningful.
+        let scene = Scene::from_json_str(
+            r#"{
+              "version": 1,
+              "revision": 0,
+              "settings": {"width": 64, "height": 36, "active_camera": "cam"},
+              "materials": {"pulse": {"base_color": [0.1, 0.2, 0.3, 1.0]}},
+              "telemetry": {
+                "temp": {"samples": [{"t": 0.0, "v": 0.0}, {"t": 1.0, "v": 10.0}]}
+              },
+              "bindings": {
+                "warm": {
+                  "channel": "temp", "target": "material.base_color", "material": "pulse",
+                  "input": [0.0, 10.0],
+                  "from": [0.1, 0.2, 0.3, 1.0], "to": [1.0, 0.2, 0.3, 1.0]
+                }
+              },
+              "entities": {"cam": {"camera": {"active": true}}}
+            }"#,
+        )
+        .expect("telemetry-only scene parses");
+        assert!(scene.validate().is_empty(), "{:?}", scene.validate());
+        assert!(scene.has_telemetry());
+        assert!(!scene.has_motion());
+        assert!(!scene.has_animation());
+        assert!(scene.runtime.is_none());
+        assert!(
+            scene.supports_runtime_preview(),
+            "telemetry channels/bindings alone enable runtime preview"
+        );
+
+        let scratch = PersistScratch::new("runtime_telemetry_only");
+        let state = runtime_state(&scratch, scene);
+        let d = state.runtime_json();
+        assert_eq!(d["available"], true);
+        assert_eq!(d["reason"], Value::Null);
+        assert_eq!(d["fps"], 8);
+        assert_eq!(d["duration_s"].as_f64(), Some(2.0));
+        assert_eq!(d["loop"], true);
+        assert_eq!(d["frame_count"], 16);
+        assert_eq!(d["frames"], json!([]));
+        assert_eq!(d["rendered"], false);
+        assert_eq!(d["dirty"], true);
     }
 
     #[test]

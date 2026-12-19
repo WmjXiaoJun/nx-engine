@@ -4793,6 +4793,8 @@
     const motionCount = Object.values(scene.entities ?? {}).filter((entity) => isPlainObject(entity?.motion)).length;
     const animatorCount = Object.values(scene.entities ?? {}).filter((entity) => isPlainObject(entity?.animator)).length;
     const animationCount = Object.keys(scene.animations ?? {}).length;
+    const telemetryCount = Object.keys(scene.telemetry ?? {}).length;
+    const bindingCount = Object.keys(scene.bindings ?? {}).length;
     const runtimeEnabledBox = el('input', {
       type: 'checkbox',
       name: 'settings-runtime-enabled',
@@ -4864,7 +4866,7 @@
           el('label', { class: 'field-inline' }, runtimeLoopBox, el('span', { text: '循环播放（loop）' })),
           el('p', {
             class: 'field-note',
-            text: `runtime 块以整体对象 set runtime 提交 / 取消勾选以 null 移除；fps 1..12，duration_s 1..4；帧数 = ceil(duration_s × fps)（至少 2）。当前场景 motion 实体：${motionCount} 个；animator 实体：${animatorCount} 个；动画片段：${animationCount} 个；${baseRuntime ? 'runtime 已启用' : 'runtime 未设置（无 runtime 但有 motion / animator 时按默认 8 fps / 2 s / loop）'}。${isMock ? 'Node mock 无运行时渲染器：/api/runtime available=false，preview 422；请用真实后端 + demos/scenes/orbit-showcase.json 或 animation-showcase.json 播放。' : '应用后需重新播放 / 单步 / scrub 以烘焙新预览（场景变更后旧帧失效）。'}`,
+            text: `runtime 块以整体对象 set runtime 提交 / 取消勾选以 null 移除；fps 1..12，duration_s 1..4；帧数 = ceil(duration_s × fps)（至少 2）。当前场景 motion 实体：${motionCount} 个；animator 实体：${animatorCount} 个；动画片段：${animationCount} 个；遥测通道：${telemetryCount} 个；材质绑定：${bindingCount} 条（telemetry / bindings 由 JSON 或 LLM 的 set 编辑，播放 / scrub 时按帧采样）；${baseRuntime ? 'runtime 已启用' : 'runtime 未设置（无 runtime 但有 motion / animator / telemetry 时按默认 8 fps / 2 s / loop）'}。${isMock ? 'Node mock 无运行时渲染器：/api/runtime available=false，preview 422；请用真实后端 + demos/scenes/orbit-showcase.json 或 animation-showcase.json 播放。' : '应用后需重新播放 / 单步 / scrub 以烘焙新预览（场景变更后旧帧失效）。'}`,
           }),
         ),
         el('p', {

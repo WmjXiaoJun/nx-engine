@@ -36,6 +36,10 @@ pub const MOTION_MAX_ANGULAR_SPEED_DEG_PER_S: f32 = 3600.0;
 pub const MAX_MODEL_PATH_BYTES: usize = 240;
 /// Maximum length in bytes of a material texture asset path (RFC-0011).
 pub const MAX_TEXTURE_PATH_BYTES: usize = 240;
+/// Maximum length in bytes of a telemetry channel `unit` (RFC-0012).
+pub const MAX_TELEMETRY_UNIT_BYTES: usize = 32;
+/// Maximum number of samples in one telemetry channel (RFC-0012).
+pub const MAX_TELEMETRY_SAMPLES: usize = 4096;
 
 fn default_version() -> u32 {
     SCENE_SCHEMA_VERSION
@@ -131,6 +135,15 @@ pub struct Scene {
     /// `animator` blocks. Empty by default and omitted when empty.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub animations: BTreeMap<String, AnimationClip>,
+    /// Optional telemetry channels (RFC-0012), addressed by id from
+    /// `bindings`. Empty by default and omitted when empty. Telemetry only
+    /// affects runtime/preview frames, never static renders.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub telemetry: BTreeMap<String, TelemetryChannel>,
+    /// Optional telemetry-driven material bindings (RFC-0012), addressed by
+    /// binding id. Empty by default and omitted when empty.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub bindings: BTreeMap<String, TelemetryBinding>,
     #[serde(default)]
     pub entities: BTreeMap<String, Entity>,
     #[serde(default)]
@@ -145,6 +158,8 @@ impl Default for Scene {
             settings: RenderSettings::default(),
             runtime: None,
             animations: BTreeMap::new(),
+            telemetry: BTreeMap::new(),
+            bindings: BTreeMap::new(),
             entities: BTreeMap::new(),
             materials: BTreeMap::new(),
         }
@@ -168,6 +183,10 @@ struct SceneMirror {
     #[serde(default)]
     animations: BTreeMap<String, AnimationClip>,
     #[serde(default)]
+    telemetry: BTreeMap<String, TelemetryChannel>,
+    #[serde(default)]
+    bindings: BTreeMap<String, TelemetryBinding>,
+    #[serde(default)]
     entities: BTreeMap<String, Entity>,
     #[serde(default)]
     materials: BTreeMap<String, Material>,
@@ -181,6 +200,8 @@ impl From<SceneMirror> for Scene {
             settings,
             runtime,
             animations,
+            telemetry,
+            bindings,
             entities,
             materials,
         } = mirror;
@@ -190,10 +211,100 @@ impl From<SceneMirror> for Scene {
             settings,
             runtime,
             animations,
+            telemetry,
+            bindings,
             entities,
             materials,
         }
     }
+}
+
+/// Hint for arrays used where a telemetry/bindings object is required.
+const TELEMETRY_ARRAY_HINT: &str = "serialize maps and structs as JSON objects; JSON arrays are only valid for real array fields such as telemetry samples, binding input, from and to";
+
+fn array_in_object_position(path: &str, map: bool) -> strict::StrictIssue {
+    strict::StrictIssue {
+        path: path.to_string(),
+        message: if map {
+            "expected a JSON object (map), found an array; JSON arrays are only valid for real array fields".to_string()
+        } else {
+            "expected a JSON object, found an array; positional struct filling is not allowed (JSON arrays are only valid for real array fields)".to_string()
+        },
+        hint: TELEMETRY_ARRAY_HINT,
+    }
+}
+
+/// Strict shape checks for the RFC-0012 `telemetry` and `bindings` maps.
+///
+/// Duplicate keys are already rejected by `strict::check_scene`; this
+/// complements its schema walk (which predates these two map fields) so JSON
+/// arrays at map/struct positions — e.g. `telemetry: []`,
+/// `telemetry.temp: [...]`, `telemetry.temp.samples: [[...]]` or
+/// `bindings.b: [...]` — are `E000` parse errors with their exact JSON path
+/// instead of being positionally filled into the derived structs.
+fn check_telemetry_shapes(raw: &strict::Raw) -> Result<(), strict::StrictIssue> {
+    let strict::Raw::Object(entries) = raw else {
+        return Ok(());
+    };
+    for (key, value) in entries {
+        match key.as_str() {
+            "telemetry" => check_telemetry_map(value, "telemetry")?,
+            "bindings" => check_bindings_map(value, "bindings")?,
+            _ => {}
+        }
+    }
+    Ok(())
+}
+
+fn check_telemetry_map(raw: &strict::Raw, path: &str) -> Result<(), strict::StrictIssue> {
+    let strict::Raw::Object(channels) = raw else {
+        return match raw {
+            strict::Raw::Array(_) => Err(array_in_object_position(path, true)),
+            _ => Ok(()),
+        };
+    };
+    for (channel_id, channel) in channels {
+        let channel_path = format!("{path}.{channel_id}");
+        match channel {
+            strict::Raw::Array(_) => {
+                return Err(array_in_object_position(&channel_path, false));
+            }
+            strict::Raw::Object(fields) => {
+                if let Some((_, strict::Raw::Array(samples))) =
+                    fields.iter().find(|(field, _)| field == "samples")
+                {
+                    for (index, sample) in samples.iter().enumerate() {
+                        if matches!(sample, strict::Raw::Array(_)) {
+                            return Err(array_in_object_position(
+                                &format!("{channel_path}.samples[{index}]"),
+                                false,
+                            ));
+                        }
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+    Ok(())
+}
+
+fn check_bindings_map(raw: &strict::Raw, path: &str) -> Result<(), strict::StrictIssue> {
+    let strict::Raw::Object(bindings) = raw else {
+        return match raw {
+            strict::Raw::Array(_) => Err(array_in_object_position(path, true)),
+            _ => Ok(()),
+        };
+    };
+    for (binding_id, binding) in bindings {
+        if matches!(binding, strict::Raw::Array(_)) {
+            return Err(array_in_object_position(
+                &format!("{path}.{binding_id}"),
+                false,
+            ));
+        }
+    }
+    Ok(())
 }
 
 impl<'de> Deserialize<'de> for Scene {
@@ -208,6 +319,9 @@ impl<'de> Deserialize<'de> for Scene {
         // fields, value types and enum variants.
         let raw = strict::Raw::deserialize(deserializer)?;
         if let Err(issue) = strict::check_scene(&raw) {
+            return Err(<D::Error as de::Error>::custom(issue.render()));
+        }
+        if let Err(issue) = check_telemetry_shapes(&raw) {
             return Err(<D::Error as de::Error>::custom(issue.render()));
         }
         let mirror: SceneMirror = serde_json::from_value(raw.into_value()).map_err(|error| {
@@ -267,6 +381,13 @@ impl Scene {
         // 2. Strict checks with exact JSON paths: duplicate keys anywhere, and
         //    arrays where objects/structs/maps are expected.
         if let Err(issue) = strict::check_scene(&raw) {
+            return Err(parse_error(
+                format!("scene JSON does not match schema: {}", issue.message),
+                issue.path,
+                issue.hint,
+            ));
+        }
+        if let Err(issue) = check_telemetry_shapes(&raw) {
             return Err(parse_error(
                 format!("scene JSON does not match schema: {}", issue.message),
                 issue.path,
@@ -798,6 +919,189 @@ impl Scene {
             }
         }
 
+        for (channel_id, channel) in &self.telemetry {
+            let path = format!("telemetry.{channel_id}");
+            if let Some(unit) = &channel.unit {
+                if unit.len() > MAX_TELEMETRY_UNIT_BYTES {
+                    errors.push(
+                        SceneError::new(
+                            error_code::TELEMETRY,
+                            format!(
+                                "telemetry unit must be at most {MAX_TELEMETRY_UNIT_BYTES} bytes, got {}",
+                                unit.len()
+                            ),
+                        )
+                        .with_path(format!("{path}.unit")),
+                    );
+                }
+            }
+            if channel.samples.is_empty() {
+                errors.push(
+                    SceneError::new(
+                        error_code::TELEMETRY,
+                        format!("telemetry channel '{channel_id}' must have at least one sample"),
+                    )
+                    .with_path(format!("{path}.samples")),
+                );
+            } else if channel.samples.len() > MAX_TELEMETRY_SAMPLES {
+                errors.push(
+                    SceneError::new(
+                        error_code::TELEMETRY,
+                        format!(
+                            "telemetry channel '{channel_id}' must have at most {MAX_TELEMETRY_SAMPLES} samples, got {}",
+                            channel.samples.len()
+                        ),
+                    )
+                    .with_path(format!("{path}.samples")),
+                );
+            }
+            let mut previous_t: Option<f32> = None;
+            for (sample_index, sample) in channel.samples.iter().enumerate() {
+                let sample_path = format!("{path}.samples[{sample_index}]");
+                if !sample.t.is_finite() || sample.t < 0.0 {
+                    errors.push(
+                        SceneError::new(
+                            error_code::TELEMETRY,
+                            format!(
+                                "telemetry sample t must be finite and >= 0, got {}",
+                                sample.t
+                            ),
+                        )
+                        .with_path(format!("{sample_path}.t")),
+                    );
+                }
+                if let Some(previous) = previous_t {
+                    if sample.t.is_finite() && sample.t <= previous {
+                        errors.push(
+                            SceneError::new(
+                                error_code::TELEMETRY,
+                                format!(
+                                    "telemetry sample t must be strictly increasing (previous sample at {previous}, got {})",
+                                    sample.t
+                                ),
+                            )
+                            .with_path(format!("{sample_path}.t")),
+                        );
+                    }
+                }
+                previous_t = Some(sample.t);
+                if !sample.v.is_finite() {
+                    errors.push(
+                        SceneError::new(
+                            error_code::TELEMETRY,
+                            "telemetry sample v must be finite",
+                        )
+                        .with_path(format!("{sample_path}.v")),
+                    );
+                }
+            }
+        }
+
+        for (binding_id, binding) in &self.bindings {
+            let path = format!("bindings.{binding_id}");
+            if !self.telemetry.contains_key(&binding.channel) {
+                errors.push(
+                    SceneError::new(
+                        error_code::TELEMETRY,
+                        format!(
+                            "binding '{binding_id}' references unknown telemetry channel '{}'",
+                            binding.channel
+                        ),
+                    )
+                    .with_path(format!("{path}.channel"))
+                    .with_hint(format!(
+                        "add telemetry.{} or point bindings.{binding_id}.channel at an existing channel",
+                        binding.channel
+                    )),
+                );
+            }
+            if !self.materials.contains_key(&binding.material) {
+                errors.push(
+                    SceneError::new(
+                        error_code::TELEMETRY,
+                        format!(
+                            "binding '{binding_id}' references unknown material '{}'",
+                            binding.material
+                        ),
+                    )
+                    .with_path(format!("{path}.material"))
+                    .with_hint(format!(
+                        "add materials.{} or point bindings.{binding_id}.material at an existing material",
+                        binding.material
+                    )),
+                );
+            }
+            if !binding.input[0].is_finite()
+                || !binding.input[1].is_finite()
+                || binding.input[0] >= binding.input[1]
+            {
+                errors.push(
+                    SceneError::new(
+                        error_code::TELEMETRY,
+                        format!(
+                            "binding input must be [min, max] with finite values and min < max, got [{}, {}]",
+                            binding.input[0], binding.input[1]
+                        ),
+                    )
+                    .with_path(format!("{path}.input")),
+                );
+            }
+            let arity = binding.target.arity();
+            for (field, values) in [("from", &binding.from), ("to", &binding.to)] {
+                let field_path = format!("{path}.{field}");
+                if values.len() != arity {
+                    errors.push(
+                        SceneError::new(
+                            error_code::TELEMETRY,
+                            format!(
+                                "{field} must have {arity} component(s) for target {}, got {}",
+                                binding.target.as_str(),
+                                values.len()
+                            ),
+                        )
+                        .with_path(field_path),
+                    );
+                    continue;
+                }
+                for (component_index, value) in values.iter().enumerate() {
+                    let valid = value.is_finite()
+                        && match binding.target {
+                            TelemetryTarget::MaterialBaseColor => (0.0..=1.0).contains(value),
+                            TelemetryTarget::MaterialEmissive => *value >= 0.0,
+                            TelemetryTarget::MaterialMetallic => (0.0..=1.0).contains(value),
+                            TelemetryTarget::MaterialRoughness => {
+                                *value > 0.0 && *value <= 1.0
+                            }
+                        };
+                    if !valid {
+                        let range = match binding.target {
+                            TelemetryTarget::MaterialBaseColor => {
+                                "finite and in [0, 1] (base_color range)"
+                            }
+                            TelemetryTarget::MaterialEmissive => {
+                                "finite and >= 0 (emissive range)"
+                            }
+                            TelemetryTarget::MaterialMetallic => {
+                                "finite and in [0, 1] (metallic range)"
+                            }
+                            TelemetryTarget::MaterialRoughness => {
+                                "finite and in (0, 1] (roughness range)"
+                            }
+                        };
+                        errors.push(
+                            SceneError::new(
+                                error_code::TELEMETRY,
+                                format!(
+                                    "{field}[{component_index}] must be {range}, got {value}"
+                                ),
+                            )
+                            .with_path(field_path.clone()),
+                        );
+                    }
+                }
+            }
+        }
+
         for (material_id, material) in &self.materials {
             if !is_valid_id(material_id) {
                 errors.push(
@@ -974,10 +1278,65 @@ impl Scene {
         self.entities.values().any(|entity| entity.animator.is_some())
     }
 
+    /// True when the scene carries telemetry data (RFC-0012): at least one
+    /// channel or one material binding.
+    pub fn has_telemetry(&self) -> bool {
+        !self.telemetry.is_empty() || !self.bindings.is_empty()
+    }
+
     /// True when a runtime preview is meaningful: a `runtime` block exists, or
-    /// some entity has `motion`, or some entity has an `animator`.
+    /// some entity has `motion`, or some entity has an `animator`, or the scene
+    /// has telemetry channels/bindings.
     pub fn supports_runtime_preview(&self) -> bool {
-        self.runtime.is_some() || self.has_motion() || self.has_animation()
+        self.runtime.is_some()
+            || self.has_motion()
+            || self.has_animation()
+            || self.has_telemetry()
+    }
+
+    /// Telemetry-driven material updates at preview time `time_s` (RFC-0012).
+    ///
+    /// Returns `(material_id, target, values)` for every binding whose channel
+    /// and material exist, in binding-id (`BTreeMap`) order. Mapping is
+    /// `k = clamp((v - input[0]) / (input[1] - input[0]), 0, 1)` and
+    /// `value = from + (to - from) * k` component-wise. Entries are emitted in
+    /// order, so when applied in order **later bindings for the same
+    /// material + property win**. Bindings on an unvalidated scene whose
+    /// channel/material is missing, whose `from`/`to` arity does not match the
+    /// target or whose `input` is not `min < max` are skipped defensively.
+    pub fn telemetry_material_updates_at(
+        &self,
+        time_s: f32,
+    ) -> Vec<(String, TelemetryTarget, Vec<f32>)> {
+        let mut updates = Vec::new();
+        for binding in self.bindings.values() {
+            let Some(channel) = self.telemetry.get(&binding.channel) else {
+                continue;
+            };
+            let Some(value) = channel.value_at(time_s) else {
+                continue;
+            };
+            if !value.is_finite() || !self.materials.contains_key(&binding.material) {
+                continue;
+            }
+            let arity = binding.target.arity();
+            if binding.from.len() != arity || binding.to.len() != arity {
+                continue;
+            }
+            let [input_min, input_max] = binding.input;
+            if !input_min.is_finite() || !input_max.is_finite() || input_min >= input_max {
+                continue;
+            }
+            let k = ((value - input_min) / (input_max - input_min)).clamp(0.0, 1.0);
+            let values = binding
+                .from
+                .iter()
+                .zip(binding.to.iter())
+                .map(|(from, to)| from + (to - from) * k)
+                .collect();
+            updates.push((binding.material.clone(), binding.target, values));
+        }
+        updates
     }
 
     /// Transform of entity `id` at `time_s` seconds of preview time, with its
@@ -1013,6 +1372,8 @@ impl Scene {
         diff.settings_changed = self.settings != other.settings;
         diff.runtime_changed = self.runtime != other.runtime;
         diff.animations_changed = self.animations != other.animations;
+        diff.telemetry_changed = self.telemetry != other.telemetry;
+        diff.bindings_changed = self.bindings != other.bindings;
 
         for id in self.entities.keys() {
             match other.entities.get(id) {
@@ -1374,7 +1735,7 @@ impl AnimEasing {
 
 impl AnimProperty {
     /// JSON wire name, e.g. `transform.rotation_euler_deg`.
-    pub fn as_str(self) -> &'static str {
+    pub const fn as_str(self) -> &'static str {
         match self {
             AnimProperty::Translation => "transform.translation",
             AnimProperty::RotationEulerDeg => "transform.rotation_euler_deg",
@@ -1497,6 +1858,161 @@ impl AnimationClip {
         }
         out
     }
+}
+
+/// One telemetry channel: a time-series of scalar values addressed by id from
+/// [`TelemetryBinding`]s (RFC-0012).
+///
+/// `samples` must be non-empty (at most [`MAX_TELEMETRY_SAMPLES`]), with finite
+/// `t >= 0` strictly increasing and finite `v`. Values clamp to the first/last
+/// sample outside the sample span: `t` may start later than 0. At preview time
+/// `t = 0` the channel clamps to its first value when the samples start later.
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct TelemetryChannel {
+    /// Optional unit label such as `"C"` or `"bool"`, at most
+    /// [`MAX_TELEMETRY_UNIT_BYTES`] bytes. Omitted when absent.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub unit: Option<String>,
+    /// How values between two samples are interpolated (default `linear`,
+    /// omitted from JSON while linear).
+    #[serde(default, skip_serializing_if = "TelemetryInterpolation::is_linear")]
+    pub interpolation: TelemetryInterpolation,
+    /// At least one sample, strictly increasing `t`.
+    pub samples: Vec<TelemetrySample>,
+}
+
+/// One telemetry sample: scalar value `v` at time `t` seconds.
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct TelemetrySample {
+    /// Sample time in seconds: finite and `>= 0`; samples are strictly increasing.
+    pub t: f32,
+    /// Sample value: finite (arbitrary units, mapped by binding `input`).
+    pub v: f32,
+}
+
+/// Interpolation between two telemetry samples.
+#[derive(Clone, Copy, Debug, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum TelemetryInterpolation {
+    /// Linear interpolation between the surrounding samples.
+    #[default]
+    Linear,
+    /// Hold the previous sample's value until the next sample time.
+    Step,
+}
+
+impl TelemetryInterpolation {
+    fn is_linear(&self) -> bool {
+        matches!(self, TelemetryInterpolation::Linear)
+    }
+}
+
+impl TelemetryChannel {
+    /// Deterministic value of this channel at preview time `t`.
+    ///
+    /// * An empty channel (only possible on an unvalidated scene) -> `None`.
+    /// * Before the first sample, or for a non-finite `t` -> first value.
+    /// * After the last sample -> last value.
+    /// * `linear`: linear interpolation inside the surrounding sample segment;
+    ///   at an exact sample time the sample's value is returned.
+    /// * `step`: the previous sample's value holds until the next sample time
+    ///   (at an exact sample time the new sample's value is returned).
+    pub fn value_at(&self, t: f32) -> Option<f32> {
+        let first = self.samples.first()?;
+        if !t.is_finite() || t <= first.t {
+            return Some(first.v);
+        }
+        let last = self.samples.last().expect("non-empty channel");
+        if t >= last.t {
+            return Some(last.v);
+        }
+        let mut previous = first;
+        for sample in &self.samples[1..] {
+            if t < sample.t {
+                return Some(match self.interpolation {
+                    TelemetryInterpolation::Linear => {
+                        let span = sample.t - previous.t;
+                        if span <= 0.0 {
+                            sample.v
+                        } else {
+                            let u = ((t - previous.t) / span).clamp(0.0, 1.0);
+                            previous.v + (sample.v - previous.v) * u
+                        }
+                    }
+                    TelemetryInterpolation::Step => previous.v,
+                });
+            }
+            previous = sample;
+        }
+        Some(last.v)
+    }
+}
+
+/// Material property driven by a telemetry binding (RFC-0012).
+#[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq)]
+pub enum TelemetryTarget {
+    /// `materials.<id>.base_color` (4 components, each `0..=1`).
+    #[serde(rename = "material.base_color")]
+    MaterialBaseColor,
+    /// `materials.<id>.emissive` (3 components, each `>= 0`).
+    #[serde(rename = "material.emissive")]
+    MaterialEmissive,
+    /// `materials.<id>.metallic` (1 component, `0..=1`).
+    #[serde(rename = "material.metallic")]
+    MaterialMetallic,
+    /// `materials.<id>.roughness` (1 component, in `(0, 1]`).
+    #[serde(rename = "material.roughness")]
+    MaterialRoughness,
+}
+
+impl TelemetryTarget {
+    /// JSON wire name, e.g. `material.base_color`.
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            TelemetryTarget::MaterialBaseColor => "material.base_color",
+            TelemetryTarget::MaterialEmissive => "material.emissive",
+            TelemetryTarget::MaterialMetallic => "material.metallic",
+            TelemetryTarget::MaterialRoughness => "material.roughness",
+        }
+    }
+
+    /// Number of components in `from` / `to`: baseColor 4, emissive 3,
+    /// metallic 1, roughness 1.
+    pub const fn arity(self) -> usize {
+        match self {
+            TelemetryTarget::MaterialBaseColor => 4,
+            TelemetryTarget::MaterialEmissive => 3,
+            TelemetryTarget::MaterialMetallic => 1,
+            TelemetryTarget::MaterialRoughness => 1,
+        }
+    }
+}
+
+/// Maps a telemetry channel to one material property (RFC-0012).
+///
+/// At preview time the channel is sampled to `v`; with
+/// `k = clamp((v - input[0]) / (input[1] - input[0]), 0, 1)` the target value
+/// is `from + (to - from) * k` component-wise. `from`/`to` must have the
+/// target's [`arity`](TelemetryTarget::arity) and stay inside the same ranges
+/// as the authored [`Material`] fields (baseColor `0..=1`, emissive `>= 0`,
+/// metallic `0..=1`, roughness `(0, 1]`). Static renders ignore bindings.
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct TelemetryBinding {
+    /// Id of an existing `telemetry` channel.
+    pub channel: String,
+    /// Material property to drive.
+    pub target: TelemetryTarget,
+    /// Id of an existing `materials` entry.
+    pub material: String,
+    /// Input range `[min, max]`, finite with `min < max`.
+    pub input: [f32; 2],
+    /// Value at `input[0]` (clamped below); length equals the target arity.
+    pub from: Vec<f32>,
+    /// Value at `input[1]` (clamped above); length equals the target arity.
+    pub to: Vec<f32>,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
@@ -1872,6 +2388,13 @@ pub struct SceneDiff {
     /// changes show up in `changed_entities`).
     #[serde(default, skip_serializing_if = "is_false")]
     pub animations_changed: bool,
+    /// True when the optional `telemetry` channel map changed (RFC-0012).
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub telemetry_changed: bool,
+    /// True when the optional `bindings` material-binding map changed
+    /// (RFC-0012).
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub bindings_changed: bool,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub added_entities: Vec<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -1904,6 +2427,10 @@ pub mod error_code {
     /// Model asset reference validation (invalid `entity.model.path`; an
     /// unknown `model.material` uses [`MATERIAL_REF`]).
     pub const ASSET: &str = "E013";
+    /// Telemetry channels / material bindings validation (RFC-0012): channel
+    /// sample rules, unit length, channel/material references, and binding
+    /// target arity/range rules.
+    pub const TELEMETRY: &str = "E014";
 }
 
 /// A single validation issue with machine-readable location and hint.

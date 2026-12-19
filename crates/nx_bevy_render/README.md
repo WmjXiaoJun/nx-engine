@@ -47,6 +47,14 @@ for data maps) and built-in primitives get best-effort generated tangents when a
 normal map. The digital-twin demo uses a four-map deck for `plinth` and an external baseColor+emissive
 screen for `telemetry_board`; CPU tests cover all five slots and missing-file preflight.
 
+RFC-0012 adds per-frame **telemetry material bindings** for the baked sequence: `spawn_nx_scene`
+inserts `NxMaterialHandles`, and `render_scene_sequence` applies
+`Scene::telemetry_material_updates_at(t)` to those `Assets<StandardMaterial>` before each frame
+(baseColor/emissive/metallic/roughness). Static `render_scene_to_png` stays authored and ignores
+bindings; frame 0 of a scene whose binding `from` equals authored values is pixel-identical to the
+static render. The digital-twin demo (2 channels / 3 bindings) is the regression fixture; the GPU
+test compares t=1.0 with vs without bindings under identical motion (5,962 changed px / 1.15%).
+
 ## CLI
 
 ```text

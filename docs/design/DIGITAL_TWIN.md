@@ -38,11 +38,13 @@
 - 烘焙运行时预览：`runtime`、`motion`、属性动画（transform clip、animator、SCRUB）。
 - **近期增量**：实体级 glTF/GLB 模型引用（RFC-0009）、glTF 材质贴图（RFC-0010：baseColor /
   metallicRoughness / normal / occlusion / emissive、sRGB/linear、UV0/UV1、切线）与 **scene material
-  独立图片贴图**（RFC-0011：同五槽 + 路径校验 E013/E008 + Studio 材质编辑器）；渲染器导入、
-  Studio MODEL/材质编辑、LLM prompt、mock 与 digital-twin demo（`assets/models/nx/twin_pump_station.glb` + 5 张
-  `assets/textures/nx/*.png`：甲板四贴图 + 状态屏）。
+  独立图片贴图**（RFC-0011：同五槽 + 路径校验 E013/E008 + Studio 材质编辑器）；**遥测通道 + 材质绑定**
+  （RFC-0012：`telemetry` 时间序列 linear/step、`bindings` → material baseColor/emissive/metallic/roughness、
+  E014、运行时逐帧采样）；渲染器导入、Studio MODEL/材质编辑、LLM prompt、mock 与 digital-twin demo
+  （`assets/models/nx/twin_pump_station.glb` + 5 张 `assets/textures/nx/*.png`：甲板四贴图 + 状态屏；
+  bearing_temp / valve_state → 传感器与遥测屏告警变色）。
 
-还没有（不能对外宣称）：资产面板/缩略图/上传、glTF sampler/alphaMode、骨骼/蒙皮/形态键、真实 60fps 实时循环、遥测数据绑定、
+还没有（不能对外宣称）：资产面板/缩略图/上传、glTF sampler/alphaMode、骨骼/蒙皮/形态键、真实 60fps 实时循环、外部/实时数据源、遥测历史回放 UI、
 GIS/地理坐标、点云/IFC/BIM 导入、仪表盘/标注/空间叠加层、大规模实例化/LOD、Web/WASM 实测发布、
 资产上传/浏览器/热重载、认证/多用户/Gateway。
 
@@ -52,7 +54,7 @@ GIS/地理坐标、点云/IFC/BIM 导入、仪表盘/标注/空间叠加层、�
 |---|---|---|---|
 | A. 模型资产 | 真实设备/建筑/产线/园区必须以 glTF 等格式进入 | **glTF/GLB + 独立/glTF PBR 贴图已落地**（baseColor/mr/normal/occlusion/emissive，scene-material 路径字段） | 资产面板/缩略图/上传、FBX/OBJ/IFC/USD 适配、纹理压缩、热重载 |
 | B. 大场景与坐标 | 园区/城市尺度的单位、坐标、性能 | 仅场景单位；无 GIS | 地理/工程坐标系、LOD/实例、场景分块、绘制统计 |
-| C. 实时与数据 | 数字孪生是“活的”：数据驱动状态 | 烘焙帧预览（Play/Step/scrub） | 实时固定步长循环、数据绑定（遥测→属性/材质/变换）、时间回放、告警状态 |
+| C. 实时与数据 | 数字孪生是“活的”：数据驱动状态 | 烘焙帧预览 + **遥测→材质绑定**（RFC-0012：2 通道/3 绑定 demo） | 实时固定步长循环、外部数据源适配、transform/light 绑定、时间范围回放、告警/仪表盘 |
 | D. 观察与交互 | 传感器、标注、仪表盘要可读可操作 | 静态 PNG + Studio 视口 | 运行时叠加层、标签/注释、图表/仪表盘、拾取、相机书签 |
 | E. AI 操作面 | 用自然语言/Agent 改场景、解释变化 | 已有 apply 工具/审阅/图像 diff | 场景理解/查询、变更解释、批量导入助手、约束/规范检查、生成资产（后期） |
 | F. 交付与治理 | 团队协作、Web 查看、可追溯 | 本地 Studio/loopback；自动保存 | Web/WASM、多场景/项目、角色/权限、Gateway、审阅审计/导出 |
@@ -62,7 +64,7 @@ GIS/地理坐标、点云/IFC/BIM 导入、仪表盘/标注/空间叠加层、�
 
 ## 5. 路线图（数字孪生优先）
 
-- **T0（已到）**：属性动画 + RFC-0009 模型资产 + RFC-0010 glTF 材质贴图 + RFC-0011 scene-material 图片贴图。
+- **T0（已到）**：属性动画 + RFC-0009 模型资产 + RFC-0010 glTF 材质贴图 + RFC-0011 scene-material 图片贴图 + RFC-0012 遥测材质绑定。
 - **T1（接下来 1–2 个增量）**：
   1. 资产 manifest/列表/缩略图/上传/热重载；IBL/环境光/曝光/MSAA；sampler/alphaMode；
   2. 数字孪生示例场景扩展：building / production line；遥测字段/仪表盘可操作 demo；

@@ -8,6 +8,7 @@
 - **P2-2 模型资产（2026-12-19）**：`RFC-0009` 第一增量落地：`Entity.model` glTF/GLB 路径 + `E013`、可选 material 覆盖、`set`、真实渲染器节点层级/PBR 因子、Studio MODEL 编辑器、prompt/mock、`digital-twin-showcase` 与 GPU/browser E2E（`P2_2_MODEL_ASSETS_REPORT.md`）。产品方向改为**数字孪生优先、同时服务游戏**，见 [`DIGITAL_TWIN.md`](DIGITAL_TWIN.md)。
 - **P2-2 glTF 材质贴图（2026-12-19）**：`RFC-0010` 落地：解码 glTF 图片并接入 `StandardMaterial` 的 baseColor / metallicRoughness / normal / occlusion / emissive 贴图（sRGB/linear、UV0/UV1、TANGENT 导入/生成、缓存）；generated twin GLB 内嵌原创遥测屏幕 PNG，数字孪生截图更新（`P2_2_TEXTURES_REPORT.md`）。仍无独立 scene-material 图片字段、sampler 参数或 alphaMode 映射。
 - **P2-2 scene-material 图片贴图（2026-12-20）**：`RFC-0011` 落地：`Material` 新增 baseColor / metallicRoughness / normal / occlusion / emissive 五个 `assets/...` 图片路径字段（E013 校验、pattern 冲突 E008、`set`/null），renderer preflight/加载、primitive 切线生成、Studio 五个贴图输入、prompt/mock、生成 5 张外置 PNG + demo 扩到 14 实体/7 材质、新材质贴图浏览器 E2E 23/23（`P2_2_MATERIAL_TEXTURES_REPORT.md`）。仍无资产面板/sampler/alphaMode/压缩/热重载。
+- **P2-2 遥测绑定（2026-12-20）**：`RFC-0012` 落地：`Scene.telemetry` 时间序列（linear/step、unit、最多 4096 采样）与 `Scene.bindings`（channel → `material.base_color|emissive|metallic|roughness`，`input` + `from`/`to` 映射）；`E014` 校验、set/子路径/diff、prompt/mock、renderer 逐帧应用（静态渲染不变）、Studio Settings 计数、digital-twin 2 通道/3 绑定 + 20 帧重烘焙、telemetry 浏览器 E2E **9/9**（`P2_2_TELEMETRY_REPORT.md`）。仍无外部/实时数据源、transform/light 绑定、仪表盘/历史回放 UI。
 - 继承：`DESIGN_V3.md`（产品定位：LLM 就是编辑器）、`DESIGN_V2.md` §4（完整运行时能力愿景）、`MODEL_LAYER.md`（模型接入层）、`DECISIONS.md`、`engine/docs/rfcs/0001..0003`。
 - 证据来源：`engine/docs/nx/P0_REPORT.md`、`P1_REPORT.md`、`KNOWN_ISSUES.md`、`crates/nx_*`、`apps/studio` 的实际代码与测试；测试数字取自 P1 报告与本轮代码基线，**本轮未在文档写作中重跑全部测试**（以 P2 报告的复跑结果为准）。
 - 用户最新要求（2026-12-17）："**本地的先不用测试，接口留好了就行；我需要的是全部的功能、我能操作看效果的功能；设计如果不完善请完善。**"
@@ -157,6 +158,7 @@
 | 渲染 | `implemented (L2)` 最小 | 贴图/相机/画质档/曝光/渲染解释 | IBL/后处理/2D/粒子/地形/可选路径追踪 | P2-1 → P2-2 |
 | 资产管线 | `implemented (L2, 前三增量)` glTF/GLB + PBR 贴图 + scene-material 图片贴图 | glTF/贴图/音频/字体导入 + 引用校验 + 资产面板 | DDC、烘焙、热重载、语义搜索、生成资产 | P2-2 |
 | 动画 | `implemented (L2, 第一增量)` transform clip + animator + scrub | 属性 clip + animator + 时间轴预览/scrub（第一增量已落地，见 RFC-0008） | 骨骼/状态机/IK/Sequencer/重定向 | P2-2 → P3 |
+| 遥测 / 数据绑定 | `implemented (L2, 第一增量)` telemetry 通道 + material bindings（RFC-0012） | 数据驱动的告警/指示颜色 + 时间序列采样 | 外部数据源、transform/light 绑定、仪表盘/历史回放 | P2-2 → P3 |
 | 物理 | `planned`（选型待 spike） | 刚体/碰撞/查询 + 步进测试 | 关节/角色控制器/CCD/确定性文档 | P2-3 → P3 |
 | 音频 | `planned (Bevy base)` | clip 播放 + 事件 + 面板 | 总线/空间/动态音乐/TTS | P2-2 → P3 |
 | 导航 / 传统 AI | `planned` | 网格/寻路 + FSM/BT + 调试路径 | 避障/群体/GOAP/感知 | P2-3 → P3 |

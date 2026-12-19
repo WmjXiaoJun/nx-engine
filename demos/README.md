@@ -24,7 +24,7 @@
 | 07 | **Orbit Showcase**（Studio 交互式运行时预览） | 不在此静态页内；用 Studio 播放 | `.\start-studio.ps1 -Scene demos\scenes\orbit-showcase.json` | 640×360，fps 8 / 2s → **16 帧**；orbit 相机 + 自转 cube + 绕场 sphere/ice/lantern；烘焙 ~4.3–4.7s | `scenes/orbit-showcase.json` |
 | 08 | **Pattern Gallery**（新几何 + 程序化图案 + unlit） | 静态渲染（也可在 Studio 编辑） | `nx_render_scene`；`.\start-studio.ps1 -Scene demos\scenes\pattern-gallery.json` | 960×540，12 实体/7 材质；checker/stripes/grid/dots 图案、cylinder/cone/torus/capsule、unlit 方块、chrome 球 | `scenes/pattern-gallery.{json,png}` |
 | 09 | **Animation Showcase**（属性动画 clip + animator + scrub） | Studio 交互式播放/单步/scrub | `.\start-studio.ps1 -Scene demos\scenes\animation-showcase.json` | 640×360，12fps/2s → 24 帧；5 clips / 5 动画实体；linear/step/smooth + animator speed/loop | `scenes/animation-showcase.json` |
-| 10 | **Digital Twin Showcase**（glTF/GLB 模型 + glTF/scene-material 贴图 + 数字孪生） | Studio 编辑 MODEL / 材质贴图 / 播放，或静态渲染 | `.\start-studio.ps1 -Scene demos\scenes\digital-twin-showcase.json` | 960×540，14 实体/7 材质/20 帧；导入 26-node GLB 泵站（内嵌遥测屏幕 PNG），甲板四张外置 PBR 贴图 + 外置 emissive 遥测屏，传感器 + 旋转扫描环；材质覆盖可见变化 | `scenes/digital-twin-showcase.{json,png}` |
+| 10 | **Digital Twin Showcase**（glTF/GLB 模型 + glTF/scene-material 贴图 + 遥测绑定 + 数字孪生） | Studio 编辑 MODEL / 材质贴图 / 播放，或静态渲染 | `.\start-studio.ps1 -Scene demos\scenes\digital-twin-showcase.json` | 960×540，14 实体/7 材质/20 帧；导入 26-node GLB 泵站（内嵌遥测屏幕 PNG），甲板四张外置 PBR 贴图 + 外置 emissive 遥测屏，传感器 + 旋转扫描环；2 遥测通道/3 绑定（高温/阀门告警）；材质覆盖可见变化 | `scenes/digital-twin-showcase.{json,png}` |
 
 页面顺序：Hero → 数字一览 → `01 + 02` Live edits → `03` Direct edit → `04` Original scenes（含 04D）→ `05` History story → `06` Reproduce & data notes → Footer。
 
@@ -36,7 +36,7 @@
 > **表现层 demo（P2-2 起步）**：`scenes/pattern-gallery.json` 用引擎内生成的 256² 程序化纹理与 4 种新 primitive 渲染（`demos/scenes/pattern-gallery.png`）。
 > 在 Studio 打开后可在「材质 → PATTERN / UNLIT」改图案/颜色/scale，或添加 圆柱/圆锥/圆环/胶囊 后应用看 After；详见 `docs/nx/P2_2_REPORT.md`、`docs/rfcs/0007-materials-and-primitives.md` 与 `docs/nx/screenshots/pattern-gallery*.png`。
 > **属性动画 demo**：`scenes/animation-showcase.json`（24 帧）→ `.\start-studio.ps1 -Scene demos\scenes\animation-showcase.json`；详见 `docs/nx/P2_2_ANIMATION_REPORT.md`。
-> **数字孪生 demo**：`scenes/digital-twin-showcase.json` 引用 `assets/models/nx/twin_pump_station.glb` 与 `assets/textures/nx/` 的外置 PNG（甲板四贴图、遥测屏 baseColor+emissive）；详见 `docs/design/DIGITAL_TWIN.md`、`docs/rfcs/0009-model-assets.md`、`docs/rfcs/0010-gltf-textures.md`、`docs/rfcs/0011-material-textures.md`，报告 `docs/nx/P2_2_MODEL_ASSETS_REPORT.md` / `P2_2_TEXTURES_REPORT.md` / `P2_2_MATERIAL_TEXTURES_REPORT.md`。
+> **数字孪生 demo**：`scenes/digital-twin-showcase.json` 引用 `assets/models/nx/twin_pump_station.glb` 与 `assets/textures/nx/` 的外置 PNG（甲板四贴图、遥测屏 baseColor+emissive），并带 `telemetry` 通道 + `bindings`（高温/阀门 → 传感器与遥测屏告警色；运行时 20 帧，frame 10 峰值）；详见 `docs/design/DIGITAL_TWIN.md`、`docs/rfcs/0009-model-assets.md`、`docs/rfcs/0010-gltf-textures.md`、`docs/rfcs/0011-material-textures.md`、`docs/rfcs/0012-telemetry-bindings.md`，报告 `docs/nx/P2_2_MODEL_ASSETS_REPORT.md` / `P2_2_TEXTURES_REPORT.md` / `P2_2_MATERIAL_TEXTURES_REPORT.md` / `P2_2_TELEMETRY_REPORT.md`。
 
 ---
 

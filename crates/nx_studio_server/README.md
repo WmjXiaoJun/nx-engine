@@ -42,6 +42,11 @@
   emissive_texture}` 的 `assets/...` 路径规则、E013、pattern 冲突 E008、sRGB/linear 语义、
   `set`/null（不新增 op）；新增 3 个 prompt/schema tests（server lib **129**）。材质浏览器 E2E：
   `scripts/browser-material-texture-e2e.mjs`（digital-twin-showcase，23/23）。
+- **P2-2 遥测通道 + 材质绑定（2026-12-20，RFC-0012）**：prompt + `apply` schema 文档化 `Scene.telemetry`
+  （unit / samples linear·step）与 `Scene.bindings`（material baseColor/emissive/metallic/roughness、input、from/to、
+  映射与 E014、set 子路径）；新增 3 个 prompt/schema tests；`supports_runtime_preview` 纳入 telemetry/bindings，
+  `RUNTIME_UNAVAILABLE_REASON` 更新为 `scene has no runtime, motion, animation or telemetry` 并新增 telemetry-only
+  状态测试（server lib **133**）。遥测浏览器 E2E：`scripts/browser-telemetry-e2e.mjs`（digital-twin-showcase，9/9）。
 
 > **前端归属**：`apps/studio/`（v2 前端、mock server、其 smoke）由 `studio-web` 并行维护，本 crate 不改它。
 > 后端按 task-8/task-9 的 v2 契约 + task-12 的 P2-1 持久化契约 + task-17 的 runtime 契约实现，并兼容 P1 前端：
@@ -81,6 +86,7 @@
 | `scripts/browser-animation-e2e.mjs` | headless Chrome（CDP，零 npm 依赖）跑 fresh 真实后端 + `animation-showcase.json`：scrub 烘焙/暂停在目标帧、改 animator speed→apply→dirty、dirty scrub 再烘焙、移除 animator；**13** 条断言 + 2 张截图（2026-12-19 通过） |
 | `scripts/browser-model-e2e.mjs` | headless Chrome（CDP，零 npm 依赖）跑 fresh 真实后端 + `digital-twin-showcase.json`：MODEL 字段初值、material override 真实重渲染、非法 path E013 回滚、cast_shadow 切换、清空 path 移除 model；**18** 条断言 + 5 张截图（2026-12-19 通过） |
 | `scripts/browser-material-texture-e2e.mjs` | headless Chrome（CDP，零 npm 依赖）跑 fresh 真实后端 + `digital-twin-showcase.json`：五贴图输入预填、pattern+texture E008 回滚、pattern→texture 切换（rev1，真实渲染变化）、emissive_texture 清除（rev2）、非法路径 E013 回滚；**23** 条断言 + 6 张截图（2026-12-20 通过） |
+| `scripts/browser-telemetry-e2e.mjs` | headless Chrome（CDP，零 npm 依赖）跑 fresh 真实后端 + `digital-twin-showcase.json`：2 通道/3 绑定、runtime descriptor 20 帧、Settings 遥测计数、scrub → frame 10 / t 1.00 s、20 帧烘焙、峰值帧≠frame 0、无 JS/console 错误；**9** 条断言 + 2 张截图（2026-12-20 通过） |
 | `README.md` | 本文档 |
 
 运行时产物（`--out-dir` 默认 `engine/out/studio`）：`before.png` / `after.png` / `diff.png` / `scene_after.json`；
@@ -609,7 +615,7 @@ revision/generation；模型乱写的 `expected_revision`/`expected_generation` 
 | 413 | `E_BODY_TOO_LARGE` | 请求体 > 64 KiB |
 | 422 | `C_MISSING`/`C_EXISTS`/`C_ID`/`C_NO_CHANGES`/`C_NO_COMPONENT`/`C_FORBIDDEN_PATH`/`C_PATH_NOT_FOUND`/`C_VALIDATION`/`C_DESERIALIZE` | 命令执行/场景校验失败；`C_VALIDATION` 的 `details` 为 `[{code,message,path?,hint?}]`，`op_index` 由 `nx_commands` 归因；`set revision`/`version` → `C_FORBIDDEN_PATH`，`set generation` → `C_PATH_NOT_FOUND`（generation 是 store 本地量、不在场景 JSON 中，hint 说明） |
 | 422 | `E_PLAN_FAILED` | 模型 3 次尝试都未给出可通过预检的批（`attempts`、`last_tool_result`、`details`、hint） |
-| 422 | `E_NO_RUNTIME` | `POST /api/runtime/preview` 当前场景既无 `runtime` 块，也无实体 `motion` 或 `animator`（`reason: "scene has no runtime, motion or animation"`；不渲染、不写日志、不改状态） |
+| 422 | `E_NO_RUNTIME` | `POST /api/runtime/preview` 当前场景既无 `runtime` 块，也无实体 `motion` / `animator` / `telemetry` / `bindings`（`reason: "scene has no runtime, motion, animation or telemetry"`；不渲染、不写日志、不改状态） |
 | 500 | `E_RUNTIME_RENDER` | 预览序列渲染失败：子进程非 0 退出/超时（180 s 杀子进程）/帧缺失或为空；`error` 为截断摘要、`detail` 为截断 stderr；scene/rev/gen/undo/cp 不变，旧帧已清、`dirty=true` |
 | 500 | `E_ASSET_MISSING` | 静态白名单文件缺失 |
 | 500 | `E_RENDER` / `E_IMAGE_DIFF` | 渲染子进程/差异计算失败（**提交前失败，状态不变**） |
@@ -665,8 +671,8 @@ revision/generation；模型乱写的 `expected_revision`/`expected_generation` 
 
 | 字段 | 含义 |
 | --- | --- |
-| `available` | `scene.supports_runtime_preview()`：场景有 `runtime` 块**或**任一实体有 `motion` / `animator` |
-| `reason` | `available=false` 时为字符串 `"scene has no runtime, motion or animation"`；可用时 `null` |
+| `available` | `scene.supports_runtime_preview()`：场景有 `runtime` 块**或**任一实体有 `motion` / `animator`，**或**存在 `telemetry` / `bindings` |
+| `reason` | `available=false` 时为字符串 `"scene has no runtime, motion, animation or telemetry"`；可用时 `null` |
 | `scene_revision` / `scene_generation` | 当前 store 的 revision / generation |
 | `fps` / `duration_s` / `loop` | 来自 `scene.runtime_settings()`（缺省 8 / 2.0 / true；`duration_s` 用 f32 短表示 JSON 数字，`2.0` 可能输出 `2`） |
 | `frame_count` | `runtime_settings().frame_count()` = `ceil(duration_s * fps).max(2)`（1..=4 s × 1..=12 fps → 2..=48 帧；orbit-showcase 16） |
