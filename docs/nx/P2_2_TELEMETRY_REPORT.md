@@ -94,6 +94,8 @@
     Settings 计数、scrub → frame 10 / t 1.00 s、20 帧烘焙、峰值 frame ≠ frame 0、无 JS 错误/console error；
   - 回归重跑：model **18/18**、material texture **23/23**、animation **13/13**、legacy Studio **58/58**。
 - **Node mock smoke**：**332/332**；`node --check` 通过；无残留测试服务进程。
+- **GitHub Actions `nx-ci`**：push 后的 run `50515321621`（commit `8a31efd`）**5/5 jobs success**
+  （Studio mock smoke 332、Bevy integration crates、wasm32 check、core tests Ubuntu + Windows）。
 
 ## 6. 限制 / 后续
 
