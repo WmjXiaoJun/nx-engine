@@ -67,6 +67,7 @@ scene JSON / PNG files / preview frames
 | `nx_select_model` | `POST /api/model` | `{id}`; ready models only |
 | `nx_get_diagnostics` | `GET /api/diagnostics` | |
 | `nx_get_usage` | `GET /api/usage` | |
+| `nx_list_assets` | `GET /api/assets` | P2-4 addition: read-only asset inventory (300 assets / 30 NX-first) |
 
 No arbitrary URL fetch, file upload/delete, shell/command execution, or
 credentials. Only scene command batches through Studio can mutate the scene.
@@ -108,8 +109,8 @@ credentials. Only scene command batches through Studio can mutate the scene.
 
 ## 6. Limits / next slice
 
-- No asset-library tools yet; the plan's P0-C adds `GET /api/assets` + asset
-  browser UI, then `nx_list_assets` etc. (reusing the same endpoint).
+- P2-4 added `nx_list_assets` alongside the asset browser UI; uploads/shared
+  library and dedicated insert/replace helpers are still next.
 - No viewport picking / gizmo / play-input query tools; runtime is still baked.
 - No resource subscriptions or progress notifications; `nx_runtime_preview` is
   a single blocking call.

@@ -12,7 +12,7 @@
   const PROMPT_MAX = 2000;
   const EXAMPLE_PROMPT = '把主光调暖一点，地面也跟着偏暖；把红方块改名为 Ember Cube。';
   const VIEW_KEYS = ['before', 'after', 'diff'];
-  const SCENE_TABS = ['entities', 'materials', 'settings'];
+const SCENE_TABS = ['entities', 'materials', 'settings', 'assets'];
   const ENTITY_TYPES = ['mesh', 'light', 'camera'];
   const PRIMITIVES = ['cube', 'sphere', 'plane', 'cylinder', 'cone', 'torus', 'capsule'];
   const ID_RE = /^[A-Za-z_][A-Za-z0-9_-]{0,63}$/;
@@ -156,6 +156,12 @@
     sceneFormDirty: false,
     sceneError: null, // { message, code, hint } | null
     sceneConfirmDelete: null,
+    // P2-4 asset browser: lazy GET /api/assets; filters are client-side.
+    assetsData: null,
+    assetsAux: 'pending', // pending | ready | unavailable
+    assetsBusy: false,
+    assetsFilter: { query: '', kind: 'all', nxOnly: true },
+    assetsTextureSlot: 'base_color_texture',
   };
 
   // ── tiny DOM helpers (text-safe) ───────────────────────────────────────────
@@ -3978,6 +3984,9 @@
     const bloomNode = container.querySelector('[name="settings-bloom"]');
     const desiredBloom = bloomNode ? Boolean(bloomNode.checked) : settings.bloom === true;
     const bloomChanged = desiredBloom !== (settings.bloom === true);
+    const cinematicNode = container.querySelector('[name="settings-cinematic"]');
+    const desiredCinematic = cinematicNode ? Boolean(cinematicNode.checked) : settings.cinematic === true;
+    const cinematicChanged = desiredCinematic !== (settings.cinematic === true);
     const widthChanged = width !== (settings.width ?? 0);
     const heightChanged = height !== (settings.height ?? 0);
     const activeChanged = desiredActive !== baseActive;
@@ -3986,13 +3995,21 @@
       ops.push({
         op: 'set',
         path: 'settings',
-        value: { ...settings, width, height, active_camera: desiredActive, ...(bloomNode ? { bloom: desiredBloom } : {}) },
+        value: {
+          ...settings,
+          width,
+          height,
+          active_camera: desiredActive,
+          ...(bloomNode ? { bloom: desiredBloom } : {}),
+          ...(cinematicNode ? { cinematic: desiredCinematic } : {}),
+        },
       });
     } else {
       if (widthChanged) ops.push({ op: 'set', path: 'settings.width', value: width });
       if (heightChanged) ops.push({ op: 'set', path: 'settings.height', value: height });
       if (activeChanged) ops.push({ op: 'set', path: 'settings.active_camera', value: desiredActive });
       if (bloomChanged) ops.push({ op: 'set', path: 'settings.bloom', value: desiredBloom });
+      if (cinematicChanged) ops.push({ op: 'set', path: 'settings.cinematic', value: desiredCinematic });
     }
 
     // P2-1 runtime block: always submit the whole object (`set runtime`) or null
@@ -4801,6 +4818,8 @@
     const bindingCount = Object.keys(scene.bindings ?? {}).length;
     const bloomBox = el('input', { type: 'checkbox', name: 'settings-bloom', id: 'settings-bloom' });
     bloomBox.checked = settings.bloom === true;
+    const cinematicBox = el('input', { type: 'checkbox', name: 'settings-cinematic', id: 'settings-cinematic' });
+    cinematicBox.checked = settings.cinematic === true;
     const runtimeEnabledBox = el('input', {
       type: 'checkbox',
       name: 'settings-runtime-enabled',
@@ -4846,6 +4865,7 @@
             ),
           ),
           el('label', { class: 'field-inline' }, bloomBox, el('span', { text: 'HDR + Bloom（自发光泛光；settings.bloom）' })),
+          el('label', { class: 'field-inline' }, cinematicBox, el('span', { text: 'Cinematic（SSR + SSAO + IBL + 体积雾 + FXAA；settings.cinematic）' })),
         ),
         el(
           'div',
@@ -4900,6 +4920,280 @@
     );
   }
 
+  // ── P2-4 asset browser (read-only /api/assets + /api/asset-file) ──────────
+
+  async function refreshAssetsQuiet(force = false) {
+    if (state.assetsBusy) return false;
+    if (!force && state.assetsAux === 'ready' && state.assetsData) return true;
+    state.assetsBusy = true;
+    state.lastAssetsError = null;
+    if (state.sceneTab === 'assets') renderScenePanel(true);
+    try {
+      const payload = await api('GET', '/api/assets');
+      if (!isPlainObject(payload) || !Array.isArray(payload.assets)) {
+        throw new ApiError('/api/assets 响应缺少 assets 数组', {
+          status: 200,
+          code: 'E_BAD_RESPONSE',
+          hint: '需要运行包含资产浏览器端点的 nx-studio-server。',
+        });
+      }
+      state.assetsData = payload;
+      state.assetsAux = 'ready';
+      return true;
+    } catch (error) {
+      if (error instanceof ApiError && error.status === 0) state.connected = false;
+      state.assetsData = null;
+      state.assetsAux = 'unavailable';
+      state.lastAssetsError =
+        error instanceof ApiError
+          ? { message: error.message, code: error.code, hint: error.hint }
+          : { message: String(error?.message || error), code: 'E_ASSETS', hint: '' };
+      return false;
+    } finally {
+      state.assetsBusy = false;
+      if (state.sceneTab === 'assets') renderScenePanel(true);
+    }
+  }
+
+  function formatBytes(bytes) {
+    if (!Number.isFinite(bytes)) return '? B';
+    if (bytes >= 1024 * 1024) return `${(bytes / (1024 * 1024)).toFixed(2)} MB`;
+    if (bytes >= 1024) return `${(bytes / 1024).toFixed(1)} KB`;
+    return `${bytes} B`;
+  }
+
+  function buildSceneAssetsTab() {
+    const data = state.assetsData;
+    if (state.assetsAux === 'unavailable' || (!data && state.lastAssetsError)) {
+      const error = state.lastAssetsError || { message: '资产列表不可用', hint: '' };
+      return el(
+        'div',
+        { class: 'scene-tab-panel', id: 'scene-tab-assets' },
+        el('p', { class: 'scene-hint warn', text: `资产浏览器不可用：${error.message}` }),
+        error.hint ? el('p', { class: 'field-note', text: error.hint }) : null,
+        el(
+          'button',
+          { type: 'button', class: 'btn btn-sm', onclick: () => refreshAssetsQuiet(true) },
+          state.assetsBusy ? '正在读取…' : '重试 GET /api/assets',
+        ),
+      );
+    }
+    if (!data) {
+      return el(
+        'div',
+        { class: 'scene-tab-panel', id: 'scene-tab-assets' },
+        el('p', { class: 'scene-hint', text: '正在读取 /api/assets…' }),
+      );
+    }
+    const counts = data.counts ?? {};
+    const assets = Array.isArray(data.assets) ? data.assets : [];
+    const scene = sceneData();
+    const entityId = state.sceneSelection.entityId;
+    const materialId = state.sceneSelection.materialId;
+    const listNode = el('div', { class: 'asset-list', id: 'asset-list' });
+    const countNode = el('p', { class: 'field-note', id: 'asset-count' });
+
+    const applyFilters = () => {
+      const query = state.assetsFilter.query.trim().toLowerCase();
+      const kind = state.assetsFilter.kind;
+      const filtered = assets.filter((asset) => {
+        if (kind !== 'all' && asset.kind !== kind) return false;
+        if (state.assetsFilter.nxOnly && !asset.is_nx) return false;
+        if (query && !String(asset.path || '').toLowerCase().includes(query)) return false;
+        return true;
+      });
+      countNode.textContent = `${filtered.length} / ${assets.length} 个资产 · 模型 ${counts.models ?? 0} · 贴图 ${counts.textures ?? 0} · 只读索引，写入场景仍走 apply 事务`;
+      listNode.replaceChildren();
+      if (filtered.length === 0) {
+        listNode.append(el('p', { class: 'scene-empty', text: '没有匹配的资产；清空搜索或取消“仅 NX 资产”。' }));
+        return;
+      }
+      const shown = filtered.slice(0, 120);
+      for (const asset of shown) {
+        const isTexture = asset.kind === 'texture';
+        const thumb = isTexture
+          ? el('img', {
+              class: 'asset-thumb',
+              src: `/api/asset-file?path=${encodeURIComponent(asset.path)}`,
+              alt: asset.file_name || asset.path,
+              loading: 'lazy',
+              width: '112',
+              height: '72',
+            })
+          : el('div', { class: 'asset-thumb asset-thumb-model' }, el('span', { text: 'GLB' }));
+        const meta = [];
+        if (asset.width && asset.height) meta.push(`${asset.width}×${asset.height}`);
+        if (asset.kind === 'model' && Number.isFinite(asset.nodes)) meta.push(`${asset.nodes} nodes · ${asset.meshes} meshes`);
+        meta.push(formatBytes(asset.bytes));
+        const actions = el('div', { class: 'asset-actions' });
+        if (isTexture) {
+          const slotSelect = selectNode(
+            { class: 'asset-slot', 'aria-label': `贴图槽（${asset.file_name}）` },
+            [
+              { value: 'base_color_texture', label: 'base_color' },
+              { value: 'emissive_texture', label: 'emissive' },
+              { value: 'normal_texture', label: 'normal' },
+              { value: 'metallic_roughness_texture', label: 'metal/rough' },
+              { value: 'occlusion_texture', label: 'occlusion' },
+            ],
+            state.assetsTextureSlot,
+          );
+          slotSelect.addEventListener('change', () => {
+            state.assetsTextureSlot = slotSelect.value;
+          });
+          const applyTexture = el(
+            'button',
+            {
+              type: 'button',
+              class: 'btn btn-sm asset-apply-btn',
+              disabled: !materialId || Boolean(state.busy) || Boolean(state.pending),
+              title: materialId
+                ? `把贴图写入 materials.${materialId}.${state.assetsTextureSlot}`
+                : '先在“材质”页签选择一个材质',
+              onclick: () => {
+                if (!materialId) return;
+                const slot = slotSelect.value;
+                state.assetsTextureSlot = slot;
+                void applySceneOps(
+                  [{ op: 'set', path: `materials.${materialId}.${slot}`, value: asset.path }],
+                  {
+                    source: 'edit',
+                    selectTab: 'assets',
+                    selectMaterialId: materialId,
+                    successMessage: `已把 ${asset.file_name} 应用到材质 ${materialId}.${slot}`,
+                  },
+                );
+              },
+            },
+            `应用到 ${materialId || '（未选材质）'}`,
+          );
+          actions.append(slotSelect, applyTexture);
+        } else {
+          const applyModel = el(
+            'button',
+            {
+              type: 'button',
+              class: 'btn btn-sm asset-apply-btn',
+              disabled: !entityId || Boolean(state.busy) || Boolean(state.pending),
+              title: entityId ? `把模型写入 entities.${entityId}.model` : '先在“实体”页签选择一个实体',
+              onclick: () => {
+                if (!entityId) return;
+                void applySceneOps(
+                  [{ op: 'set', path: `entities.${entityId}.model`, value: { path: asset.path, cast_shadow: true } }],
+                  {
+                    source: 'edit',
+                    selectTab: 'assets',
+                    selectEntityId: entityId,
+                    successMessage: `已把模型 ${asset.file_name} 应用到实体 ${entityId}`,
+                  },
+                );
+              },
+            },
+            `设为 ${entityId || '（未选实体）'} 的模型`,
+          );
+          actions.append(applyModel);
+        }
+        actions.append(
+          el(
+            'button',
+            {
+              type: 'button',
+              class: 'btn btn-sm btn-ghost asset-copy-btn',
+              title: '复制场景引用路径',
+              onclick: () => {
+                if (navigator.clipboard?.writeText) {
+                  void navigator.clipboard.writeText(asset.path);
+                  appendSystem('info', `已复制资产路径：${asset.path}`);
+                }
+              },
+            },
+            '复制路径',
+          ),
+        );
+        listNode.append(
+          el(
+            'div',
+            { class: 'asset-card', 'data-asset-path': asset.path, 'data-asset-kind': asset.kind },
+            thumb,
+            el(
+              'div',
+              { class: 'asset-info' },
+              el('div', { class: 'asset-name', text: asset.file_name || asset.path, title: asset.path }),
+              el('div', { class: 'asset-path mono', text: asset.path, title: asset.path }),
+              el('div', { class: 'asset-meta', text: meta.join(' · ') }),
+              actions,
+            ),
+          ),
+        );
+      }
+      if (filtered.length > shown.length) {
+        listNode.append(el('p', { class: 'field-note', text: `仅显示前 ${shown.length} 个，请用搜索缩小范围。` }));
+      }
+    };
+
+    const search = el('input', {
+      type: 'search',
+      class: 'asset-search',
+      id: 'asset-search',
+      placeholder: '搜索资产路径 / 文件名…',
+      'aria-label': '搜索资产',
+      value: state.assetsFilter.query,
+    });
+    search.addEventListener('input', () => {
+      state.assetsFilter.query = search.value;
+      applyFilters();
+    });
+    const kindSelect = selectNode(
+      { name: 'asset-kind', id: 'asset-kind', 'aria-label': '资产种类' },
+      [
+        { value: 'all', label: '全部种类' },
+        { value: 'model', label: '模型 GLB/glTF' },
+        { value: 'texture', label: '贴图 PNG/JPEG' },
+      ],
+      state.assetsFilter.kind,
+    );
+    kindSelect.addEventListener('change', () => {
+      state.assetsFilter.kind = kindSelect.value;
+      applyFilters();
+    });
+    const nxBox = el('input', { type: 'checkbox', name: 'asset-nx-only', id: 'asset-nx-only' });
+    nxBox.checked = state.assetsFilter.nxOnly;
+    nxBox.addEventListener('change', () => {
+      state.assetsFilter.nxOnly = nxBox.checked;
+      applyFilters();
+    });
+    const refreshBtn = el(
+      'button',
+      {
+        type: 'button',
+        class: 'btn btn-sm',
+        title: '重新读取 /api/assets',
+        onclick: () => refreshAssetsQuiet(true),
+      },
+      state.assetsBusy ? '读取中…' : '刷新资产',
+    );
+    const tab = el(
+      'div',
+      { class: 'scene-tab-panel', id: 'scene-tab-assets' },
+      el(
+        'div',
+        { class: 'asset-toolbar' },
+        search,
+        kindSelect,
+        el('label', { class: 'field-inline asset-nx-toggle' }, nxBox, el('span', { text: '仅 NX 资产' })),
+        refreshBtn,
+      ),
+      countNode,
+      el('p', {
+        class: 'field-note',
+        text: '资产浏览器只读 listing；点击“应用”会以 set 操作走 Studio 的 revision/generation CAS（可撤销）。模型/贴图写入后自动渲染 After。',
+      }),
+      listNode,
+    );
+    applyFilters();
+    return tab;
+  }
+
   function renderScenePanel(force = false) {
     if (!els.sceneBody) return;
     if (state.sceneFormDirty && !force) {
@@ -4937,7 +5231,8 @@
     }
 
     ensureSceneSelection();
-    if (state.sceneTab === 'materials') body.append(buildSceneMaterialsTab());
+    if (state.sceneTab === 'assets') body.append(buildSceneAssetsTab());
+    else if (state.sceneTab === 'materials') body.append(buildSceneMaterialsTab());
     else if (state.sceneTab === 'settings') body.append(buildSceneSettingsTab());
     else body.append(buildSceneEntitiesTab());
 
@@ -5117,6 +5412,9 @@
     state.sceneError = null;
     state.sceneConfirmDelete = null;
     state.sceneFormDirty = false;
+    if (tab === 'assets' && state.assetsAux !== 'ready' && !state.assetsBusy) {
+      void refreshAssetsQuiet();
+    }
     renderScenePanel(true);
   }
 

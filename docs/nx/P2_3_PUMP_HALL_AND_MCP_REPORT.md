@@ -1,5 +1,12 @@
 # P2-3 Report — Indoor Pump-Hall flagship, optional HDR/Bloom, and the `nx-mcp` agent bridge
 
+> **Superseded in part by P2-4:** the hall scene now enables `settings.cinematic`
+> (SSR/SSAO/IBL/volumetric fog/DOF/lens), has **25 entities / 13 materials /
+> 2 overlays**, shows telemetry-driven live HUD text, and its static vs frame 0
+> is no longer byte-identical because SSR sampling is stochastic (1.94% px at
+> threshold 8). The 21-entity/12-material counts and metrics below are the P2-3
+> baseline. See `P2_4_PHOTO_CINEMATIC_AND_ASSET_BROWSER_REPORT.md` and RFC 0015.
+
 - Date: 2026-12-20
 - Scope: Talos Engine study + plan; Opt-in `settings.bloom`; new indoor pump-hall
   demo (22 textures, 592-node GLB, 21 entities); new `nx-mcp` MCP server (14

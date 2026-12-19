@@ -144,6 +144,12 @@ pub struct Scene {
     /// binding id. Empty by default and omitted when empty.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub bindings: BTreeMap<String, TelemetryBinding>,
+    /// Optional render-time text overlays driven by telemetry channels
+    /// (RFC-0015): drawn onto the rendered PNG by the renderer, so HUD numbers
+    /// can change per runtime frame without regenerating art textures.
+    /// Empty by default and omitted when empty.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub overlays: BTreeMap<String, TextOverlay>,
     #[serde(default)]
     pub entities: BTreeMap<String, Entity>,
     #[serde(default)]
@@ -160,6 +166,7 @@ impl Default for Scene {
             animations: BTreeMap::new(),
             telemetry: BTreeMap::new(),
             bindings: BTreeMap::new(),
+            overlays: BTreeMap::new(),
             entities: BTreeMap::new(),
             materials: BTreeMap::new(),
         }
@@ -187,6 +194,8 @@ struct SceneMirror {
     #[serde(default)]
     bindings: BTreeMap<String, TelemetryBinding>,
     #[serde(default)]
+    overlays: BTreeMap<String, TextOverlay>,
+    #[serde(default)]
     entities: BTreeMap<String, Entity>,
     #[serde(default)]
     materials: BTreeMap<String, Material>,
@@ -202,6 +211,7 @@ impl From<SceneMirror> for Scene {
             animations,
             telemetry,
             bindings,
+            overlays,
             entities,
             materials,
         } = mirror;
@@ -213,6 +223,7 @@ impl From<SceneMirror> for Scene {
             animations,
             telemetry,
             bindings,
+            overlays,
             entities,
             materials,
         }
@@ -1102,6 +1113,146 @@ impl Scene {
             }
         }
 
+        for (overlay_id, overlay) in &self.overlays {
+            let path = format!("overlays.{overlay_id}");
+            if !is_valid_id(overlay_id) {
+                errors.push(
+                    SceneError::new(
+                        error_code::ID,
+                        format!("invalid overlay id '{overlay_id}'"),
+                    )
+                    .with_path(path.clone()),
+                );
+            }
+            if !self.telemetry.contains_key(&overlay.channel) {
+                errors.push(
+                    SceneError::new(
+                        error_code::TELEMETRY,
+                        format!(
+                            "overlay '{overlay_id}' references unknown telemetry channel '{}'",
+                            overlay.channel
+                        ),
+                    )
+                    .with_path(format!("{path}.channel"))
+                    .with_hint(format!(
+                        "add telemetry.{} or point overlays.{overlay_id}.channel at an existing channel",
+                        overlay.channel
+                    )),
+                );
+            }
+            if !overlay.format.contains("{value") {
+                errors.push(
+                    SceneError::new(
+                        error_code::TELEMETRY,
+                        format!(
+                            "overlay '{overlay_id}' format must contain a {{value}} or {{value:.N}} placeholder"
+                        ),
+                    )
+                    .with_path(format!("{path}.format")),
+                );
+            }
+            if !overlay.world_height.is_finite()
+                || overlay.world_height <= 0.0
+                || overlay.world_height > 10.0
+            {
+                errors.push(
+                    SceneError::new(
+                        error_code::TELEMETRY,
+                        "overlay world_height must be finite and in (0, 10]",
+                    )
+                    .with_path(format!("{path}.world_height")),
+                );
+            }
+            if overlay.position.iter().any(|value| !value.is_finite()) {
+                errors.push(
+                    SceneError::new(
+                        error_code::TELEMETRY,
+                        "overlay position components must be finite",
+                    )
+                    .with_path(format!("{path}.position")),
+                );
+            }
+            if overlay
+                .rotation_euler_deg
+                .iter()
+                .any(|value| !value.is_finite())
+            {
+                errors.push(
+                    SceneError::new(
+                        error_code::TELEMETRY,
+                        "overlay rotation_euler_deg components must be finite",
+                    )
+                    .with_path(format!("{path}.rotation_euler_deg")),
+                );
+            }
+            if overlay
+                .color
+                .iter()
+                .any(|value| !value.is_finite() || *value < 0.0 || *value > 1.0)
+            {
+                errors.push(
+                    SceneError::new(
+                        error_code::TELEMETRY,
+                        "overlay color components must be finite and in [0, 1]",
+                    )
+                    .with_path(format!("{path}.color")),
+                );
+            }
+            if let Some(color) = overlay.alert_color {
+                if color
+                    .iter()
+                    .any(|value| !value.is_finite() || *value < 0.0 || *value > 1.0)
+                {
+                    errors.push(
+                        SceneError::new(
+                            error_code::TELEMETRY,
+                            "overlay alert_color components must be finite and in [0, 1]",
+                        )
+                        .with_path(format!("{path}.alert_color")),
+                    );
+                }
+            }
+            if let Some(value) = overlay.alert_above {
+                if !value.is_finite() {
+                    errors.push(
+                        SceneError::new(
+                            error_code::TELEMETRY,
+                            "overlay alert_above must be finite",
+                        )
+                        .with_path(format!("{path}.alert_above")),
+                    );
+                }
+            }
+            if let Some(erase) = overlay.erase {
+                if erase
+                    .iter()
+                    .any(|value| !value.is_finite() || *value <= 0.0)
+                {
+                    errors.push(
+                        SceneError::new(
+                            error_code::TELEMETRY,
+                            "overlay erase must be two positive finite widths [width, height]",
+                        )
+                        .with_path(format!("{path}.erase")),
+                    );
+                }
+            }
+            if let Some(background) = overlay.background {
+                if background
+                    .iter()
+                    .any(|value| !value.is_finite() || *value < 0.0 || *value > 1.0)
+                {
+                    errors.push(
+                        SceneError::new(
+                            error_code::TELEMETRY,
+                            "overlay background components must be finite and in [0, 1]",
+                        )
+                        .with_path(format!("{path}.background")),
+                    );
+                }
+            }
+        }
+
         for (material_id, material) in &self.materials {
             if !is_valid_id(material_id) {
                 errors.push(
@@ -1536,6 +1687,11 @@ pub struct RenderSettings {
     /// windows, signal lamps). Default false; old scenes render unchanged.
     #[serde(default, skip_serializing_if = "is_false")]
     pub bloom: bool,
+    /// Opt-in cinematic/photo stack: deferred screen-space reflections, SSAO,
+    /// procedural image-based lighting, volumetric fog, FXAA and the HDR/Bloom
+    /// path. Default false; old scenes keep the forward/Linear path.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub cinematic: bool,
 }
 
 impl Default for RenderSettings {
@@ -1543,12 +1699,13 @@ impl Default for RenderSettings {
         Self {
             width: default_width(),
             height: default_height(),
-            clear_color: default_clear_color(),
-            active_camera: None,
-            bloom: false,
+                clear_color: default_clear_color(),
+                active_camera: None,
+                bloom: false,
+                cinematic: false,
+            }
         }
     }
-}
 
 /// Runtime preview configuration (baked frames sampled at `fps` for
 /// `duration_s` seconds, looping when `loop` is true).
@@ -2020,6 +2177,51 @@ pub struct TelemetryBinding {
     pub to: Vec<f32>,
 }
 
+fn default_overlay_world_height() -> f32 {
+    0.1
+}
+
+fn default_overlay_color() -> [f32; 3] {
+    [0.86, 0.96, 1.0]
+}
+
+/// A world-anchored text label drawn by the renderer from a telemetry channel
+/// (RFC-0015).
+///
+/// `format` contains a `{value}` or `{value:.N}` placeholder, e.g.
+/// `"{value:.0} C"`. `position` is the label centre in world space, with the
+/// plane rotated by `rotation_euler_deg` (YXZ, like entity transforms); in the
+/// pump-hall demo this matches the facing direction of each HUD card.
+/// `world_height` is the glyph height in world metres. When `erase` is set,
+/// the rectangle (width, height in world metres, centred on `position`) is
+/// filled with `background` first so a new value can replace painted art on a
+/// HUD texture. `alert_color` is used when the sampled channel value is at or
+/// above `alert_above` (if both are set).
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct TextOverlay {
+    /// Id of an existing `telemetry` channel.
+    pub channel: String,
+    /// Template containing `{value}` or `{value:.N}`.
+    pub format: String,
+    #[serde(default)]
+    pub position: [f32; 3],
+    #[serde(default)]
+    pub rotation_euler_deg: [f32; 3],
+    #[serde(default = "default_overlay_world_height")]
+    pub world_height: f32,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub erase: Option<[f32; 2]>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub background: Option<[f32; 3]>,
+    #[serde(default = "default_overlay_color")]
+    pub color: [f32; 3],
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub alert_color: Option<[f32; 3]>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub alert_above: Option<f32>,
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
 #[serde(deny_unknown_fields)]
 pub struct Entity {
@@ -2304,6 +2506,20 @@ pub struct Material {
     /// `emissive` factor emits no light).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub emissive_texture: Option<String>,
+    /// Optional alpha mode: `opaque` (default) or `blend`. With `blend`,
+    /// `base_color[3]` and the base-colour texture alpha act as coverage;
+    /// transparent surfaces render in the forward pass after opaque geometry
+    /// (RFC-0015). Useful for glass, holograms and veils.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub alpha_mode: Option<AlphaModeSetting>,
+}
+
+/// Scene-material alpha mode (RFC-0015); deliberately small: opaque or blend.
+#[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum AlphaModeSetting {
+    Opaque,
+    Blend,
 }
 
 impl Default for Material {
@@ -2320,6 +2536,7 @@ impl Default for Material {
             normal_texture: None,
             occlusion_texture: None,
             emissive_texture: None,
+            alpha_mode: None,
         }
     }
 }

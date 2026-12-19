@@ -18,6 +18,7 @@
 
 use std::io::{ErrorKind, Read, Write};
 use std::net::{Ipv4Addr, SocketAddr, TcpListener, TcpStream};
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 
@@ -438,6 +439,14 @@ fn route_api(req: &HttpRequest, shared: &Shared) -> Result<HttpResponse, StudioE
             require_method(method, "POST")?;
             handle_model(req, shared)
         }
+        "/api/assets" => {
+            require_method(method, "GET")?;
+            Ok(handle_assets(shared))
+        }
+        "/api/asset-file" => {
+            require_method(method, "GET")?;
+            handle_asset_file(req, shared)
+        }
         _ => Err(StudioError::not_found(format!("未知 API 路由：{method} {path}")).hint(API_ENDPOINTS_HINT)),
     }
 }
@@ -693,6 +702,208 @@ fn route_preview_frame(req: &HttpRequest, shared: &Shared) -> Result<HttpRespons
         _ => Err(StudioError::not_found(format!("预览帧文件缺失：{name}（请重新 POST /api/runtime/preview）"))
             .hint("GET /api/runtime 查看 dirty/rendered；预览帧不持久化，重启或场景变更后需重新生成。")),
     }
+}
+
+// ── P2-4 asset browser: read-only index + image/file bytes ─────────────────
+
+/// `GET /api/assets`: read-only inventory of `assets/**` models and textures.
+/// Paths are engine-root-relative (`assets/...`), exactly what scene fields and
+/// the material texture inputs expect. No file contents are returned here;
+/// textures are served on demand by `/api/asset-file?path=...`.
+fn handle_assets(shared: &Shared) -> HttpResponse {
+    let root = shared.config.engine_root.clone();
+    let assets_dir = root.join("assets");
+    let mut assets: Vec<Value> = Vec::new();
+    collect_asset_entries(&root, &assets_dir, &mut assets, 0);
+    // Show NX-owned assets first, then alphabetical.
+    assets.sort_by(|a, b| {
+        let a_nx = a["is_nx"].as_bool().unwrap_or(false);
+        let b_nx = b["is_nx"].as_bool().unwrap_or(false);
+        b_nx.cmp(&a_nx)
+            .then_with(|| a["path"].as_str().cmp(&b["path"].as_str()))
+    });
+    let models = assets
+        .iter()
+        .filter(|item| item["kind"] == "model")
+        .count();
+    let textures = assets
+        .iter()
+        .filter(|item| item["kind"] == "texture")
+        .count();
+    let payload = json!({
+        "root": "assets",
+        "counts": {"models": models, "textures": textures, "total": assets.len()},
+        "assets": assets,
+    });
+    HttpResponse::json(200, &payload)
+}
+
+fn collect_asset_entries(root: &Path, dir: &Path, out: &mut Vec<Value>, depth: u8) {
+    if depth > 16 || out.len() >= 2000 {
+        return;
+    }
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let path = entry.path();
+        let Ok(file_type) = entry.file_type() else {
+            continue;
+        };
+        if file_type.is_dir() {
+            collect_asset_entries(root, &path, out, depth + 1);
+            continue;
+        }
+        if !file_type.is_file() {
+            continue;
+        }
+        let extension = path
+            .extension()
+            .and_then(|value| value.to_str())
+            .unwrap_or("")
+            .to_ascii_lowercase();
+        let kind = match extension.as_str() {
+            "glb" | "gltf" => "model",
+            "png" | "jpg" | "jpeg" | "webp" => "texture",
+            _ => continue,
+        };
+        let Ok(relative) = path.strip_prefix(root) else {
+            continue;
+        };
+        let relative = relative.to_string_lossy().replace('\\', "/");
+        let bytes = entry.metadata().map(|meta| meta.len()).unwrap_or(0);
+        let mut item = json!({
+            "path": relative,
+            "kind": kind,
+            "bytes": bytes,
+            "is_nx": relative.contains("/nx/"),
+            "file_name": path.file_name().and_then(|value| value.to_str()).unwrap_or(""),
+        });
+        if kind == "texture" {
+            if let Ok((width, height)) = image::image_dimensions(&path) {
+                item["width"] = json!(width);
+                item["height"] = json!(height);
+            }
+        } else if let Some((nodes, meshes, materials)) = model_counts(&path, &extension) {
+            item["nodes"] = json!(nodes);
+            item["meshes"] = json!(meshes);
+            item["materials"] = json!(materials);
+        }
+        out.push(item);
+    }
+}
+
+fn model_counts(path: &Path, extension: &str) -> Option<(usize, usize, usize)> {
+    let bytes = std::fs::read(path).ok()?;
+    let json: Value = if extension == "gltf" {
+        serde_json::from_slice(&bytes).ok()?
+    } else {
+        if bytes.len() < 20 || &bytes[0..4] != b"glTF" {
+            return None;
+        }
+        let json_len = u32::from_le_bytes(bytes[12..16].try_into().ok()?) as usize;
+        let end = 20usize.checked_add(json_len)?;
+        if end > bytes.len() || &bytes[16..20] != b"JSON" {
+            return None;
+        }
+        serde_json::from_slice(&bytes[20..end]).ok()?
+    };
+    Some((
+        json.get("nodes").and_then(Value::as_array).map_or(0, Vec::len),
+        json.get("meshes").and_then(Value::as_array).map_or(0, Vec::len),
+        json.get("materials").and_then(Value::as_array).map_or(0, Vec::len),
+    ))
+}
+
+fn query_param(query: &str, name: &str) -> Option<String> {
+    for pair in query.split('&') {
+        let Some((key, value)) = pair.split_once('=') else {
+            continue;
+        };
+        if key == name {
+            return Some(value.to_string());
+        }
+    }
+    None
+}
+
+fn percent_decode(input: &str) -> Option<String> {
+    let bytes = input.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut index = 0;
+    while index < bytes.len() {
+        match bytes[index] {
+            b'%' => {
+                let high = *bytes.get(index + 1)?;
+                let low = *bytes.get(index + 2)?;
+                let hex = |byte: u8| -> Option<u8> {
+                    match byte {
+                        b'0'..=b'9' => Some(byte - b'0'),
+                        b'a'..=b'f' => Some(byte - b'a' + 10),
+                        b'A'..=b'F' => Some(byte - b'A' + 10),
+                        _ => None,
+                    }
+                };
+                out.push((hex(high)? << 4) | hex(low)?);
+                index += 3;
+            }
+            b'+' => {
+                out.push(b' ');
+                index += 1;
+            }
+            byte => {
+                out.push(byte);
+                index += 1;
+            }
+        }
+    }
+    String::from_utf8(out).ok()
+}
+
+/// `GET /api/asset-file?path=assets/...` — serve a texture (or other allowed
+/// asset) read-only. Only resolved paths under `<engine_root>/assets` are
+/// readable; `..`, absolute paths and other extensions are rejected.
+fn handle_asset_file(req: &HttpRequest, shared: &Shared) -> Result<HttpResponse, StudioError> {
+    let raw = query_param(&req.query, "path")
+        .ok_or_else(|| StudioError::bad_request("缺少查询参数 path").hint("/api/asset-file?path=assets/textures/..."))?;
+    let path_text = percent_decode(&raw)
+        .ok_or_else(|| StudioError::bad_request("path 不是合法的 URL 编码"))?;
+    let extension = PathBuf::from(&path_text)
+        .extension()
+        .and_then(|value| value.to_str())
+        .unwrap_or("")
+        .to_ascii_lowercase();
+    let content_type = match extension.as_str() {
+        "png" => Some("image/png"),
+        "jpg" | "jpeg" => Some("image/jpeg"),
+        "webp" => Some("image/webp"),
+        "glb" | "gltf" => Some("model/gltf-binary"),
+        _ => None,
+    };
+    let Some(content_type) = content_type else {
+        return Err(StudioError::bad_request("不支持的资产类型（仅图片/glTF）").hint("path 例：assets/textures/nx/facility/hud_unit_a.png"));
+    };
+    if !path_text.starts_with("assets/")
+        || path_text
+            .split('/')
+            .any(|segment| segment.is_empty() || segment == "." || segment == "..")
+    {
+        return Err(StudioError::bad_request("path 必须是以 assets/ 开头的引擎相对路径"));
+    }
+    let root = shared.config.engine_root.clone();
+    let assets_root = std::fs::canonicalize(root.join("assets")).map_err(|error| {
+        StudioError::asset_missing(format!("assets 目录不可用：{error}"))
+    })?;
+    let full = root.join(&path_text);
+    let canonical = std::fs::canonicalize(&full).map_err(|error| {
+        StudioError::asset_missing(format!("找不到资产 {path_text}：{error}"))
+    })?;
+    if !canonical.starts_with(&assets_root) {
+        return Err(StudioError::bad_request("path 逃逸出 assets/ 目录"));
+    }
+    let bytes = std::fs::read(&canonical)
+        .map_err(|error| StudioError::asset_missing(format!("读取资产失败 {path_text}：{error}")))?;
+    Ok(HttpResponse::bytes(200, content_type, bytes, Vec::new()))
 }
 
 fn route_static(req: &HttpRequest, shared: &Shared) -> Result<HttpResponse, StudioError> {

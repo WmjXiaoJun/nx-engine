@@ -75,6 +75,7 @@ version `2025-06-18` (the client's requested version is echoed).
 | `nx_select_model` | `POST /api/model` `{id}` (ready models only; does not edit the scene). |
 | `nx_get_diagnostics` | `GET /api/diagnostics`. |
 | `nx_get_usage` | `GET /api/usage`. |
+| `nx_list_assets` | `GET /api/assets`: read-only inventory of `assets/**` models/textures (path, kind, bytes, dimensions or GLB node/mesh/material counts; NX assets first). Writing still goes through `nx_apply`. |
 
 There is deliberately **no** tool to delete files, upload, execute commands, or
 call arbitrary URLs. Writes are only scene command batches through Studio.
@@ -114,8 +115,9 @@ frame. During this iteration the full smoke passed against the real backend
 ## Limits / next slice
 
 - Loopback, single Studio session, no auth/TLS (use only on a local machine).
-- No asset-library tools yet. The plan's next slice adds `GET /api/assets` and
-  asset browser UI, then `nx_list_assets` / insert/replace tools.
+- `nx_list_assets` is read-only; asset uploads/shared library and dedicated
+  insert/replace helpers are still next (the Studio `资产` tab does insert via
+  `nx_apply`-equivalent set ops).
 - No 3D picking or transform gizmo; `ops` are scene commands, not mouse input.
 - Runtime is still baked preview frames, not a tick-by-tick play/query loop.
 - Studio HTTP has no streaming; long previews are bounded by a 240 s socket

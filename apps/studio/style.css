@@ -4146,3 +4146,123 @@ details.raw-details {
     max-width: none;
   }
 }
+
+/* P2-4 asset browser */
+.asset-toolbar {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  align-items: center;
+  margin: 10px 0 6px;
+}
+.asset-toolbar .asset-search {
+  flex: 1 1 160px;
+  min-width: 120px;
+  padding: 7px 9px;
+  border-radius: 7px;
+  border: 1px solid rgba(126, 210, 236, 0.28);
+  background: rgba(4, 16, 25, 0.8);
+  color: inherit;
+  font: inherit;
+}
+.asset-toolbar select {
+  padding: 6px 8px;
+  border-radius: 7px;
+  border: 1px solid rgba(126, 210, 236, 0.28);
+  background: rgba(4, 16, 25, 0.8);
+  color: inherit;
+  font: inherit;
+}
+.asset-nx-toggle {
+  font-size: 12px;
+  white-space: nowrap;
+}
+.asset-list {
+  display: flex;
+  flex-direction: column;
+  gap: 9px;
+  margin-top: 8px;
+}
+.asset-card {
+  display: flex;
+  gap: 10px;
+  align-items: stretch;
+  padding: 8px;
+  border: 1px solid rgba(96, 178, 204, 0.22);
+  border-radius: 9px;
+  background: rgba(5, 19, 29, 0.72);
+}
+.asset-thumb {
+  width: 112px;
+  height: 72px;
+  flex: 0 0 112px;
+  object-fit: cover;
+  border-radius: 6px;
+  border: 1px solid rgba(112, 196, 220, 0.28);
+  background: #06141e;
+}
+.asset-thumb-model {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  font-family: ui-monospace, SFMono-Regular, Consolas, monospace;
+  font-size: 17px;
+  letter-spacing: 0.12em;
+  color: #8fe6fb;
+  background:
+    linear-gradient(135deg, rgba(22, 79, 108, 0.55), rgba(4, 18, 28, 0.9));
+}
+.asset-info {
+  min-width: 0;
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+.asset-name {
+  font-size: 12.5px;
+  font-weight: 650;
+  color: var(--text, #e9f4f8);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.asset-path {
+  font-size: 10.5px;
+  line-height: 1.35;
+  color: #8fbdca;
+  overflow-wrap: anywhere;
+}
+.asset-meta {
+  font-size: 10.5px;
+  color: #7ea5b3;
+}
+.asset-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  align-items: center;
+  margin-top: 3px;
+}
+.asset-actions select {
+  padding: 4px 6px;
+  border-radius: 6px;
+  border: 1px solid rgba(126, 210, 236, 0.25);
+  background: rgba(4, 16, 25, 0.85);
+  color: inherit;
+  font-size: 11px;
+}
+.asset-apply-btn,
+.asset-copy-btn {
+  font-size: 11px !important;
+  padding: 4px 8px !important;
+}
+@media (max-width: 720px) {
+  .asset-card {
+    flex-direction: column;
+  }
+  .asset-thumb {
+    width: 100%;
+    height: 96px;
+  }
+}

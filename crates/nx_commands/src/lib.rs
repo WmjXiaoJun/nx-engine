@@ -555,6 +555,7 @@ fn field_spec(node: SchemaNode, field: &str, light_is_point: bool) -> Option<Fie
             "clear_color" => spec(Vec3, NotAllowed),
             "active_camera" => spec(Scalar, OptionalScalar),
             "bloom" => spec(Scalar, OptionalScalar),
+            "cinematic" => spec(Scalar, OptionalScalar),
             _ => None,
         },
         Runtime => match field {
@@ -638,6 +639,7 @@ fn field_spec(node: SchemaNode, field: &str, light_is_point: bool) -> Option<Fie
             | "normal_texture"
             | "occlusion_texture"
             | "emissive_texture" => spec(Scalar, OptionalScalar),
+            "alpha_mode" => spec(Scalar, OptionalScalar),
             _ => None,
         },
         Pattern => match field {

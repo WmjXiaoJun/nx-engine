@@ -34,12 +34,21 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use bevy::{
+    anti_alias::fxaa::Fxaa,
     app::SubApps,
     asset::RenderAssetUsages,
     camera::{Hdr, RenderTarget},
     core_pipeline::tonemapping::Tonemapping,
     image::{Image, ImageSampler},
-    post_process::bloom::Bloom,
+    light::{EnvironmentMapLight, FogVolume, VolumetricFog, VolumetricLight},
+    pbr::{
+        DefaultOpaqueRendererMethod, ScreenSpaceAmbientOcclusion, ScreenSpaceReflections,
+    },
+    post_process::{
+        bloom::Bloom,
+        dof::{DepthOfField, DepthOfFieldMode},
+        effect_stack::{ChromaticAberration, Vignette},
+    },
     prelude::*,
     render::{
         mesh::{Indices, PrimitiveTopology, UvChannel},
@@ -51,9 +60,11 @@ use bevy::{
     window::{ExitCondition, WindowPlugin},
 };
 use nx_scene::{
-    Entity as NxEntity, Light as NxLight, Material as NxMaterial, Pattern, PatternKind,
-    Primitive, Scene, TelemetryTarget, Transform as NxTransform,
+    AlphaModeSetting, Entity as NxEntity, Light as NxLight, Material as NxMaterial, Pattern,
+    PatternKind, Primitive, Scene, TelemetryTarget, Transform as NxTransform,
 };
+
+mod hud_overlay;
 
 /// Number of frames pumped before the first screenshot to let asset upload,
 /// pipeline compilation and lighting/shadows settle.
@@ -151,6 +162,7 @@ pub fn render_scene_to_png(scene: &Scene, out_path: impl AsRef<Path>) -> Result<
             out_path.display()
         ));
     }
+    hud_overlay::apply_telemetry_text_overlays(scene, 0.0, &out_path)?;
     Ok(WARMUP_FRAMES + extra_frames)
 }
 
@@ -317,6 +329,12 @@ fn build_headless_app(
     };
 
     let mut app = App::new();
+    if scene.settings.cinematic {
+        // Deferred rendering is required for screen-space reflections. The
+        // resource has to be inserted before PbrPlugin's init_resource so the
+        // default opaque method from `OpaqueRendererMethod::Auto` is deferred.
+        app.insert_resource(DefaultOpaqueRendererMethod::deferred());
+    }
     app.add_plugins(DefaultPlugins.set(window_plugin).set(render_plugin))
         .insert_resource(NxScene(scene.clone()))
         .insert_resource(NxBounds { width, height })
@@ -1011,7 +1029,9 @@ fn capture_sequence_frame(
         std::thread::sleep(Duration::from_millis(5));
     }
 
-    validate_png_file(path)
+    validate_png_file(path)?;
+    hud_overlay::apply_telemetry_text_overlays(scene, time_s, path)?;
+    Ok(())
 }
 
 /// `frame-000.png`, `frame-001.png`, … for `frame_count` samples.
@@ -1281,6 +1301,12 @@ fn spawn_nx_scene(
                         shadow_maps_enabled: true,
                         ..default()
                     });
+                    if scene.settings.cinematic {
+                        // Only directional lights cast volumetric shafts; the
+                        // hall key light gets a shadow map, so it can drive the
+                        // volumetric froxel pass.
+                        entity_commands.insert(VolumetricLight);
+                    }
                 }
                 NxLight::Point {
                     color,
@@ -1303,7 +1329,8 @@ fn spawn_nx_scene(
                 let aspect = camera
                     .aspect
                     .unwrap_or(bounds.width as f32 / bounds.height.max(1) as f32);
-                let tonemapping = if scene.settings.bloom {
+                let hdr_post = scene.settings.bloom || scene.settings.cinematic;
+                let tonemapping = if hdr_post {
                     Tonemapping::TonyMcMapface
                 } else {
                     Tonemapping::Linear
@@ -1320,7 +1347,7 @@ fn spawn_nx_scene(
                         ..default()
                     }),
                 ));
-                if scene.settings.bloom {
+                if hdr_post {
                     // HDR + bloom is opt-in per scene (`settings.bloom: true`);
                     // old scenes keep the exact P0/P1 linear camera path.
                     entity_commands.insert((
@@ -1332,8 +1359,84 @@ fn spawn_nx_scene(
                         },
                     ));
                 }
+                if scene.settings.cinematic {
+                    // Opt-in cinematic stack (P2-4): deferred SSR, SSAO,
+                    // procedural IBL and volumetric fog + FXAA. The environment
+                    // map is generated in-engine (cool window-lit top, dark
+                    // floor); no external HDRI asset is needed.
+                    let environment = EnvironmentMapLight::hemispherical_gradient(
+                        &mut images,
+                        Color::srgb(0.42, 0.58, 0.95),
+                        Color::srgb(0.11, 0.18, 0.32),
+                        Color::srgb(0.018, 0.022, 0.032),
+                    )
+                    .with_intensity(1800.0);
+                    entity_commands.insert((
+                        // Deferred rendering requires MSAA off.
+                        Msaa::Off,
+                        Fxaa::default(),
+                        ScreenSpaceAmbientOcclusion {
+                            radius: 0.62,
+                            constant_object_thickness: 0.36,
+                            ..default()
+                        },
+                        ScreenSpaceReflections {
+                            linear_steps: 64,
+                            bisection_steps: 8,
+                            thickness: 0.55,
+                            linear_march_exponent: 1.5,
+                            max_perceptual_roughness: 0.3..0.42,
+                            ..default()
+                        },
+                        environment,
+                        VolumetricFog {
+                            ambient_color: Color::srgb(0.34, 0.46, 0.68),
+                            ambient_intensity: 0.22,
+                            step_count: 48,
+                            jitter: 0.5,
+                        },
+                        DepthOfField {
+                            mode: DepthOfFieldMode::Bokeh,
+                            focal_distance: 12.5,
+                            aperture_f_stops: 11.0,
+                            max_circle_of_confusion_diameter: 12.0,
+                            ..default()
+                        },
+                        ChromaticAberration {
+                            intensity: 0.0007,
+                            max_samples: 6,
+                            ..default()
+                        },
+                        Vignette {
+                            intensity: 0.32,
+                            radius: 0.62,
+                            smoothness: 6.0,
+                            ..default()
+                        },
+                    ));
+                }
             }
         }
+    }
+
+    if scene.settings.cinematic {
+        // A hall-sized participating medium for volumetric light shafts. The
+        // FogVolume is an ordinary ECS entity with a GlobalTransform; it does
+        // not render a mesh and is not part of scene JSON.
+        commands.spawn((
+            Name::new("NxCinematicFogVolume"),
+            Transform::from_xyz(0.0, 4.1, -1.0).with_scale(Vec3::new(24.5, 8.0, 23.0)),
+            FogVolume {
+                density_factor: 0.012,
+                scattering: 0.34,
+                absorption: 0.24,
+                scattering_asymmetry: 0.62,
+                light_tint: Color::srgb(0.55, 0.72, 1.0),
+                light_intensity: 1.0,
+                fog_color: Color::srgb(0.2, 0.3, 0.46),
+                ..default()
+            },
+        ));
     }
 }
 
@@ -1525,6 +1628,10 @@ fn nx_material_to_standard(material: &NxMaterial) -> StandardMaterial {
             material.emissive[2],
         ),
         unlit: material.unlit,
+        alpha_mode: match material.alpha_mode {
+            Some(AlphaModeSetting::Blend) => AlphaMode::Blend,
+            _ => AlphaMode::Opaque,
+        },
         ..default()
     }
 }

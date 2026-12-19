@@ -916,6 +916,13 @@ const sceneMaterials = {
   label_f202: unlitTextureMaterial('label_f202.png'),
   label_control: unlitTextureMaterial('label_control.png'),
   label_hv: unlitTextureMaterial('label_hv.png'),
+  holo_veil: {
+    base_color: [0.06, 0.36, 0.48, 0.13],
+    metallic: 0.0,
+    roughness: 0.22,
+    emissive: [0.012, 0.085, 0.125],
+    alpha_mode: 'blend',
+  },
 };
 
 const entities = {};
@@ -972,6 +979,25 @@ for (const hud of HUD_CARDS) {
     transform: { translation: [hud.x, hud.y, hud.z], rotation_euler_deg: [0.0, Number(yawToCamera(hud.x, hud.z).toFixed(1)), 0.0], scale: hud.size },
   };
 }
+// Translucent holographic backing veils (real alpha blending, RFC-0015): a
+// slightly larger sheet behind each HUD card, rendered in the forward
+// transparent pass after the opaque HUD geometry.
+function addVeil(id, card, margin) {
+  const yaw = yawToCamera(card.x, card.z);
+  const rad = (yaw * Math.PI) / 180;
+  entities[id] = {
+    name: `${id} holographic veil`,
+    description: 'semi-transparent holographic backing sheet (alpha blend; 13% coverage)',
+    tags: ['twin', 'hologram', 'alpha-blend'],
+    mesh: { primitive: 'cube', material: 'holo_veil', cast_shadow: false },
+    transform: {
+      translation: [card.x - 0.045 * Math.sin(rad), card.y, card.z - 0.045 * Math.cos(rad)],
+      rotation_euler_deg: [0.0, Number(yaw.toFixed(1)), 0.0],
+      scale: [card.size[0] + margin, card.size[1] + margin, 0.008],
+    },
+  };
+}
+for (const hud of HUD_CARDS) addVeil(`${hud.id}_veil`, hud, 0.22);
 // Big right-hand digital twin station panel.
 entities.hud_station = {
   name: 'Digital Twin Station Panel',
@@ -980,6 +1006,7 @@ entities.hud_station = {
   model: { path: UI_QUAD, material: 'hud_station', cast_shadow: false },
   transform: { translation: [7.1, 3.45, 2.35], rotation_euler_deg: [0.0, Number(yawToCamera(7.1, 2.35).toFixed(1)), 0.0], scale: [2.2, 3.1, 0.035] },
 };
+addVeil('hud_station_veil', { x: 7.1, y: 3.45, z: 2.35, size: [2.2, 3.1] }, 0.2);
 
 // Pressure gauge faces on each pump discharge riser.
 for (const pump of PUMPS) {
@@ -1075,6 +1102,48 @@ const bindings = {
   },
 };
 
+// Render-time telemetry text (RFC-0015). These labels replace the painted
+// temperature values on HUD A and the station KPI with the live channel value;
+// at the 1.0 s peak (>= 80 C) they switch to the alert colour as well.
+function hudOverlay(card, u, v, options) {
+  const yaw = yawToCamera(card.x, card.z);
+  const rad = (yaw * Math.PI) / 180;
+  const lx = (u - 0.5) * card.size[0];
+  const ly = (0.5 - v) * card.size[1];
+  return {
+    channel: 'bearing_temp',
+    format: options.format,
+    position: [
+      Number((card.x + lx * Math.cos(rad)).toFixed(4)),
+      Number((card.y + ly).toFixed(4)),
+      Number((card.z - lx * Math.sin(rad)).toFixed(4)),
+    ],
+    rotation_euler_deg: [0.0, Number(yaw.toFixed(2)), 0.0],
+    world_height: options.world_height,
+    erase: options.erase,
+    background: options.background,
+    color: [0.88, 0.96, 1.0],
+    alert_color: [1.0, 0.46, 0.32],
+    alert_above: 80.0,
+  };
+}
+const hudACard = HUD_CARDS.find((card) => card.id === 'hud_a');
+const stationCard = { x: 7.1, y: 3.45, z: 2.35, size: [2.2, 3.1] };
+const overlays = {
+  bearing_hud_a: hudOverlay(hudACard, 302 / 512, 154 / 288, {
+    format: '{value:.0} C',
+    world_height: 0.074,
+    erase: [0.34, 0.13],
+    background: [0.0275, 0.106, 0.157],
+  }),
+  bearing_station: hudOverlay(stationCard, 451 / 640, (742 + 12) / 900, {
+    format: '{value:.0}',
+    world_height: 0.082,
+    erase: [0.16, 0.12],
+    background: [0.035, 0.129, 0.188],
+  }),
+};
+
 const scene = {
   version: 1,
   revision: 0,
@@ -1084,10 +1153,12 @@ const scene = {
     clear_color: [0.004, 0.006, 0.01],
     active_camera: 'camera',
     bloom: true,
+    cinematic: true,
   },
   runtime: { fps: 10, duration_s: 2.0, loop: true },
   telemetry,
   bindings,
+  overlays,
   materials: sceneMaterials,
   entities,
 };

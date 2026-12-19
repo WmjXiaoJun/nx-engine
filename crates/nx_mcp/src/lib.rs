@@ -311,6 +311,11 @@ pub fn tool_definitions() -> Vec<Value> {
             "Read session usage counters (prompt requests/attempts/tokens) for the current Studio process.",
             empty_object_schema(),
         ),
+        tool(
+            "nx_list_assets",
+            "List the read-only Studio asset inventory (`assets/**` models and textures) with path, kind, bytes, image dimensions or glTF node/mesh/material counts. Paths are the refs to use in scene fields; writing an asset still needs nx_apply.",
+            empty_object_schema(),
+        ),
     ]
 }
 
@@ -425,6 +430,7 @@ impl<C: StudioApi> McpServer<C> {
             }
             "nx_get_diagnostics" => Ok(self.get_json("/api/diagnostics")),
             "nx_get_usage" => Ok(self.get_json("/api/usage")),
+            "nx_list_assets" => Ok(self.get_json("/api/assets")),
             other => Err(format!("Unknown tool: {other}")),
         }
     }
@@ -681,7 +687,7 @@ mod tests {
             "nx_get_scene", "nx_get_state", "nx_apply", "nx_undo", "nx_redo",
             "nx_checkpoint", "nx_restore", "nx_get_runtime", "nx_runtime_preview",
             "nx_get_screenshot", "nx_list_models", "nx_select_model",
-            "nx_get_diagnostics", "nx_get_usage",
+            "nx_get_diagnostics", "nx_get_usage", "nx_list_assets",
         ] {
             assert!(names.contains(&expected), "missing tool {expected}");
         }

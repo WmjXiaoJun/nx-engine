@@ -249,7 +249,8 @@ try {
   check('status: generation 0, usage zeros, mock/nx-studio-mock, nx_scene check, engine/Rust', statusInitial.includes('REVISION / GENERATION') && statusInitial.includes('generation 0') && statusInitial.includes('requests 0') && statusInitial.includes('mock/nx-studio-mock') && statusInitial.includes('nx_scene 校验') && statusInitial.includes('engine · Rust'), statusInitial.slice(0, 180));
   const sceneBody0 = await cdp.text('#scene-body', 2000);
   check('Scene panel: entities list includes Hero Cube / Steel Sphere / ground / sun', sceneBody0.includes('Hero Cube') && sceneBody0.includes('hero_cube') && sceneBody0.includes('Steel Sphere') && sceneBody0.includes('ground') && sceneBody0.includes('lightsun'), sceneBody0.slice(0, 160));
-  check('Scene tabs 实体 / 材质 / 设置', (await cdp.evaluate(`Array.from(document.querySelectorAll('#scene-panel [role=tab]')).map((b) => b.textContent.trim())`)).join(',') === '实体,材质,设置');
+  // P2-4 adds the read-only asset browser tab; the legacy three tabs stay first.
+  check('Scene tabs 实体 / 材质 / 设置 / 资产', (await cdp.evaluate(`Array.from(document.querySelectorAll('#scene-panel [role=tab]')).map((b) => b.textContent.trim())`)).join(',') === '实体,材质,设置,资产');
 
   // ------------------------------------------------------------ prompt #1 -> pending
   const tPrompt = Date.now();

@@ -23,6 +23,7 @@ nx_llm_provider_openai = { path = "../nx_llm_provider_openai" }
 nx_scene = { path = "../nx_scene" }
 async-trait = "0.1"
 futures-util = "0.3"
+image = { version = "0.25", default-features = false, features = ["png", "jpeg"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 tokio = { version = "1", features = ["rt", "time", "net"] }
