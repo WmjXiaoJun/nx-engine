@@ -1,0 +1,878 @@
+{
+  "version": 1,
+  "revision": 0,
+  "settings": {
+    "width": 1440,
+    "height": 810,
+    "clear_color": [
+      0.004,
+      0.006,
+      0.01
+    ],
+    "active_camera": "camera",
+    "bloom": true
+  },
+  "runtime": {
+    "fps": 10,
+    "duration_s": 2,
+    "loop": true
+  },
+  "telemetry": {
+    "bearing_temp": {
+      "unit": "C",
+      "samples": [
+        {
+          "t": 0,
+          "v": 40
+        },
+        {
+          "t": 0.3,
+          "v": 47
+        },
+        {
+          "t": 0.6,
+          "v": 60
+        },
+        {
+          "t": 0.85,
+          "v": 82
+        },
+        {
+          "t": 1,
+          "v": 94
+        },
+        {
+          "t": 1.2,
+          "v": 84
+        },
+        {
+          "t": 1.5,
+          "v": 58
+        },
+        {
+          "t": 1.8,
+          "v": 44
+        },
+        {
+          "t": 2,
+          "v": 40
+        }
+      ]
+    },
+    "valve_state": {
+      "unit": "bool",
+      "interpolation": "step",
+      "samples": [
+        {
+          "t": 0,
+          "v": 0
+        },
+        {
+          "t": 0.8,
+          "v": 1
+        },
+        {
+          "t": 1.5,
+          "v": 0
+        },
+        {
+          "t": 2,
+          "v": 0
+        }
+      ]
+    }
+  },
+  "bindings": {
+    "bearing_hud_a": {
+      "channel": "bearing_temp",
+      "target": "material.emissive",
+      "material": "hud_a",
+      "input": [
+        40,
+        90
+      ],
+      "from": [
+        1.12,
+        1.26,
+        1.42
+      ],
+      "to": [
+        1.9,
+        0.38,
+        0.24
+      ]
+    },
+    "bearing_station": {
+      "channel": "bearing_temp",
+      "target": "material.emissive",
+      "material": "hud_station",
+      "input": [
+        40,
+        90
+      ],
+      "from": [
+        1.12,
+        1.26,
+        1.42
+      ],
+      "to": [
+        1.9,
+        0.38,
+        0.24
+      ]
+    },
+    "valve_hud_c": {
+      "channel": "valve_state",
+      "target": "material.emissive",
+      "material": "hud_c",
+      "input": [
+        0,
+        1
+      ],
+      "from": [
+        1.12,
+        1.26,
+        1.42
+      ],
+      "to": [
+        1.9,
+        0.62,
+        0.2
+      ]
+    }
+  },
+  "materials": {
+    "hud_a": {
+      "base_color": [
+        1,
+        1,
+        1,
+        1
+      ],
+      "metallic": 0,
+      "roughness": 0.34,
+      "emissive": [
+        1.12,
+        1.26,
+        1.42
+      ],
+      "base_color_texture": "assets/textures/nx/facility/hud_unit_a.png",
+      "emissive_texture": "assets/textures/nx/facility/hud_unit_a.png"
+    },
+    "hud_b": {
+      "base_color": [
+        1,
+        1,
+        1,
+        1
+      ],
+      "metallic": 0,
+      "roughness": 0.34,
+      "emissive": [
+        1.12,
+        1.26,
+        1.42
+      ],
+      "base_color_texture": "assets/textures/nx/facility/hud_unit_b.png",
+      "emissive_texture": "assets/textures/nx/facility/hud_unit_b.png"
+    },
+    "hud_c": {
+      "base_color": [
+        1,
+        1,
+        1,
+        1
+      ],
+      "metallic": 0,
+      "roughness": 0.34,
+      "emissive": [
+        1.12,
+        1.26,
+        1.42
+      ],
+      "base_color_texture": "assets/textures/nx/facility/hud_unit_c.png",
+      "emissive_texture": "assets/textures/nx/facility/hud_unit_c.png"
+    },
+    "hud_station": {
+      "base_color": [
+        1,
+        1,
+        1,
+        1
+      ],
+      "metallic": 0,
+      "roughness": 0.34,
+      "emissive": [
+        1.12,
+        1.26,
+        1.42
+      ],
+      "base_color_texture": "assets/textures/nx/facility/hud_station.png",
+      "emissive_texture": "assets/textures/nx/facility/hud_station.png"
+    },
+    "gauge_face": {
+      "base_color": [
+        1,
+        1,
+        1,
+        1
+      ],
+      "metallic": 0,
+      "roughness": 0.5,
+      "unlit": true,
+      "base_color_texture": "assets/textures/nx/facility/gauge_dial.png"
+    },
+    "label_a1": {
+      "base_color": [
+        1,
+        1,
+        1,
+        1
+      ],
+      "metallic": 0,
+      "roughness": 0.5,
+      "unlit": true,
+      "base_color_texture": "assets/textures/nx/facility/label_a1.png"
+    },
+    "label_a2": {
+      "base_color": [
+        1,
+        1,
+        1,
+        1
+      ],
+      "metallic": 0,
+      "roughness": 0.5,
+      "unlit": true,
+      "base_color_texture": "assets/textures/nx/facility/label_a2.png"
+    },
+    "label_a3": {
+      "base_color": [
+        1,
+        1,
+        1,
+        1
+      ],
+      "metallic": 0,
+      "roughness": 0.5,
+      "unlit": true,
+      "base_color_texture": "assets/textures/nx/facility/label_a3.png"
+    },
+    "label_f201": {
+      "base_color": [
+        1,
+        1,
+        1,
+        1
+      ],
+      "metallic": 0,
+      "roughness": 0.5,
+      "unlit": true,
+      "base_color_texture": "assets/textures/nx/facility/label_f201.png"
+    },
+    "label_f202": {
+      "base_color": [
+        1,
+        1,
+        1,
+        1
+      ],
+      "metallic": 0,
+      "roughness": 0.5,
+      "unlit": true,
+      "base_color_texture": "assets/textures/nx/facility/label_f202.png"
+    },
+    "label_control": {
+      "base_color": [
+        1,
+        1,
+        1,
+        1
+      ],
+      "metallic": 0,
+      "roughness": 0.5,
+      "unlit": true,
+      "base_color_texture": "assets/textures/nx/facility/label_control.png"
+    },
+    "label_hv": {
+      "base_color": [
+        1,
+        1,
+        1,
+        1
+      ],
+      "metallic": 0,
+      "roughness": 0.5,
+      "unlit": true,
+      "base_color_texture": "assets/textures/nx/facility/label_hv.png"
+    }
+  },
+  "entities": {
+    "camera": {
+      "description": "cinematic three-quarter view into the North Booster Pump Hall",
+      "camera": {
+        "fov_deg": 41,
+        "near": 0.1,
+        "far": 120,
+        "active": true
+      },
+      "transform": {
+        "translation": [
+          9.35,
+          4.7,
+          10.35
+        ],
+        "rotation_euler_deg": [
+          -9.86,
+          42.06,
+          0
+        ]
+      }
+    },
+    "window_key": {
+      "description": "cool daylight key streaming through the hall windows",
+      "light": {
+        "type": "directional",
+        "color": [
+          0.58,
+          0.72,
+          1
+        ],
+        "intensity": 15000
+      },
+      "transform": {
+        "rotation_euler_deg": [
+          -48,
+          34,
+          0
+        ]
+      }
+    },
+    "rim_blue": {
+      "description": "cold blue fill from the window wall and holographic projectors",
+      "light": {
+        "type": "point",
+        "color": [
+          0.18,
+          0.5,
+          1
+        ],
+        "intensity": 4800,
+        "range": 30
+      },
+      "transform": {
+        "translation": [
+          -6.4,
+          5,
+          -4.6
+        ]
+      }
+    },
+    "top_cool": {
+      "description": "overhead cool fill from the linear luminaires",
+      "light": {
+        "type": "point",
+        "color": [
+          0.76,
+          0.86,
+          1
+        ],
+        "intensity": 4200,
+        "range": 28
+      },
+      "transform": {
+        "translation": [
+          1.4,
+          6.2,
+          0.4
+        ]
+      }
+    },
+    "warm_work": {
+      "description": "warm work light near the control aisle",
+      "light": {
+        "type": "point",
+        "color": [
+          1,
+          0.7,
+          0.4
+        ],
+        "intensity": 2200,
+        "range": 24
+      },
+      "transform": {
+        "translation": [
+          7.7,
+          4.4,
+          4.4
+        ]
+      }
+    },
+    "front_fill": {
+      "description": "camera-side cool fill to reveal the blue pump enamel and steel detail",
+      "light": {
+        "type": "point",
+        "color": [
+          0.72,
+          0.84,
+          1
+        ],
+        "intensity": 5200,
+        "range": 26
+      },
+      "transform": {
+        "translation": [
+          8.4,
+          4,
+          7.6
+        ]
+      }
+    },
+    "pump_hall": {
+      "name": "North Booster Pump Hall",
+      "description": "flagship indoor industrial pump-hall digital twin: 3 pump trains, filter vessels, wet concrete, steel structure, holographic rings",
+      "tags": [
+        "twin",
+        "pump-hall",
+        "model",
+        "facility",
+        "flagship"
+      ],
+      "model": {
+        "path": "assets/models/nx/facility/north_booster_hall.glb",
+        "cast_shadow": true
+      },
+      "transform": {
+        "translation": [
+          0,
+          0,
+          0
+        ]
+      }
+    },
+    "hud_a": {
+      "name": "Unit A1 HUD",
+      "description": "floating holographic equipment card (texture panel, emissive)",
+      "tags": [
+        "twin",
+        "hologram",
+        "hud"
+      ],
+      "model": {
+        "path": "assets/models/nx/facility/unit_ui_quad.glb",
+        "material": "hud_a",
+        "cast_shadow": false
+      },
+      "transform": {
+        "translation": [
+          -5,
+          4.55,
+          0.55
+        ],
+        "rotation_euler_deg": [
+          0,
+          55.7,
+          0
+        ],
+        "scale": [
+          2.5,
+          1.406,
+          0.03
+        ]
+      }
+    },
+    "hud_b": {
+      "name": "Unit A2 HUD",
+      "description": "floating holographic equipment card (texture panel, emissive)",
+      "tags": [
+        "twin",
+        "hologram",
+        "hud"
+      ],
+      "model": {
+        "path": "assets/models/nx/facility/unit_ui_quad.glb",
+        "material": "hud_b",
+        "cast_shadow": false
+      },
+      "transform": {
+        "translation": [
+          -0.05,
+          4.35,
+          0.92
+        ],
+        "rotation_euler_deg": [
+          0,
+          44.9,
+          0
+        ],
+        "scale": [
+          2.5,
+          1.406,
+          0.03
+        ]
+      }
+    },
+    "hud_c": {
+      "name": "Unit A3 HUD",
+      "description": "floating holographic equipment card (texture panel, emissive)",
+      "tags": [
+        "twin",
+        "hologram",
+        "hud"
+      ],
+      "model": {
+        "path": "assets/models/nx/facility/unit_ui_quad.glb",
+        "material": "hud_c",
+        "cast_shadow": false
+      },
+      "transform": {
+        "translation": [
+          4.82,
+          4.15,
+          1.32
+        ],
+        "rotation_euler_deg": [
+          0,
+          26.6,
+          0
+        ],
+        "scale": [
+          2.42,
+          1.361,
+          0.03
+        ]
+      }
+    },
+    "hud_station": {
+      "name": "Digital Twin Station Panel",
+      "description": "large floating holographic overview: wireframe hall, efficiency ring, energy trend, status chips",
+      "tags": [
+        "twin",
+        "hologram",
+        "station"
+      ],
+      "model": {
+        "path": "assets/models/nx/facility/unit_ui_quad.glb",
+        "material": "hud_station",
+        "cast_shadow": false
+      },
+      "transform": {
+        "translation": [
+          7.1,
+          3.45,
+          2.35
+        ],
+        "rotation_euler_deg": [
+          0,
+          15.7,
+          0
+        ],
+        "scale": [
+          2.2,
+          3.1,
+          0.035
+        ]
+      }
+    },
+    "gauge_a": {
+      "name": "Pressure Gauge A",
+      "description": "pressure gauge dial (scene material, unlit)",
+      "tags": [
+        "twin",
+        "gauge"
+      ],
+      "model": {
+        "path": "assets/models/nx/facility/unit_ui_quad.glb",
+        "material": "gauge_face",
+        "cast_shadow": false
+      },
+      "transform": {
+        "translation": [
+          -6.15,
+          2,
+          0.1
+        ],
+        "rotation_euler_deg": [
+          0,
+          31.1,
+          0
+        ],
+        "scale": [
+          0.27,
+          0.27,
+          0.02
+        ]
+      }
+    },
+    "gauge_b": {
+      "name": "Pressure Gauge B",
+      "description": "pressure gauge dial (scene material, unlit)",
+      "tags": [
+        "twin",
+        "gauge"
+      ],
+      "model": {
+        "path": "assets/models/nx/facility/unit_ui_quad.glb",
+        "material": "gauge_face",
+        "cast_shadow": false
+      },
+      "transform": {
+        "translation": [
+          -0.9,
+          2,
+          0.6
+        ],
+        "rotation_euler_deg": [
+          0,
+          25.5,
+          0
+        ],
+        "scale": [
+          0.27,
+          0.27,
+          0.02
+        ]
+      }
+    },
+    "gauge_c": {
+      "name": "Pressure Gauge C",
+      "description": "pressure gauge dial (scene material, unlit)",
+      "tags": [
+        "twin",
+        "gauge"
+      ],
+      "model": {
+        "path": "assets/models/nx/facility/unit_ui_quad.glb",
+        "material": "gauge_face",
+        "cast_shadow": false
+      },
+      "transform": {
+        "translation": [
+          4.35,
+          2,
+          1.1
+        ],
+        "rotation_euler_deg": [
+          0,
+          15.6,
+          0
+        ],
+        "scale": [
+          0.27,
+          0.27,
+          0.02
+        ]
+      }
+    },
+    "label_a": {
+      "name": "Nameplate Pump A",
+      "description": "equipment nameplate (scene material, unlit)",
+      "tags": [
+        "twin",
+        "label"
+      ],
+      "model": {
+        "path": "assets/models/nx/facility/unit_ui_quad.glb",
+        "material": "label_a1",
+        "cast_shadow": false
+      },
+      "transform": {
+        "translation": [
+          -6.8,
+          0.155,
+          0.835
+        ],
+        "rotation_euler_deg": [
+          0,
+          14.9,
+          0
+        ],
+        "scale": [
+          0.66,
+          0.2,
+          0.014
+        ]
+      }
+    },
+    "label_b": {
+      "name": "Nameplate Pump B",
+      "description": "equipment nameplate (scene material, unlit)",
+      "tags": [
+        "twin",
+        "label"
+      ],
+      "model": {
+        "path": "assets/models/nx/facility/unit_ui_quad.glb",
+        "material": "label_a2",
+        "cast_shadow": false
+      },
+      "transform": {
+        "translation": [
+          -1.55,
+          0.155,
+          1.335
+        ],
+        "rotation_euler_deg": [
+          0,
+          12.6,
+          0
+        ],
+        "scale": [
+          0.66,
+          0.2,
+          0.014
+        ]
+      }
+    },
+    "label_c": {
+      "name": "Nameplate Pump C",
+      "description": "equipment nameplate (scene material, unlit)",
+      "tags": [
+        "twin",
+        "label"
+      ],
+      "model": {
+        "path": "assets/models/nx/facility/unit_ui_quad.glb",
+        "material": "label_a3",
+        "cast_shadow": false
+      },
+      "transform": {
+        "translation": [
+          3.7,
+          0.155,
+          1.835
+        ],
+        "rotation_euler_deg": [
+          0,
+          8.4,
+          0
+        ],
+        "scale": [
+          0.66,
+          0.2,
+          0.014
+        ]
+      }
+    },
+    "label_f201": {
+      "name": "Nameplate F-201",
+      "description": "filter vessel nameplate",
+      "tags": [
+        "twin",
+        "label"
+      ],
+      "model": {
+        "path": "assets/models/nx/facility/unit_ui_quad.glb",
+        "material": "label_f201",
+        "cast_shadow": false
+      },
+      "transform": {
+        "translation": [
+          -9.25,
+          2.62,
+          -2.3449999999999998
+        ],
+        "rotation_euler_deg": [
+          0,
+          16.7,
+          0
+        ],
+        "scale": [
+          0.58,
+          0.18,
+          0.014
+        ]
+      }
+    },
+    "label_f202": {
+      "name": "Nameplate F-202",
+      "description": "filter vessel nameplate",
+      "tags": [
+        "twin",
+        "label"
+      ],
+      "model": {
+        "path": "assets/models/nx/facility/unit_ui_quad.glb",
+        "material": "label_f202",
+        "cast_shadow": false
+      },
+      "transform": {
+        "translation": [
+          -9.25,
+          2.62,
+          -0.44500000000000006
+        ],
+        "rotation_euler_deg": [
+          0,
+          18,
+          0
+        ],
+        "scale": [
+          0.58,
+          0.18,
+          0.014
+        ]
+      }
+    },
+    "label_control": {
+      "name": "Control Room Door Sign",
+      "description": "electrical/control room sign",
+      "tags": [
+        "twin",
+        "label"
+      ],
+      "model": {
+        "path": "assets/models/nx/facility/unit_ui_quad.glb",
+        "material": "label_control",
+        "cast_shadow": false
+      },
+      "transform": {
+        "translation": [
+          -10.36,
+          2.32,
+          -3.85
+        ],
+        "rotation_euler_deg": [
+          0,
+          90,
+          0
+        ],
+        "scale": [
+          0.62,
+          0.14,
+          0.014
+        ]
+      }
+    },
+    "label_hv": {
+      "name": "High Voltage Warning Sign",
+      "description": "DANGER HIGH VOLTAGE warning plate",
+      "tags": [
+        "twin",
+        "label"
+      ],
+      "model": {
+        "path": "assets/models/nx/facility/unit_ui_quad.glb",
+        "material": "label_hv",
+        "cast_shadow": false
+      },
+      "transform": {
+        "translation": [
+          -10.36,
+          1.5,
+          -2.85
+        ],
+        "rotation_euler_deg": [
+          0,
+          90,
+          0
+        ],
+        "scale": [
+          0.3,
+          0.15,
+          0.014
+        ]
+      }
+    }
+  }
+}

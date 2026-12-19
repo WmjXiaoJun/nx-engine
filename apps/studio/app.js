@@ -3975,6 +3975,9 @@
     const rawActive = activeSelect ? activeSelect.value : '';
     const desiredActive = rawActive === '' ? null : rawActive;
     const baseActive = settings.active_camera ?? null;
+    const bloomNode = container.querySelector('[name="settings-bloom"]');
+    const desiredBloom = bloomNode ? Boolean(bloomNode.checked) : settings.bloom === true;
+    const bloomChanged = desiredBloom !== (settings.bloom === true);
     const widthChanged = width !== (settings.width ?? 0);
     const heightChanged = height !== (settings.height ?? 0);
     const activeChanged = desiredActive !== baseActive;
@@ -3983,12 +3986,13 @@
       ops.push({
         op: 'set',
         path: 'settings',
-        value: { ...settings, width, height, active_camera: desiredActive },
+        value: { ...settings, width, height, active_camera: desiredActive, ...(bloomNode ? { bloom: desiredBloom } : {}) },
       });
     } else {
       if (widthChanged) ops.push({ op: 'set', path: 'settings.width', value: width });
       if (heightChanged) ops.push({ op: 'set', path: 'settings.height', value: height });
       if (activeChanged) ops.push({ op: 'set', path: 'settings.active_camera', value: desiredActive });
+      if (bloomChanged) ops.push({ op: 'set', path: 'settings.bloom', value: desiredBloom });
     }
 
     // P2-1 runtime block: always submit the whole object (`set runtime`) or null
@@ -4795,6 +4799,8 @@
     const animationCount = Object.keys(scene.animations ?? {}).length;
     const telemetryCount = Object.keys(scene.telemetry ?? {}).length;
     const bindingCount = Object.keys(scene.bindings ?? {}).length;
+    const bloomBox = el('input', { type: 'checkbox', name: 'settings-bloom', id: 'settings-bloom' });
+    bloomBox.checked = settings.bloom === true;
     const runtimeEnabledBox = el('input', {
       type: 'checkbox',
       name: 'settings-runtime-enabled',
@@ -4839,6 +4845,7 @@
               active,
             ),
           ),
+          el('label', { class: 'field-inline' }, bloomBox, el('span', { text: 'HDR + Bloom（自发光泛光；settings.bloom）' })),
         ),
         el(
           'div',

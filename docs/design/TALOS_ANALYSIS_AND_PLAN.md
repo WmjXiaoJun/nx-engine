@@ -1,0 +1,228 @@
+# Talos Engine 对比分析与 NX 演进计划
+
+- 日期：2026-12-20
+- 对象：Talos Engine 0.8.3 文档 / 产品站（公开资料）
+- 我们的定位：**数字孪生优先、同时服务游戏的 AI 渲染引擎与可操作编辑器（NX）**
+- 结论先行：Talos 最值得抄的不是“又一个 3D 引擎”，而是 **agent-first 的操作面**——MCP 工具、会话/工作区、
+  读完即可改、改完可验证、每步可 diff/revert；以及一个**人能直接用的编辑器**而不是只给 Agent 的 API。
+  NX 已有 SceneStore 事务/图像 diff/Studio/严格 schema 等很好的底座，接下来要补齐 **Agent 接口层、资产浏览器、
+  交互式 viewport/sequencer、项目与工作区、质量/性能反馈**。
+
+## 1. 资料来源与阅读范围
+
+- 文档索引（0.8.3）：<https://docs.talosengine.ai/0.8/llms.txt>
+- 编辑器与托管会话：<https://docs.talosengine.ai/0.8/guides/editor.md>
+- 资产库：<https://docs.talosengine.ai/0.8/guides/asset-library.md>
+- 材质文件：<https://docs.talosengine.ai/0.8/guides/materials.md>
+- 产品页：<https://talosengine.ai/ai/>、<https://talosengine.ai/features/>、
+  <https://talosengine.ai/why/>、<https://talosengine.ai/rendering/>、
+  <https://talosengine.ai/materials/>、<https://talosengine.ai/sequencer/>、
+  <https://talosengine.ai/training/digital-twinning/>
+- 文档索引列出的关键向导：Editor and managed sessions、Asset library、Materials、Animation、Audio、Lighting、
+  Look presets、Particles (.vfx.json)、Physics、Multiplayer、Netcode、Native export、Profiler、
+  Training events/scorecards、UI、VFX、Foliage presets；API 工具页含 editor tools、play tools、query API、
+  material tools、library tools 等（见 llms.txt 的 Guides / API 目录）。
+
+> 说明：只阅读了公开文档/产品页；未安装或运行 Talos。下面的能力判断以这些页面为准，数字与细节可能随版本变化。
+
+## 2. Talos 是什么（产品拆解）
+
+Talos Engine（Cadarn Inc.）把自己描述为 **“AI game engine with its own MCP server”**：Claude Code、Codex、
+Cursor 等支持 MCP 的助手可以构建、试玩、修复游戏/训练仿真；**每一个改动都能看到 diff，并一键 revert**。
+它同时是：可人肉操作的桌面编辑器、可被 Agent 通过 MCP 驱动的运行时、以及面向游戏 + 训练/数字孪生的平台。
+
+### 2.1 操作面（最核心的差异化）
+
+- **MCP 是产品级入口**：文档为 AI 准备了一份 `for-ai` 全量文本（工具、组件、脚本 API、rule codes），
+  并把工具分成 editor / play / query / materials / library 等域；Agent 用工具而不是猜 API。
+- **审阅闭环**：人类看到 Agent 提交的变更与 diff，可批准/拒绝/回退；编辑器里保留 Undo History、活动流、
+  jobs 与 evidence。Agent 的“修改”不是黑盒直接改文件。
+- **可查询世界**：`play.query` 等查询 API 返回实体、世界区域、接触、perf、事件、trace 等（见 llms.txt 的
+  API 工具页），play 还支持逐 tick 输入与测量。Agent 不只是写代码，还能观察运行结果。
+- **会话/托管**：编辑器和后台 runner 共享**workspace/session 生命周期**；session-kind、job-id、pid/socket
+  归属有校验；可 headless worker 跑测试；`argus-editor worker`、`argus run` 是一等命令。
+- **外部数据源/资产库也是工具**：`library.*` 工具走本机 cache / 可选共享库（folder、buckets、hosted）；
+  `search`、`fetch`、`publish` 等；离线也能用本地 cache。
+
+### 2.2 编辑器（“人能用的编辑器”）
+
+`guides/editor.md` 列出的编辑器面很完整：launcher（最近项目/模板/按路径打开）、toolbar、viewport、project 与
+inspector、activity feed、jobs/evidence，使用 egui 与游戏画面同帧绘制；后台接 workspace service 和 session
+authority。主要能力：
+
+- **场景编辑**：场景的增删改、Selection、Outliner 与 view state、变换 gizmo（多选、父子、pivot、撤销、锁定）；
+  Play 控制、viewport modes、输出日志、Undo History。
+- **项目语义**：项目设置、World Settings、Preferences、Prefabs、Buildings & streets、UI category 的 viewport
+  preview、导入模型（Importing models）。
+- **未保存工作与恢复**：保存提示、自动保存、recovery；重启状态（restart state）明确。
+- **输入与模拟**：Input table、simulating the human in tests；为真实按键/鼠标/UI 测试提供确定性模拟。
+- **已知边界也写清楚**：Known limits 单列，不把“在建”包装成“已有”。
+
+### 2.3 资产、材质与渲染
+
+- **材质是文件**：`.material.json` 是手写/Agent 可写的物理材质（glTF metallic-roughness + KHR_materials_* 扩展，
+  扁平化无 Factor 后缀）；preset 提供起点，文件键覆盖 preset。工具有
+  `material.write`、`material.measure`（albedo/roughness/emission in nits/tile size in metres）、
+  `material.compare`（渲染并与参考图比较）。支持按 glTF 材质名的部分子网格覆盖 `mesh.materials`。
+- **渲染**：HD 渲染器，产品页强调实时光、阴影、反射、天空/云/水、材质、look presets、sequencer 镜头时间线；
+  `guides/lighting.md`、`guides/clouds.md`、`guides/look-presets.md`、`guides/profiler.md` 等是独立系统文档。
+- **资产库**：本地 cache + 可选共享库；search/generate/import/fetch/publish；错误码 + next action；
+  资产生成与复用被当作一等工作流。
+- **Sequencer**：v0.8.0 起有相机镜头时间线（product 页 `sequencer`），用于电影化展示；不是单纯的动画 clip。
+- **数字孪生插件**：`training/digital-twinning` 宣称 **2D floor plans & photos → 1:1 3D, 100% offline**；
+  这是 Talos 切训练/企业市场的垂直入口。
+
+### 2.4 游戏 / 训练平台
+
+Multiplayer（rollback，最高 1024 玩家）、netcode、physics、audio、UI、NPC、particles、VFX、foliage、prefabs、
+export/build/ship、profiler、events/metrics/scorecards 等；产品页还展示 World building、Clouds、Water、
+Flight Simulation、Public safety、Maritime、Globe、Cities 等 vertical。对 NX 来说，**不是要在同一迭代追平全部
+游戏引擎能力**；而是把“AI 可读可改可验证”的范式，用在数字孪生/场景展示/游戏原型这个更窄的入口。
+
+## 3. NX 现状（诚实盘点，2026-12-20）
+
+### 3.1 已有且可验证
+
+| 维度 | NX 现在有什么 |
+|---|---|
+| 场景数据 | 严格 JSON `Scene`（version/revision/entities/materials/animations/runtime/telemetry/bindings）；严格解码拒绝数组填充/重复 key/未知字段；`E000..E014` 错误码和精确 path |
+| 事务 | `SceneStore` revision + generation CAS、dry-run 校验、原子提交/回滚、undo/redo、checkpoints/restore；`SceneDiff` 字段级变化 |
+| 渲染 | 无头真实 Bevy/wgpu：7 primitives、glTF/GLB 资产（节点层级/PBR 因子/五类贴图）、scene material 五类贴图、程序化 pattern、unlit、direction/point light、透视相机、PNG + 图像 diff；P2-2 新增 `settings.bloom` HDR/Bloom；无头烘焙序列 20–24 帧 |
+| 资产 | `assets/` 下 glTF/GLB + PNG/JPEG；`Entity.model` 路径校验 E013；材质贴图 E013/E008；模型/贴图 preflight；当前没有资产浏览/缩略图/上传/共享库 |
+| 运行时 | `runtime` + `motion` + 属性动画（clip/animator/easing/scrub）；`telemetry`（linear/step）+ `bindings`（材料 baseColor/emissive/metallic/roughness）；**烘焙帧**预览，不是 60 fps 实时循环 |
+| Studio v2 | 四区页面：Viewport + Scene 面板（实体/材质/设置编辑）、Prompt/Console、Review & History、Status；runtime bar Play/Pause/Step/Reset/scrub；MODEL/材质贴图/ANIMATION/遥测计数；checkpoint/undo/redo；持久化/诊断 |
+| AI | 内部 `POST /api/prompt` 的 DeepSeek/OpenAI/离线 mock 工具循环 + 人工审阅 apply；**没有对外 MCP server**；没有外部 Agent 通过 tools 读取/修改/渲染的协议 |
+| 验证 | 535 Rust tests / 4 ignored；GPU 4/4；浏览器 E2E model 18、material 23、telemetry 9、animation 13、legacy 58；Node mock smoke 332；GitHub Actions nx-ci 5/5 |
+| 数字孪生 demo | 对外有两个层级：`digital-twin-showcase.json`（14 实体/7 材质，泵站小场景 + 遥测）；本轮 WIP 的 `digital-twin-pump-hall.json`（室内三泵组 + HUD + Bloom；见 §5） |
+
+### 3.2 与 Talos 的关键差距
+
+1. **Agent 接口层缺位**：Talos 有 MCP 工具目录和文档化工具箱；NX 只有内部 prompt 循环，外部助手接入要拿
+   curl 拼 HTTP。需补 MCP server（读写场景、应用、回滚、checkpoint、render、读图、列模型/资产）。
+2. **资产是“路径文本”不是可浏览资产**：没有 `/api/assets`、缩略图、种类/尺寸/来源、搜索、插入/替换、
+   引用检查、上传/导入工作流。Talos 有资产 cache + shared library + asset tools。
+3. **viewport 是图片，不是可操作视图**：没有点击拾取、框选、变换 gizmo、相机 bookmarks、播放时相机控制、
+   视图模式（wireframe/overlay）等；当前选中来自列表。
+4. **没有项目/工作区/多场景/预制体**：Studio 绑定单场景+单 state file；没有 launcher、项目列表、Prefab、
+   页面内新建/加载/删除/重命名/复制/多存档槽。
+5. **没有 Sequencer / 镜头时间线**：只有属性动画与帧 scrub；没有多相机镜头、镜头时长、播放时间线、
+   导出序列的编辑器。
+6. **运行时不真**：烘焙帧，无固定步长 tick 循环、输入、物理、脚本、profiler/perf、play measurement；
+   telemetry 是场景内数据，不是实时数据源；无历史回放。
+7. **渲染广度**：无 IBL/反射探针、体积雾/云/水、后处理链（除 bloom）、阴影控制/层级、材质库/preset/measure/compare、
+    alpha blend、骨骼/蒙皮；这些是“质量/Breadth”，不是当前数字孪生 demo 的第一优先级，但会影响观感。
+8. **QA/观测**：有 Rust/GPU/E2E，但没有编辑器内 profiler、render stats、tool-visible trace、job/evidence 面板、
+    session authority；测试数据在脚本里，不完全是一等可查询数据。
+9. **项目治理**：无权限/多用户/共享库/导出包；Talos 的“job/evidence/共享库”值得按小步补，但现在不做多人。
+
+## 4. 战略判断（我们要做哪种引擎）
+
+不建议把 NX 做成“Talos 全功能克隆”。Talos 已覆盖广阔的游戏/训练平台，NX 的机会是：
+
+1. **把“可验证的 AI 编辑”做成核心**：每个修改都有 revision/generation、校验错误、图像 diff、undo、
+   checkpoint、可回放的证据。Talos 的 `diff + one-click revert` 是正确方向；NX 的 `SceneStore` 已具备底座，
+   要把这套语义**暴露给外部 Agent**（MCP）并延伸到资产/相机/时间线。
+2. **数字孪生垂直优先**：真实工业/设施 demo + 遥测 + 资产 + 告警 + 可操作 HUD 是 NX 的差异化；
+   游戏能力复用同一套渲染/资产/动画/运行时，不另造一套引擎。
+3. **工具优先、可视化其次但必须好用**：先让 Agent 能稳定地 `read → edit → validate → render → inspect → revert`，
+   再给人类一个可点、可看、可审的编辑器。Studio 不能只是表单堆叠；需要资产面板、viewport 交互、时间线/镜头。
+4. **离线/本地优先**：数字孪生客户/演示常离线；资产、模型、贴图、渲染都在本地；共享库/云作为可选后端。
+5. **性能/规模是后续门槛**：当前 debug headless 烘焙几十帧秒级；要在 P2 做固定步长、GPU 统计、LOD/批量，
+   而不是宣称“实时 60fps”。
+
+## 5. NX 路线图（从 Talos 对标而来，数值为阶段目标）
+
+### Phase 0（接下来的 1–2 个迭代，马上做）
+
+- **P0-A Agent 接口层：`nx-mcp`**（新 crate，stdio JSON-RPC MCP server）
+  - 工具（第一版）：`nx_get_scene`、`nx_get_state`、`nx_apply`、`nx_undo`、`nx_redo`、`nx_checkpoint`、
+    `nx_restore`、`nx_get_runtime`、`nx_runtime_preview`、`nx_get_screenshot`、`nx_list_models`、
+    `nx_select_model`、`nx_get_diagnostics`。
+  - 所有写操作走既有 Studio HTTP API 的 revision/generation CAS；返回结构化结果与错误；截图以 MCP image content 返回；
+  - 连接/配置文档（Claude Code/Codex/Cursor 的 mcp config 样例）；隐私/loopback 默认；工具 schema、协议测试；
+  - 工具列表公开、版本化（`serverInfo` + capabilities）。验收：真实 Studio 后端上，一个 stdio MCP 会话可以
+    “读场景→apply→读状态→undo→截图→恢复”；重复/过期调用返回清晰错误。
+- **P0-B 旗舰 demo：`digital-twin-pump-hall.json`**（本迭代已在进行）
+  - 室内泵房、三台泵组、钢结构/管廊/栏杆/湿地面、HUD 卡片 + 右侧 Digital Twin Station、全息扫描环；
+  - `settings.bloom` HDR/Bloom 的可选渲染路径；遥测告警驱动 HUD；
+  - 1440×810 静态图 + 20 帧序列 + 截图；作为“真实场景数字孪生”的可交付样板。
+- **P0-C 资产浏览器第一版**
+  - 服务端 `GET /api/assets?kind=&q=`（models/textures；路径、字节数、宽高/节点统计、mtime；不加载私有内容）；
+  - Studio 新「资产」页签：搜索/种类筛选/缩略图、点击插入或替换到当前选择（模型 path / 材质贴图 / 新建材质）；
+  - 校验引用：未知/损坏文件、安全路径、路径大小写；Node mock 同步；E2E。
+  - 关联：`nx-mcp` 可后续加 `nx_list_assets` 复用同一端点。
+- **P0-D Studio 质量**
+  - 修复视口/图片缓存失效、保存设置 bloom 开关、显示 renderer/timeline 状态；
+  - 把 `settings.bloom` 加入设置面板与文档（已做开关/字段，需测试 + mock）。
+
+### Phase 1（Editor 3 基础：人和 Agent 都能高效操作）
+
+- **Outliner v2 / Inspector v2**：层级分组、搜索、多选、固定选中、字段搜索、编辑 diff 提示；Prefab 雏形
+  （复制实体组 + 参数化覆盖）。
+- **Viewport 交互**：ray pick（AABB/实体）、点击选中、选择框、变换 gizmo（移动/旋转/缩放）、相机 bookmarks；
+  渲染端可先返回简化拾取信息（CPU AABB + 屏幕投影），逐步做 ID buffer。
+- **Sequencer / 镜头**：`shots` 时间线（多相机、时长、切换、运动路径）；导出序列帧/联系表；Studio scrub 时间线；
+  `nx-mcp` 工具 `nx_get_timeline`/`nx_set_timeline`。
+- **Workspace/项目**：多场景项目、新建/载入/复制/重命名/删除、最近项目 launcher、自动保存/崩溃恢复、
+  资源引用检查；保持现有 SceneStore 事务语义。
+- **Jobs / evidence**：把 render/preview/E2E 作为 job 记录（id、状态、时长、产物）；诊断页/系统行可见。
+
+### Phase 2（数字孪生数据与运行）
+
+- **实时数据源适配**：本地 CSV/JSON/HTTP polling → telemetry channels；时间范围/循环/实时模式；
+  历史回放条；告警阈值/滞回；数据质量/超时。
+- **固定步长 runtime 预览**：由烘焙脚本升级为 tick loop（可先半实时 10–15 fps，随后目标 60 fps），
+  `play/pause/step/tick`、相机/输入、profiler（frame_ms/draw calls/tris/gpu bytes）；
+  `nx-mcp` 的 play/query 工具（对标 `play.start`、`play.query`、`play.measure`）。
+- **数字孪生叠加层**：标签、告警、仪表盘、图表由数据生成；点选/悬浮拾取信息；2D 平面图 overlay；
+  离线地理/工程坐标（本地原点 + 局部坐标）。
+- **数据驱动扩展**：telemetry bindings 支持 transform/light；可视化绑定编辑/测试工具。
+
+### Phase 3（资产/材质/渲染质量，按真实项目拉动）
+
+- **Material Library**：`.material.json` 类似的可复用材质文件 + presets；`material.validate / preview / measure / compare`；
+  将 glTF/材质贴图、pattern、unlit、bloom 组合为资产。
+- **资产库**：缩略图/尺寸/来源/引用图；本地 cache + 可选 shared folder（只做本地目录，不做云）；
+  导入/复制/清理；引用校验/依赖图。
+- **渲染质量**：可选 IBL/环境光、阴影 cascade/soft、MSAA/超采样、tonemap/exposure、雾/体积光（demo 级）；
+  alpha blend/排序；性能预算；保留 `bloom` 作为“质量开关”。
+- **数字孪生资产生产**：从 2D 图纸/图片/表格生成布局与标注（离线），与模型导入；2D→3D 工作流；
+  大规模场景的分块/实例化/LOD。
+
+### Phase 4（游戏化与平台，不是当前焦点）
+
+- 预制体/脚本/物理/音频/输入/碰撞/简单 gameplay loop；多人/回滚作为明确后置；
+- Export/build/ship（native 包里带 runtime，必要时 wasm/web viewer）；插件/Marketplace 不是近期重点；
+- 训练/仿真 vertical（评分卡、事件、回放）可复用 telemetry 和 runtime。
+
+## 6. 立即可交付的验收（本迭代）
+
+- 计划文档：本文（引用 Talos 资料 + NX 差距 + 路线图 + 风险）。
+- `nx-mcp`：
+  - `cargo test -q -p nx_mcp`：协议 initialize/list/call、JSON-RPC 错误、关键 tools schema、fake Studio 读写/错误；
+  - 真实后端 smoke（脚本/手工）：读 scene → apply ops → state → undo → checkpoint/restore → runtime → screenshot；
+  - README：配置样例、工具列表、限制（loopback、无鉴权、单会话、无资源上传）。
+- 旗舰 pump hall：1440×810 静态截图、20 帧序列、docs 报告、`settings.bloom` 文档/测试；与旧 demo 回归。
+- 资产浏览器：作为下一迭代（P0-C）但端点设计/字段在本计划定稿；避免同一迭代做太多 UI 改动。
+
+## 7. 风险与护栏
+
+- **不能过度承诺**：Talos 的渲染（云/水/体积/多人等）远多于 NX；NX 当前是“数字孪生优先的可验证 AI 编辑器”，
+  demo 观感（Bloom/HUD/高模）不等于实时 AAA 渲染。
+- **Agent 安全**：MCP server 默认只连 `127.0.0.1` Studio；不暴露 key；写操作需显式 `ops` 并返回 revision/generation；
+  无删除文件/上传/执行任意命令工具；错误和 diff 可见；可撤销/checkpoint。
+- **确定性**：MCP 工具不要自动重试非幂等操作；每次写用期望 revision/generation，避免并发覆盖。
+- **资产/路径**：所有引用保持 `assets/` 相对路径、E013/E014/E008 校验；不信任外部路径；上传/共享以后做。
+- **性能**：pump hall 为静态/烘焙 demo；不把 20 帧烘焙称为实时循环；后续 profiler/runtime 先量后测。
+- **回归**：旧 demo、GPU tests、browser E2E、mock smoke 保持；新功能通过 flag/新字段默认不改变旧行为
+  （`settings.bloom` 默认 false；新 demo 独立文件）。
+
+## 8. 参考链接
+
+- Talos docs index: <https://docs.talosengine.ai/0.8/llms.txt>
+- Editor & managed sessions: <https://docs.talosengine.ai/0.8/guides/editor.md>
+- Asset library: <https://docs.talosengine.ai/0.8/guides/asset-library.md>
+- Materials: <https://docs.talosengine.ai/0.8/guides/materials.md>
+- AI editor: <https://talosengine.ai/ai/> · Why: <https://talosengine.ai/why/> ·
+  Features: <https://talosengine.ai/features/> · Rendering: <https://talosengine.ai/rendering/> ·
+  Sequencer: <https://talosengine.ai/sequencer/> · Digital twinning: <https://talosengine.ai/training/digital-twinning/>

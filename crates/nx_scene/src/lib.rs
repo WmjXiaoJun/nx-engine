@@ -1532,6 +1532,10 @@ pub struct RenderSettings {
     /// camera entity is used.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub active_camera: Option<String>,
+    /// Optional HDR + bloom post-process for bright emissive surfaces (HUDs,
+    /// windows, signal lamps). Default false; old scenes render unchanged.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub bloom: bool,
 }
 
 impl Default for RenderSettings {
@@ -1541,6 +1545,7 @@ impl Default for RenderSettings {
             height: default_height(),
             clear_color: default_clear_color(),
             active_camera: None,
+            bloom: false,
         }
     }
 }

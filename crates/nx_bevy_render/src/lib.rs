@@ -36,9 +36,10 @@ use std::time::{Duration, Instant};
 use bevy::{
     app::SubApps,
     asset::RenderAssetUsages,
-    camera::RenderTarget,
+    camera::{Hdr, RenderTarget},
     core_pipeline::tonemapping::Tonemapping,
     image::{Image, ImageSampler},
+    post_process::bloom::Bloom,
     prelude::*,
     render::{
         mesh::{Indices, PrimitiveTopology, UvChannel},
@@ -1302,10 +1303,15 @@ fn spawn_nx_scene(
                 let aspect = camera
                     .aspect
                     .unwrap_or(bounds.width as f32 / bounds.height.max(1) as f32);
+                let tonemapping = if scene.settings.bloom {
+                    Tonemapping::TonyMcMapface
+                } else {
+                    Tonemapping::Linear
+                };
                 entity_commands.insert((
                     Camera3d::default(),
                     target.0.clone(),
-                    Tonemapping::Linear,
+                    tonemapping,
                     Projection::Perspective(PerspectiveProjection {
                         fov: camera.fov_deg.to_radians(),
                         near: camera.near,
@@ -1314,6 +1320,18 @@ fn spawn_nx_scene(
                         ..default()
                     }),
                 ));
+                if scene.settings.bloom {
+                    // HDR + bloom is opt-in per scene (`settings.bloom: true`);
+                    // old scenes keep the exact P0/P1 linear camera path.
+                    entity_commands.insert((
+                        Hdr,
+                        Bloom {
+                            intensity: 0.32,
+                            low_frequency_boost: 0.72,
+                            ..Bloom::NATURAL
+                        },
+                    ));
+                }
             }
         }
     }

@@ -25,6 +25,7 @@
 | 08 | **Pattern Gallery**（新几何 + 程序化图案 + unlit） | 静态渲染（也可在 Studio 编辑） | `nx_render_scene`；`.\start-studio.ps1 -Scene demos\scenes\pattern-gallery.json` | 960×540，12 实体/7 材质；checker/stripes/grid/dots 图案、cylinder/cone/torus/capsule、unlit 方块、chrome 球 | `scenes/pattern-gallery.{json,png}` |
 | 09 | **Animation Showcase**（属性动画 clip + animator + scrub） | Studio 交互式播放/单步/scrub | `.\start-studio.ps1 -Scene demos\scenes\animation-showcase.json` | 640×360，12fps/2s → 24 帧；5 clips / 5 动画实体；linear/step/smooth + animator speed/loop | `scenes/animation-showcase.json` |
 | 10 | **Digital Twin Showcase**（glTF/GLB 模型 + glTF/scene-material 贴图 + 遥测绑定 + 数字孪生） | Studio 编辑 MODEL / 材质贴图 / 播放，或静态渲染 | `.\start-studio.ps1 -Scene demos\scenes\digital-twin-showcase.json` | 960×540，14 实体/7 材质/20 帧；导入 26-node GLB 泵站（内嵌遥测屏幕 PNG），甲板四张外置 PBR 贴图 + 外置 emissive 遥测屏，传感器 + 旋转扫描环；2 遥测通道/3 绑定（高温/阀门告警）；材质覆盖可见变化 | `scenes/digital-twin-showcase.{json,png}` |
+| 11 | **Digital Twin Pump Hall**（室内旗舰：三泵组 + 全息 HUD + 遥测告警 + 可选 HDR/Bloom） | Studio 编辑/播放，或静态渲染 | `.\start-studio.ps1 -Scene demos\scenes\digital-twin-pump-hall.json` | 1440×810，21 实体/12 场景材质/20 帧；592-node/27-material GLB + 22 张程序化 PNG；三台蓝色泵组、过滤罐、钢结构、湿地面、HUD 卡 + Digital Twin Station、地面/轮毂全息环；2 遥测通道/3 绑定（1.0 s 峰值 HUD A+站变红、HUD C 变琥珀）；`settings.bloom=true` 默认关闭的 HDR+Bloom | `scenes/digital-twin-pump-hall.json`、`docs/nx/screenshots/digital-twin-pump-hall*.png` |
 
 页面顺序：Hero → 数字一览 → `01 + 02` Live edits → `03` Direct edit → `04` Original scenes（含 04D）→ `05` History story → `06` Reproduce & data notes → Footer。
 
@@ -37,6 +38,8 @@
 > 在 Studio 打开后可在「材质 → PATTERN / UNLIT」改图案/颜色/scale，或添加 圆柱/圆锥/圆环/胶囊 后应用看 After；详见 `docs/nx/P2_2_REPORT.md`、`docs/rfcs/0007-materials-and-primitives.md` 与 `docs/nx/screenshots/pattern-gallery*.png`。
 > **属性动画 demo**：`scenes/animation-showcase.json`（24 帧）→ `.\start-studio.ps1 -Scene demos\scenes\animation-showcase.json`；详见 `docs/nx/P2_2_ANIMATION_REPORT.md`。
 > **数字孪生 demo**：`scenes/digital-twin-showcase.json` 引用 `assets/models/nx/twin_pump_station.glb` 与 `assets/textures/nx/` 的外置 PNG（甲板四贴图、遥测屏 baseColor+emissive），并带 `telemetry` 通道 + `bindings`（高温/阀门 → 传感器与遥测屏告警色；运行时 20 帧，frame 10 峰值）；详见 `docs/design/DIGITAL_TWIN.md`、`docs/rfcs/0009-model-assets.md`、`docs/rfcs/0010-gltf-textures.md`、`docs/rfcs/0011-material-textures.md`、`docs/rfcs/0012-telemetry-bindings.md`，报告 `docs/nx/P2_2_MODEL_ASSETS_REPORT.md` / `P2_2_TEXTURES_REPORT.md` / `P2_2_MATERIAL_TEXTURES_REPORT.md` / `P2_2_TELEMETRY_REPORT.md`。
+> **室内泵房旗舰（P2-3）**：`scenes/digital-twin-pump-hall.json` 是独立的 1440×810 旗舰 demo（旧 demo 是回归 fixture，不动）；`assets/models/nx/facility/north_booster_hall.glb`（592 nodes / 37 meshes / 27 materials / 9 images）、`unit_ui_quad.glb`、`assets/textures/nx/facility/`（22 张原创 PNG，7.23 MB）由 `tools/generate-facility-textures.mjs` / `tools/generate-facility-demo.mjs` 确定性生成。`settings.bloom` 默认 false，只在本 demo 打开；帧 0 与静态图字节一致，帧 10 峰值 HUD A+站红、HUD C 琥珀（vs 帧 0：203,913 px / 17.48%，MAE 3.20 @ threshold 8）。截图 `docs/nx/screenshots/digital-twin-pump-hall{,-peak,-contact-sheet}.png`；详见 `docs/rfcs/0013-bloom-and-pump-hall.md` 与 `docs/nx/P2_3_PUMP_HALL_AND_MCP_REPORT.md`。
+> **Agent/MCP**：`crates/nx_mcp` 的 `nx-mcp` 可让外部 AI 助手通过 MCP 读取/编辑/回滚/渲染 NX Studio；配置与工具见 `crates/nx_mcp/README.md`、`docs/rfcs/0014-mcp-agent-bridge.md`；路线见 `docs/design/TALOS_ANALYSIS_AND_PLAN.md`。
 
 ---
 

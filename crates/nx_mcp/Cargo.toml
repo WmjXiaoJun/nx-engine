@@ -1,0 +1,18 @@
+[package]
+name = "nx_mcp"
+version = "0.1.0"
+edition = "2024"
+license = "MIT OR Apache-2.0"
+description = "MCP (stdio JSON-RPC) bridge for NX Studio: let external AI assistants read, edit and verify scenes"
+publish = false
+
+[lib]
+name = "nx_mcp"
+path = "src/lib.rs"
+
+[[bin]]
+name = "nx-mcp"
+path = "src/main.rs"
+
+[dependencies]
+serde_json = "1"

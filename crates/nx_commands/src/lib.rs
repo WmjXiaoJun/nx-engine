@@ -554,6 +554,7 @@ fn field_spec(node: SchemaNode, field: &str, light_is_point: bool) -> Option<Fie
             "width" | "height" => spec(Scalar, NotAllowed),
             "clear_color" => spec(Vec3, NotAllowed),
             "active_camera" => spec(Scalar, OptionalScalar),
+            "bloom" => spec(Scalar, OptionalScalar),
             _ => None,
         },
         Runtime => match field {
