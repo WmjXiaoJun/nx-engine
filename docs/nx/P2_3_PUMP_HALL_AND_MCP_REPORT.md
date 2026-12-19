@@ -153,6 +153,7 @@ design/security: [RFC 0014](../rfcs/0014-mcp-agent-bridge.md).
 | `nx_mcp` real backend smoke | **33/33 checks** |
 | Pump hall static | 1440×810 PNG, byte-identical to sequence frame 0 |
 | Pump hall sequence | 20 frames; peak telemetry diff 17.48% / MAE 3.20 @ threshold 8 |
+| GitHub Actions `nx-ci` | run `50520359731` (commit `440727c`): **5/5 jobs success** — core Ubuntu + Windows (incl. `nx_mcp`), Bevy integration, wasm32 check, Studio mock smoke 332 |
 
 Old digital-twin demo counts (14 entities / 7 materials / 2 channels / 3
 bindings / 20 frames), old GLB and textures are untouched.
