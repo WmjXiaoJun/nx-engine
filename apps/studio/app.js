@@ -4754,6 +4754,13 @@ const SCENE_TABS = ['entities', 'materials', 'settings', 'assets'];
         startBoxDrag(event);
         return;
       }
+      // P2-23: Alt+click an entity (not a gizmo handle) duplicates just that
+      // entity in place; locked entities / empty hits are ignored with a log.
+      if (event.altKey && !event.ctrlKey && !event.metaKey) {
+        event.preventDefault();
+        void altClickDuplicateAt(event.clientX, event.clientY);
+        return;
+      }
       void viewportPickAt(event.clientX, event.clientY, event);
     });
     interact.addEventListener('pointermove', (event) => {
@@ -9563,6 +9570,56 @@ const SCENE_TABS = ['entities', 'materials', 'settings', 'assets'];
       selectEntityIds: copies.map((made) => made.id),
       successMessage: `已复制 ${copies.length} 个选中实体（spawn）：${copies.map((made) => made.id).join(', ')} · apply 可 undo`,
     }).then((ok) => { if (ok) renderScenePanel(true); });
+  }
+
+  async function altClickDuplicateAt(clientX, clientY) {
+    if (state.busy || state.pending || !sceneReady() || state.viewportGizmo.busy) return;
+    const rect = viewportImageRect();
+    if (!rect) return;
+    const x = (clientX - rect.left) / rect.width;
+    const y = (clientY - rect.top) / rect.height;
+    if (x < 0 || x > 1 || y < 0 || y > 1) return;
+    state.viewportGizmo.busy = true;
+    try {
+      const payload = await api('POST', '/api/pick', { x, y });
+      state.viewportGizmo.lastPick = payload;
+      state.viewportGizmo.lastPickError = null;
+      if (els.viewportInteract) {
+        els.viewportInteract.dataset.lastPick = payload?.hit ?? '';
+        els.viewportInteract.dataset.lastPickError = '';
+      }
+      const hit = payload?.hit;
+      if (!hit || !sceneData()?.entities?.[hit]) {
+        appendSystem('info', 'Alt+点击：未命中实体，未复制（Alt+拖拽手柄仍为复制拖拽）');
+        return;
+      }
+      if (isEntityLocked(hit)) {
+        appendSystem('info', `Alt+点击：${hit} 已锁定，未复制`);
+        return;
+      }
+      selectEntity(hit);
+      const made = makeEntityCopy(hit);
+      if (!made) return;
+      state.sceneError = null;
+      const ok = await applySceneOps(
+        [{ op: 'spawn', id: made.id, entity: made.entity }],
+        {
+          source: 'edit',
+          outcomeKind: 'edited',
+          selectTab: 'entities',
+          selectEntityId: made.id,
+          successMessage: `Alt+点击复制实体：${hit} → ${made.id}（spawn，仅复制被点击的实体）· apply 可 undo`,
+        },
+      );
+      if (ok) renderScenePanel(true);
+    } catch (error) {
+      state.viewportGizmo.lastPickError = error instanceof ApiError ? error.message : String(error?.message || error);
+      if (els.viewportInteract) els.viewportInteract.dataset.lastPickError = state.viewportGizmo.lastPickError;
+      appendSystem('error', `Alt+点击复制失败：${state.viewportGizmo.lastPickError}`);
+    } finally {
+      state.viewportGizmo.busy = false;
+      updateViewportInteraction();
+    }
   }
 
   function requestDeleteEntity(id, btn) {

@@ -1,5 +1,9 @@
 # P2-22 Report — Centre pivot mode: toolbar toggle + multi-selection origin-average pivot for move/rotate/scale
 
+> **Follow-up:** P2-23 adds Alt+click duplicate (in-place independent copy of the
+> clicked entity, locked/empty guards, Alt+drag preserved); all 20 E2Es pass. See
+> `P2_23_ALT_CLICK_DUPLICATE_REPORT.md` and RFC 0035.
+
 - Date: 2026-12-20
 - Baseline: P2-21 code `7c14b7d` / docs `2972638` (Rust 573 / 5 ignored; server
   147; MCP 10; 18 Studio E2Es 315 checks; mock 332; CI run `50616503861` 5/5)
