@@ -79,6 +79,7 @@ A new **gizmo toolstrip** in the viewport controls row:
 | Legacy Studio E2E | **58/58** |
 | Node mock smoke | **332/332** |
 | Rust 12-package suite | unchanged 566 passed / 5 ignored; server 140; MCP 10 |
+| GitHub Actions `nx-ci` | run `50581406405` (commit `fe577be`): **5/5 jobs success** — core Ubuntu + Windows, Bevy integration crates, wasm32 check, Studio mock smoke 332 |
 
 Transforms E2E covers: toolstrip button order + World + snap readout; World→Local
 redraws X axis along entity rotation; X key toggles back; E activates Rotate and
