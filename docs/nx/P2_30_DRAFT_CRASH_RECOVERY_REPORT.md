@@ -1,5 +1,9 @@
 # P2-30 Report — Local draft / crash recovery: `nx.studio.draft.v1`, 恢复草稿 / 丢弃草稿 banner
 
+> **Follow-up:** P2-31 adds Output Log TXT/JSON export (filtered audit log
+> download); all 28 E2Es pass. See `P2_31_OUTPUT_LOG_EXPORT_REPORT.md` and
+> RFC 0043.
+
 - Date: 2026-12-21
 - Baseline: P2-29 code `d870692` / docs `209cd6b` (Rust 573 / 5 ignored; server
   147; MCP 10; 26 Studio E2Es 405 checks; mock 332; CI run `50649850903` 5/5)

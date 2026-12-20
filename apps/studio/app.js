@@ -3607,6 +3607,73 @@ const SCENE_TABS = ['entities', 'materials', 'settings', 'assets'];
     }
   }
 
+  // P2-31: download the Output Log (current level/search filter) as TXT/JSON.
+  function exportLogs(format = 'txt') {
+    const { all, list } = filteredLogs();
+    const level = String(state.logLevel ?? 'all');
+    const query = String(state.logQuery ?? '').trim();
+    const sceneTitle = state.server?.scene_summary?.title ?? '';
+    const sceneId = state.server?.scene_summary?.id ?? '';
+    const revision = Number(state.sceneInfo?.revision ?? state.server?.revision ?? 0);
+    const exportedAt = new Date().toISOString();
+    const stamp = exportedAt.replace(/[:.]/g, '-');
+    let content = '';
+    let extension = 'txt';
+    let mime = 'text/plain;charset=utf-8';
+    if (format === 'json') {
+      extension = 'json';
+      mime = 'application/json;charset=utf-8';
+      content = `${JSON.stringify({
+        export: 'nx-studio-output-log',
+        version: 1,
+        exported_at: exportedAt,
+        scene: { id: sceneId, title: sceneTitle, revision },
+        filter: { level, query },
+        total: all.length,
+        count: list.length,
+        logs: list,
+      }, null, 2)}\n`;
+    } else {
+      const lines = [
+        'NX Studio — Output Log export',
+        `exported_at: ${exportedAt}`,
+        `scene: ${sceneTitle}${sceneId ? ` (${sceneId})` : ''}`,
+        `revision: ${revision}`,
+        `filter: level=${level}; query="${query.replace(/"/g, '\\"')}"`,
+        `total_logs: ${all.length}; exported_logs: ${list.length}`,
+        '---',
+      ];
+      for (const entry of list) {
+        const seq = entry.seq ?? '?';
+        const lvl = String(entry.level ?? 'info');
+        const at = String(entry.at ?? '');
+        const event = String(entry.event ?? 'log');
+        const rev = entry.revision !== undefined && entry.revision !== null ? ` r${entry.revision}` : '';
+        const msg = String(entry.message ?? '').replace(/\r?\n/g, ' \\n ');
+        lines.push(`#${seq} [${lvl}] ${at} ${event}${rev} ${msg}`);
+      }
+      content = `${lines.join('\n')}\n`;
+    }
+    const filtered = level !== 'all' || query !== '';
+    const filename = `nx-studio-log-${stamp}${filtered ? '-filtered' : ''}.${extension}`;
+    try {
+      const blob = new Blob([content], { type: mime });
+      const url = URL.createObjectURL(blob);
+      const anchor = document.createElement('a');
+      anchor.href = url;
+      anchor.download = filename;
+      anchor.style.display = 'none';
+      document.body.append(anchor);
+      anchor.click();
+      anchor.remove();
+      setTimeout(() => URL.revokeObjectURL(url), 2000);
+      state.lastLogExport = { filename, count: list.length, format, at: exportedAt };
+      appendSystem('success', `已导出 Output Log：${filename} · ${list.length}/${all.length} 条（level=${level}${query ? ` · query="${query}"` : ''}；${format.toUpperCase()}）`);
+    } catch (error) {
+      appendSystem('error', `导出 Output Log 失败：${String(error?.message || error)}`);
+    }
+  }
+
   function renderLogs() {
     const body = els.logsBody;
     if (!body) return;
@@ -3644,7 +3711,7 @@ const SCENE_TABS = ['entities', 'materials', 'settings', 'assets'];
       ),
       el('p', {
         class: 'field-note',
-        text: 'Jobs = 服务端运行计数（apply / undo / redo / restore、最近 apply 耗时、运行时预览烘焙状态）。Output Log = /api/state.log 服务端审计日志；仅展示，不是持久化作业队列。',
+        text: 'Jobs = 服务端运行计数（apply / undo / redo / restore、最近 apply 耗时、运行时预览烘焙状态）。Output Log = /api/state.log 服务端审计日志；可按当前级别/搜索过滤导出 TXT / JSON，但不是持久化作业队列。',
       }),
     );
     body.append(summary);
@@ -3671,10 +3738,20 @@ const SCENE_TABS = ['entities', 'materials', 'settings', 'assets'];
       title: '重新读取 /api/state（含日志与运行计数）',
       onclick: async () => { if (state.busy) return; await refreshStateQuiet(); renderLogs(); },
     }, '↻ 刷新日志');
+    const exportTxtButton = el('button', {
+      type: 'button', class: 'btn btn-sm btn-ghost', id: 'logs-export-txt',
+      title: '导出当前级别/搜索过滤后的日志为文本文件（.txt；含标题/时间/条数/过滤条件）',
+      onclick: () => exportLogs('txt'),
+    }, '导出 TXT');
+    const exportJsonButton = el('button', {
+      type: 'button', class: 'btn btn-sm btn-ghost', id: 'logs-export-json',
+      title: '导出当前级别/搜索过滤后的日志为 JSON（export/version/exported_at/scene/filter/total/count/logs）',
+      onclick: () => exportLogs('json'),
+    }, '导出 JSON');
     body.append(el(
       'div',
       { class: 'log-filters' },
-      levelSelect, searchInput, refreshButton,
+      levelSelect, searchInput, refreshButton, exportTxtButton, exportJsonButton,
       el('span', { class: 'log-count mono', id: 'log-count' }),
     ));
     body.append(el('div', { class: 'log-list', id: 'log-list' }));
