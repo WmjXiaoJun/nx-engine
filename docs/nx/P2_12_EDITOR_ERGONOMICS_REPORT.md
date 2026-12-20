@@ -83,6 +83,7 @@
 | Node mock smoke | 332/332 |
 | Rust 12-package suite | unchanged **570 passed / 5 ignored** |
 | `nx_studio_server --lib` / `nx_mcp` | 144 / 10 |
+| GitHub Actions `nx-ci` | run `50594157844` (commit `491bbfc`): **5/5 jobs success** — core Ubuntu + Windows, Bevy integration crates, wasm32 check, Studio mock smoke 332 |
 
 Ergonomics E2E covers all four features end-to-end in real Chrome (15 checks
 above); artifacts `out/studio/verify/editor-ergonomics-e2e/` (result JSON +
