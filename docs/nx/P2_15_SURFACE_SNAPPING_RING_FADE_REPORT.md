@@ -75,6 +75,7 @@
 | Node mock smoke | 332/332 |
 | Rust 12-package suite | **571 passed / 0 failed / 5 ignored** (+1 pick test) |
 | `nx_studio_server --lib` / `nx_mcp` | **145** / 10 |
+| GitHub Actions `nx-ci` | run `50598941282` (commit `0ad7959`): **5/5 jobs success** — core Ubuntu + Windows, Bevy integration crates, wasm32 check, Studio mock smoke 332 |
 
 Surface E2E artifacts `out/studio/verify/surface-snap-ring-fade-e2e/` (result JSON
 + ring-fade, surface drag/after screenshots; no JS/console errors).
