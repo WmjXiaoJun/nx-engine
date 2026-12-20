@@ -2447,6 +2447,71 @@ const SCENE_TABS = ['entities', 'materials', 'settings', 'assets'];
     return saveShotsStore(store);
   }
 
+  function sceneStoredShots() {
+    const raw = sceneData()?.shots;
+    if (!Array.isArray(raw)) return [];
+    return raw.map((shot) => ({
+      id: shot?.id,
+      name: shot?.name,
+      cameraId: shot?.camera_id,
+      translation: shot?.translation,
+      rotation: shot?.rotation_euler_deg,
+      duration_s: shot?.duration_s ?? CAMERA_SHOT_DEFAULT_DURATION,
+      createdAt: '',
+    })).filter(isValidCameraShot);
+  }
+
+  async function writeShotsToScene() {
+    if (state.busy || state.shotPlayback) return;
+    const shots = loadSceneShots();
+    if (shots.length === 0) {
+      shotError('本机镜头库为空，无法写入场景。');
+      return;
+    }
+    const payload = shots.map((shot) => ({
+      id: shot.id,
+      name: shot.name,
+      camera_id: shot.cameraId,
+      translation: shot.translation.slice(0, 3).map(Number),
+      rotation_euler_deg: shot.rotation.slice(0, 3).map(Number),
+      duration_s: shotDuration(shot),
+    }));
+    shotError('');
+    const ok = await applySceneOps(
+      [{ op: 'set', path: 'shots', value: payload }],
+      {
+        source: 'edit',
+        successMessage: `已写入 ${payload.length} 个镜头到场景 shots（随保存项目 / Ctrl+S 落盘；apply 可 undo）`,
+      },
+    );
+    if (!ok) {
+      shotError('写入场景失败（见提示 / 控制台）。');
+      return;
+    }
+    appendSystem('success', `已将 ${payload.length} 个镜头写入场景 shots：保存项目后随 projects/<name>.json 持久化；其他浏览器打开项目后可「从场景载入」。`);
+    renderSequencer();
+  }
+
+  function loadShotsFromScene() {
+    if (state.shotPlayback) {
+      shotError('镜头序列播放中；请先停止。');
+      return;
+    }
+    const sceneShots = sceneStoredShots();
+    if (sceneShots.length === 0) {
+      shotError('场景里没有 shots（先写入场景并保存/打开项目）。');
+      return;
+    }
+    if (!saveSceneShots(sceneShots)) {
+      shotError('无法写入 localStorage（未载入场景镜头）。');
+      return;
+    }
+    state.shotRenameId = null;
+    shotError('');
+    appendSystem('success', `已从场景 shots 载入 ${sceneShots.length} 个镜头到本机镜头库（覆盖当前场景的本地镜头；不改场景 revision）`);
+    renderSequencer();
+  }
+
   function migrateSceneShots(oldKey, newKey) {
     if (!oldKey || !newKey || oldKey === newKey) return;
     const store = loadShotsStore();
@@ -2858,6 +2923,27 @@ const SCENE_TABS = ['entities', 'materials', 'settings', 'assets'];
         text: `● 播放中：镜头 ${playbackIndex + 1}/${state.shotPlayback.total} ${label} · 下一个镜头前等待 ${playbackShot ? shotDuration(playbackShot).toFixed(1) : '—'} s（每镜头 apply+渲染，非线性实时）`,
       }));
     }
+    const sceneShots = sceneStoredShots();
+    section.append(el(
+      'div',
+      { class: 'shot-scene-row' },
+      el('span', {
+        class: 'field-note', id: 'shot-scene-count',
+        text: `场景 shots：${sceneShots.length} 个 · 本机镜头库：${shots.length} 个（先「写入场景」再保存项目 / Ctrl+S 才随项目落盘；其他浏览器打开项目后用「从场景载入」）`,
+      }),
+      el('button', {
+        type: 'button', class: 'btn btn-xs btn-ghost', id: 'shot-write-scene',
+        disabled: playing || shots.length === 0,
+        title: '把本机镜头库写入场景 shots（一次 apply，可 undo；随保存项目/Ctrl+S 落盘）',
+        onclick: () => void writeShotsToScene(),
+      }, '写入场景'),
+      el('button', {
+        type: 'button', class: 'btn btn-xs btn-ghost', id: 'shot-load-scene',
+        disabled: playing || sceneShots.length === 0,
+        title: '用场景 shots 覆盖本机镜头库（仅 localStorage，不改场景 revision）',
+        onclick: () => loadShotsFromScene(),
+      }, '从场景载入'),
+    ));
     if (shots.length === 0) {
       section.append(el('p', { class: 'field-note', id: 'shot-empty', text: '还没有镜头。调整好相机视角后点击「记录当前视角」；镜头只存在本机浏览器 localStorage（nx.studio.shots.v1）。' }));
       return section;

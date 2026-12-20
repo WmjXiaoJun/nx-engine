@@ -150,6 +150,12 @@ pub struct Scene {
     /// Empty by default and omitted when empty.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub overlays: BTreeMap<String, TextOverlay>,
+    /// Optional camera-shot bookmarks (RFC-0040): pose snapshots + duration
+    /// used by the Studio Sequencer's 相机镜头 timeline. Empty by default and
+    /// omitted when empty. The renderer ignores shots; `camera_id` is not
+    /// required to exist (a snapshot may outlive a deleted camera).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub shots: Vec<CameraShot>,
     #[serde(default)]
     pub entities: BTreeMap<String, Entity>,
     #[serde(default)]
@@ -167,6 +173,7 @@ impl Default for Scene {
             telemetry: BTreeMap::new(),
             bindings: BTreeMap::new(),
             overlays: BTreeMap::new(),
+            shots: Vec::new(),
             entities: BTreeMap::new(),
             materials: BTreeMap::new(),
         }
@@ -196,6 +203,8 @@ struct SceneMirror {
     #[serde(default)]
     overlays: BTreeMap<String, TextOverlay>,
     #[serde(default)]
+    shots: Vec<CameraShot>,
+    #[serde(default)]
     entities: BTreeMap<String, Entity>,
     #[serde(default)]
     materials: BTreeMap<String, Material>,
@@ -212,6 +221,7 @@ impl From<SceneMirror> for Scene {
             telemetry,
             bindings,
             overlays,
+            shots,
             entities,
             materials,
         } = mirror;
@@ -224,10 +234,36 @@ impl From<SceneMirror> for Scene {
             telemetry,
             bindings,
             overlays,
+            shots,
             entities,
             materials,
         }
     }
+}
+
+/// One camera-shot bookmark stored in the scene (RFC-0040): a snapshot of the
+/// active camera's world pose plus the wait duration used by sequential
+/// playback. `id` is unique within the scene's `shots`; `camera_id` names the
+/// camera entity the pose came from (informational / re-activation hint).
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct CameraShot {
+    #[serde(default)]
+    pub id: String,
+    #[serde(default)]
+    pub name: String,
+    #[serde(default)]
+    pub camera_id: String,
+    #[serde(default)]
+    pub translation: [f32; 3],
+    #[serde(default)]
+    pub rotation_euler_deg: [f32; 3],
+    #[serde(default = "default_shot_duration_s")]
+    pub duration_s: f32,
+}
+
+fn default_shot_duration_s() -> f32 {
+    1.5
 }
 
 /// Hint for arrays used where a telemetry/bindings object is required.
@@ -449,6 +485,56 @@ impl Scene {
                 )
                 .with_path("version"),
             );
+        }
+
+        let mut seen_shot_ids: std::collections::HashSet<&str> = std::collections::HashSet::new();
+        for (index, shot) in self.shots.iter().enumerate() {
+            let base = format!("shots[{index}]");
+            if shot.id.trim().is_empty() {
+                errors.push(
+                    SceneError::new(error_code::VALUE, "camera shot id must not be empty")
+                        .with_path(format!("{base}.id")),
+                );
+            } else if !seen_shot_ids.insert(shot.id.as_str()) {
+                errors.push(
+                    SceneError::new(error_code::VALUE, "camera shot id must be unique")
+                        .with_path(format!("{base}.id")),
+                );
+            }
+            if shot.name.trim().is_empty() {
+                errors.push(
+                    SceneError::new(error_code::VALUE, "camera shot name must not be empty")
+                        .with_path(format!("{base}.name")),
+                );
+            }
+            for (axis, value) in shot.translation.iter().enumerate() {
+                if !value.is_finite() {
+                    errors.push(
+                        SceneError::new(error_code::VALUE, "camera shot translation must be finite")
+                            .with_path(format!("{base}.translation[{axis}]")),
+                    );
+                }
+            }
+            for (axis, value) in shot.rotation_euler_deg.iter().enumerate() {
+                if !value.is_finite() {
+                    errors.push(
+                        SceneError::new(
+                            error_code::VALUE,
+                            "camera shot rotation_euler_deg must be finite",
+                        )
+                        .with_path(format!("{base}.rotation_euler_deg[{axis}]")),
+                    );
+                }
+            }
+            if !(shot.duration_s.is_finite() && (0.2..=20.0).contains(&shot.duration_s)) {
+                errors.push(
+                    SceneError::new(
+                        error_code::VALUE,
+                        "camera shot duration_s must be in 0.2..=20",
+                    )
+                    .with_path(format!("{base}.duration_s")),
+                );
+            }
         }
 
         let settings = &self.settings;
@@ -1525,6 +1611,7 @@ impl Scene {
         diff.animations_changed = self.animations != other.animations;
         diff.telemetry_changed = self.telemetry != other.telemetry;
         diff.bindings_changed = self.bindings != other.bindings;
+        diff.shots_changed = self.shots != other.shots;
 
         for id in self.entities.keys() {
             match other.entities.get(id) {
@@ -2617,6 +2704,9 @@ pub struct SceneDiff {
     /// (RFC-0012).
     #[serde(default, skip_serializing_if = "is_false")]
     pub bindings_changed: bool,
+    /// True when the optional camera-shot list changed (RFC-0040).
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub shots_changed: bool,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub added_entities: Vec<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]

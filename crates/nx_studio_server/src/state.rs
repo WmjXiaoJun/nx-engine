@@ -2040,9 +2040,13 @@ impl StudioState {
         let text = std::fs::read_to_string(&full).map_err(|error| {
             StudioError::bad_request(format!("无法读取场景：{error}"))
         })?;
-        let scene = Scene::from_json_str(&text).map_err(|error| {
+        let mut scene = Scene::from_json_str(&text).map_err(|error| {
             StudioError::bad_request(format!("场景校验失败：{error}"))
         })?;
+        // P2-28: opening a scene/project always starts a fresh session at
+        // revision 0 (history/checkpoints/previews are discarded). The file's
+        // stored revision is an artifact of the save, not of the new session.
+        scene.revision = 0;
         let entities = scene.entities.len();
         let materials = scene.materials.len();
         let mut config = (*self.config).clone();

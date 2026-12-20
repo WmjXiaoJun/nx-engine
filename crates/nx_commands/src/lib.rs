@@ -425,6 +425,11 @@ enum SchemaNode {
     AnimationClip,
     AnimationTrack,
     AnimKey,
+    /// `Vec<CameraShot>` (`shots`, RFC-0040).
+    Shots,
+    /// One camera shot (`shots[N]`): id/name/camera_id/translation/
+    /// rotation_euler_deg/duration_s.
+    CameraShot,
     Animator,
     Telemetry,
     TelemetryChannel,
@@ -511,6 +516,10 @@ fn default_bindings() -> Value {
     default_empty_map()
 }
 
+fn default_shots() -> Value {
+    Value::Array(Vec::new())
+}
+
 fn default_model() -> Value {
     serde_json::to_value(ModelRenderer::default()).expect("model defaults serialize")
 }
@@ -546,6 +555,10 @@ fn field_spec(node: SchemaNode, field: &str, light_is_point: bool) -> Option<Fie
             // missing channel/binding with a map-specific hint.
             "telemetry" => spec(Telemetry, Defaulted(default_telemetry)),
             "bindings" => spec(Bindings, Defaulted(default_bindings)),
+            // P2-28 / RFC-0040: optional camera-shot list, omitted while empty.
+            // `set shots = [...]` creates/replaces the whole list; child paths
+            // materialize `[]` and then report the missing index.
+            "shots" => spec(Shots, Defaulted(default_shots)),
             "entities" => spec(Entities, NotAllowed),
             "materials" => spec(Materials, NotAllowed),
             _ => None,
@@ -666,6 +679,12 @@ fn field_spec(node: SchemaNode, field: &str, light_is_point: bool) -> Option<Fie
             "easing" => spec(Scalar, OptionalScalar),
             _ => None,
         },
+        CameraShot => match field {
+            "id" | "name" | "camera_id" => spec(Scalar, NotAllowed),
+            "translation" | "rotation_euler_deg" => spec(Vec3, NotAllowed),
+            "duration_s" => spec(Scalar, NotAllowed),
+            _ => None,
+        },
         Animator => match field {
             "clip" | "speed" | "loop" => spec(Scalar, NotAllowed),
             _ => None,
@@ -700,6 +719,7 @@ fn field_spec(node: SchemaNode, field: &str, light_is_point: bool) -> Option<Fie
         | Tags
         | Tracks
         | Keys
+        | Shots
         | Samples
         | FloatList
         | Scalar => None,
@@ -720,7 +740,7 @@ fn unknown_field_error(node: SchemaNode, field: &str, point_light: bool, path: &
         );
     } else if node == SchemaNode::Root {
         error = error.with_hint(
-            "root fields are `settings`, `runtime`, `animations`, `telemetry`, `bindings`, `entities` and `materials`; `revision`/`version` are managed by the transaction system",
+            "root fields are `settings`, `runtime`, `animations`, `telemetry`, `bindings`, `shots`, `entities` and `materials`; `revision`/`version` are managed by the transaction system",
         );
     }
     error
@@ -815,6 +835,7 @@ fn descend<'a>(
         | SchemaNode::AnimationClip
         | SchemaNode::AnimationTrack
         | SchemaNode::AnimKey
+        | SchemaNode::CameraShot
         | SchemaNode::Animator
         | SchemaNode::TelemetryChannel
         | SchemaNode::TelemetrySample
@@ -872,6 +893,7 @@ fn descend<'a>(
         | SchemaNode::Tags
         | SchemaNode::Tracks
         | SchemaNode::Keys
+        | SchemaNode::Shots
         | SchemaNode::Samples
         | SchemaNode::FloatList => {
             // Elements of numeric/string arrays are scalars; `tracks` and
@@ -879,6 +901,7 @@ fn descend<'a>(
             let element_node = match node {
                 SchemaNode::Tracks => SchemaNode::AnimationTrack,
                 SchemaNode::Keys => SchemaNode::AnimKey,
+                SchemaNode::Shots => SchemaNode::CameraShot,
                 SchemaNode::Samples => SchemaNode::TelemetrySample,
                 _ => SchemaNode::Scalar,
             };
@@ -932,6 +955,7 @@ fn assign(
         | SchemaNode::AnimationClip
         | SchemaNode::AnimationTrack
         | SchemaNode::AnimKey
+        | SchemaNode::CameraShot
         | SchemaNode::Animator
         | SchemaNode::TelemetryChannel
         | SchemaNode::TelemetrySample
@@ -982,6 +1006,7 @@ fn assign(
         | SchemaNode::Tags
         | SchemaNode::Tracks
         | SchemaNode::Keys
+        | SchemaNode::Shots
         | SchemaNode::Samples
         | SchemaNode::FloatList => {
             let array = match current {

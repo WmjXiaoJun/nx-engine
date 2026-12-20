@@ -1,5 +1,9 @@
 # P2-27 Report — Camera shot management: inline rename, update from current view, duplicate, reorder ↑/↓
 
+> **Follow-up:** P2-28 adds camera shots to the scene schema (`shots`) with
+> explicit 写入场景 / 从场景载入 sync and project-JSON persistence; all 25 E2Es
+> pass. See `P2_28_CAMERA_SHOTS_IN_SCENE_SCHEMA_REPORT.md` and RFC 0040.
+
 - Date: 2026-12-20
 - Baseline: P2-26 code `a61bd03` / docs `c3bd203` (Rust 573 / 5 ignored; server
   147; MCP 10; 23 Studio E2Es 372 checks; mock 332; CI run `50625401247` 5/5)

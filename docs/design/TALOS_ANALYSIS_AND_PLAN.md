@@ -8,7 +8,7 @@
   NX 已有 SceneStore 事务/图像 diff/Studio/严格 schema 等很好的底座，接下来要补齐 **Agent 接口层、资产浏览器、
   交互式 viewport/sequencer、项目与工作区、质量/性能反馈**。
 
-> **实施状态（2026-12-20，P2-3 → P2-27）**：P0-A `nx-mcp` 已落地（**20 tools**，真实后端
+> **实施状态（2026-12-20，P2-3 → P2-28）**：P0-A `nx-mcp` 已落地（**20 tools**，真实后端
 > smoke 33/33）；P0-B 泵房旗舰已落地并追加 `settings.cinematic`（SSR/SSAO/程序化 IBL/
 > 体积雾/DOF/色散/暗角）、`scene.overlays` 动态 HUD 文字和 `Material.alpha_mode`；
 > P0-C 资产浏览器首版已落地（`/api/assets` + `/api/asset-file` + Studio `资产` 页签，
@@ -107,6 +107,10 @@
 > **P2-27 相机镜头管理**：行内 `.shot-actions`：更新视角（当前相机 pose 覆盖，保留名/时长）、重命名（内联表单/空名拒绝/取消）、
 > 复制（`源名 副本`，新 id，紧跟源）、↑/↓ 排序（首↑末↓禁用，列表/标尺/播放顺序跟随）；全部仅 localStorage、不改 revision、
 > 播放时禁用。shot-management E2E **12/12**。**仍不写项目文件；管理无 undo；复制共享 pose → 多个 CURRENT。**
+> **P2-28 镜头写入场景 schema**：`Scene.shots: Vec<CameraShot>`（id/name/camera_id/translation/rotation_euler_deg/duration_s，
+> 默认省略；id 唯一/非空、有限向量、0.2–20 校验；`camera_id` 不校验存在）；apply `set shots` + `shots.N.*`；
+> Studio「写入场景」= 一次 apply（+1 rev/可 undo；另存/Ctrl+S 后随项目 JSON 落盘）、「从场景载入」= 覆盖 localStorage（不改 rev）；
+> 显式同步。另修复打开场景/项目 revision 未归零。scene-shots E2E **11/11**。**仍无自动同步/脏标记；本地与场景镜头库是两份。**
 > **仍未做**：真正的实时渲染循环/逐帧 60 fps 视口与帧流式传输
 > （当前 tick 只推进模拟/遥测，不逐帧出图；编辑器视口仍是 PNG）、套索/替换式框选、层级/父子、
 > 移动中心环、vertex/edge 吸附与法线对齐（当前 SURFACE 为 AABB 命中、枢轴贴点无 resting offset）、
@@ -114,7 +118,7 @@
 > 实时相机预览/滚轮逐事件重渲染延迟、光标枢轴/碰撞/俯仰限制/正交相机/聚焦全部、
 > 圆环远半遮挡、分项吸附值菜单（当前 Shift+点击循环）、
 > 锁定持久化/删除保护、子网格拾取、项目 autosave/崩溃恢复/项目资产、
-> 相机镜头跨淡/缓动/剪辑/循环/暂停/seek/写入项目、镜头管理 undo/多选/拖拽排序、Jobs 持久队列/日志导出/清空/流式、片段管理/F 曲线/拖拽关键帧/实时动画求值、
+> 相机镜头自动同步/跨淡/缓动/剪辑/循环/暂停/seek、镜头管理 undo/多选/拖拽排序、Jobs 持久队列/日志导出/清空/流式、片段管理/F 曲线/拖拽关键帧/实时动画求值、
 > jobs/evidence、真实外部数据源、authored HDRI 等（P1/P2）；Talos 的 Preferences/
 > 快捷键（仅 6 个可映射，固定 Ctrl 键不可改）/Jobs 持久队列/实时视口仍是差距；项目系统已有另存为/列表/打开/重命名/两步删除/
 > Ctrl+S/脏标记（无 autosave/恢复/回收站/项目内资产/缩略图/空白新场景）。详见
@@ -141,7 +145,8 @@
 > `docs/nx/P2_24_TRASH_RESTORE_AND_NEW_BLANK_PROJECT_REPORT.md`、
 > `docs/nx/P2_25_CAMERA_SHOT_TIMELINE_DURATIONS_PLAYBACK_REPORT.md`、
 > `docs/nx/P2_26_TRASH_PURGE_AND_EMPTY_REPORT.md`、
-> `docs/nx/P2_27_CAMERA_SHOT_MANAGEMENT_REPORT.md`、RFC 0015–0039。
+> `docs/nx/P2_27_CAMERA_SHOT_MANAGEMENT_REPORT.md`、
+> `docs/nx/P2_28_CAMERA_SHOTS_IN_SCENE_SCHEMA_REPORT.md`、RFC 0015–0040。
 
 ## 1. 资料来源与阅读范围
 

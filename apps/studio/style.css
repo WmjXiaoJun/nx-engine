@@ -6522,3 +6522,18 @@ body.modal-open {
   font: inherit;
   font-size: 11px;
 }
+
+.shot-scene-row {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+  padding: 4px 6px;
+  border: 1px dashed #36465a;
+  border-radius: 4px;
+  background: #191f27;
+}
+.shot-scene-row .field-note {
+  flex: 1 1 260px;
+  min-width: 0;
+}
