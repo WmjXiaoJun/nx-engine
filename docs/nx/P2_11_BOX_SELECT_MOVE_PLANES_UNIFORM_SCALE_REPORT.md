@@ -79,6 +79,7 @@
 | Rust 12-package suite | **570 passed / 0 failed / 5 ignored** (+2 new server tests) |
 | `nx_studio_server --lib` | **144/144** |
 | `nx_mcp` | 10/10 |
+| GitHub Actions `nx-ci` | run `50592892070` (commit `b62561a`): **5/5 jobs success** — core Ubuntu + Windows, Bevy integration crates, wasm32 check, Studio mock smoke 332 |
 
 Box/handles E2E: pick-box API hero+ice (ground excluded); Shift+drag draws
 orange box; release additively selects hero+ice keeping camera; box hides;
