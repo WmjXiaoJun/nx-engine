@@ -90,6 +90,7 @@
 | Gallery acceptance (`demos/verify/check.mjs`) | **42/42**, 0 console/network problems, desktop 1440 + mobile 390 + file:// |
 | Studio regressions | shell **25/25**, editor **13/13**, transforms **15/15**, assets+SIM **18/18**, legacy **58/58**, mock **332/332** |
 | Live open check | minimal → pump hall: 25 entities, rev0, before.png 1,743,611 B, 10.95 s |
+| GitHub Actions `nx-ci` | run `50588036713` (commit `4e7d856`): **5/5 jobs success** — core Ubuntu + Windows, Bevy integration crates, wasm32 check, Studio mock smoke 332 |
 
 Scene picker E2E covers: 8 cards / pump hall first + FLAGSHIP; Escape closes;
 opening pump hall (~11 s) displays 1440×810 before.png, title, 25 entities, rev0,
