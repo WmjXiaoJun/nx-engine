@@ -8,7 +8,7 @@
   NX 已有 SceneStore 事务/图像 diff/Studio/严格 schema 等很好的底座，接下来要补齐 **Agent 接口层、资产浏览器、
   交互式 viewport/sequencer、项目与工作区、质量/性能反馈**。
 
-> **实施状态（2026-12-20，P2-3 → P2-17）**：P0-A `nx-mcp` 已落地（**20 tools**，真实后端
+> **实施状态（2026-12-20，P2-3 → P2-18）**：P0-A `nx-mcp` 已落地（**20 tools**，真实后端
 > smoke 33/33）；P0-B 泵房旗舰已落地并追加 `settings.cinematic`（SSR/SSAO/程序化 IBL/
 > 体积雾/DOF/色散/暗角）、`scene.overlays` 动态 HUD 文字和 `Material.alpha_mode`；
 > P0-C 资产浏览器首版已落地（`/api/assets` + `/api/asset-file` + Studio `资产` 页签，
@@ -70,13 +70,19 @@
 > **P2-17 编辑器偏好**：Edit→编辑器偏好设置 / Ctrl+, 弹窗；吸附默认值 + 分项开关、6 个可重映射快捷键
 > （move/rotate/scale/select/space/frame，a–z 唯一校验），表单恢复默认，localStorage
 > `nx.studio.prefs.v1` 持久化；工具条标题/视口提示跟随键位；旧键失效。prefs E2E **17/17**。
+> **P2-18 Sequencer-lite**：drawer Sequencer 标签（片段选择、轨道 lanes、关键帧菱形、标尺/播放头、
+> 播放/暂停/+1/首帧、时间线 scrub→运行时预览烘焙）；选中 key 表单 at/X/Y/Z/easing，
+> Apply=`set animations` 一次 CAS apply/undo；Delete（至少留 1 key）；播放头处添加 key（当前作者值，
+> 排序）；一次 undo 精确恢复。sequencer E2E **15/15**。**无相机镜头/剪辑轨、片段/轨道管理、拖菱形、
+> F 曲线、autokey、实时动画求值。**
 > **仍未做**：真正的实时渲染循环/逐帧 60 fps 视口与帧流式传输
 > （当前 tick 只推进模拟/遥测，不逐帧出图；编辑器视口仍是 PNG）、套索/替换式框选、层级/父子、
 > 中心枢轴、移动中心环、vertex/edge 吸附与法线对齐（当前 SURFACE 为 AABB 命中、枢轴贴点无 resting offset）、
 > 环的真实几何遮挡（当前仅深度淡化，暗半仍可拖）、Alt 点击复制/实例化/层级复制、
 > 实时相机预览/滚轮逐事件重渲染延迟、光标枢轴/碰撞/俯仰限制/正交相机/聚焦全部、
 > 圆环远半遮挡、分项吸附值菜单（当前 Shift+点击循环）、
-> 锁定持久化/删除保护、子网格拾取、sequencer、workspace/projects、
+> 锁定持久化/删除保护、子网格拾取、workspace/projects 删除重命名等、
+> 相机镜头/剪辑轨/片段管理/F 曲线/拖拽关键帧/实时动画求值、
 > jobs/evidence、真实外部数据源、authored HDRI 等（P1/P2）；Talos 的 Preferences/
 > 快捷键（仅 6 个可映射，固定 Ctrl 键不可改）/Jobs/Output Log/实时视口仍是差距；项目系统目前仅另存为/列表/打开（无删除/重命名/
 > autosave/未保存守卫/项目内资产/缩略图/空白新场景）。详见
@@ -93,7 +99,8 @@
 > `docs/nx/P2_14_ALT_DUPLICATE_GROUP_OPS_MOVE_VIEW_RING_REPORT.md`、
 > `docs/nx/P2_15_SURFACE_SNAPPING_RING_FADE_REPORT.md`、
 > `docs/nx/P2_16_WORKSPACE_PROJECTS_SAVE_OPEN_REPORT.md`、
-> `docs/nx/P2_17_EDITOR_PREFERENCES_REMAP_SHORTCUTS_REPORT.md`、RFC 0015–0029。
+> `docs/nx/P2_17_EDITOR_PREFERENCES_REMAP_SHORTCUTS_REPORT.md`、
+> `docs/nx/P2_18_SEQUENCER_LITE_ANIMATION_TIMELINE_REPORT.md`、RFC 0015–0030。
 
 ## 1. 资料来源与阅读范围
 

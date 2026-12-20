@@ -1,5 +1,9 @@
 # P2-17 Report — Editor preferences: snap defaults / per-type modes, remappable W/E/R/Q/X/F shortcuts, localStorage persistence
 
+> **Follow-up:** P2-18 adds Sequencer-lite (animation clip/track timeline, keyframe
+> editing via CAS apply + undo); all regressions pass. See
+> `P2_18_SEQUENCER_LITE_ANIMATION_TIMELINE_REPORT.md` and RFC 0030.
+
 - Date: 2026-12-20
 - Baseline: P2-16 code `a3ffb77` / docs `7fb637f` (Rust 572 / 5 ignored; server
   146; MCP 10; projects E2E 15/15; surface 12/12; alt/group 13/13; camera 14/14;

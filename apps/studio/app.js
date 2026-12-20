@@ -171,6 +171,8 @@ const SCENE_TABS = ['entities', 'materials', 'settings', 'assets'];
     redoLabel: $('#redo-label'),
 
     statusBody: $('#status-body'),
+    sequencerBody: $('#sequencer-body'),
+    sequencerMeta: $('#sequencer-meta'),
     statusModeChip: $('#status-mode-chip'),
   };
 
@@ -190,6 +192,7 @@ const SCENE_TABS = ['entities', 'materials', 'settings', 'assets'];
     scenesCache: null,
     projectsCache: null,
     keymap: { move: 'w', rotate: 'e', scale: 'r', select: 'q', space: 'x', frame: 'f' },
+    sequencer: { clipId: null, trackIndex: 0, keyIndex: null },
     sceneOpening: null,
     busy: null, // null | 'prompt' | 'apply' | 'edit' | 'undo' | 'redo' | 'restore' | 'checkpoint' | 'model' | 'refresh'
     pending: null, // { promptText, batch, preview, receivedAt, ... }
@@ -1074,10 +1077,11 @@ const SCENE_TABS = ['entities', 'materials', 'settings', 'assets'];
   }
 
   function setDrawerTab(tab, { expand = true } = {}) {
-    if (!['prompt', 'review', 'status'].includes(tab)) return;
+    if (!['prompt', 'review', 'status', 'sequencer'].includes(tab)) return;
     state.drawerTab = tab;
     if (expand) state.drawerCollapsed = false;
     applyDrawerState();
+    if (tab === 'sequencer') renderSequencer();
   }
 
   function toggleDrawer(force) {
@@ -1322,6 +1326,7 @@ const SCENE_TABS = ['entities', 'materials', 'settings', 'assets'];
         { label: '重置视口播放', action: 'resetView' },
       ],
       window: [
+        { label: 'Sequencer · 时间线', action: 'drawer:sequencer' },
         { label: '提示 / 控制台', action: 'drawer:prompt' },
         { label: '变更审核', action: 'drawer:review' },
         { label: '状态', action: 'drawer:status' },
@@ -1907,6 +1912,387 @@ const SCENE_TABS = ['entities', 'materials', 'settings', 'assets'];
         if (els.prefsModal?.hidden !== false) void openPrefsModal();
       }
     });
+  }
+
+  // ── P2-18 Sequencer-lite: animation clips, tracks, keyframe editing ────────
+
+  function sequencerFps() {
+    const raw = Number(state.runtime?.fps ?? sceneData()?.runtime?.fps ?? 12);
+    return Number.isFinite(raw) && raw > 0 ? Math.min(Math.max(raw, 1), 30) : 12;
+  }
+
+  function sequencerTime() {
+    const frame = Math.max(0, Math.round(Number(state.runtimeFrame ?? 0)));
+    return frame / sequencerFps();
+  }
+
+  function sequencerContext() {
+    const scene = sceneData();
+    const animations = isPlainObject(scene?.animations) ? scene.animations : {};
+    const ids = Object.keys(animations);
+    if (ids.length === 0) return null;
+    if (!state.sequencer.clipId || !animations[state.sequencer.clipId]) {
+      state.sequencer.clipId = ids[0];
+    }
+    const clipId = state.sequencer.clipId;
+    const clip = animations[clipId];
+    const tracks = Array.isArray(clip?.tracks) ? clip.tracks : [];
+    if (tracks.length === 0) {
+      state.sequencer.trackIndex = null;
+      state.sequencer.keyIndex = null;
+      return { clipId, clip, tracks, track: null, trackIndex: null, keyIndex: null };
+    }
+    if (!Number.isInteger(state.sequencer.trackIndex) || state.sequencer.trackIndex < 0 || state.sequencer.trackIndex >= tracks.length) {
+      state.sequencer.trackIndex = 0;
+    }
+    const trackIndex = state.sequencer.trackIndex;
+    const track = tracks[trackIndex];
+    const keys = Array.isArray(track?.keys) ? track.keys : [];
+    if (state.sequencer.keyIndex !== null && (!Number.isInteger(state.sequencer.keyIndex) || state.sequencer.keyIndex < 0 || state.sequencer.keyIndex >= keys.length)) {
+      state.sequencer.keyIndex = null;
+    }
+    return { clipId, clip, tracks, track, trackIndex, keyIndex: state.sequencer.keyIndex };
+  }
+
+  function sequencerError(message) {
+    const node = els.sequencerBody?.querySelector('#sequencer-error');
+    if (!node) return;
+    node.hidden = !message;
+    node.textContent = message || '';
+  }
+
+  function syncSequencerPlayhead() {
+    if (!els.sequencerBody) return;
+    const ctx = sequencerContext();
+    if (!ctx) return;
+    const duration = Math.max(Number(ctx.clip?.duration_s ?? 0), 0.001);
+    const pct = Math.min(1, Math.max(0, sequencerTime() / duration)) * 100;
+    for (const node of els.sequencerBody.querySelectorAll('[data-sequencer-playhead]')) {
+      node.style.left = `${pct}%`;
+    }
+    const readout = els.sequencerBody.querySelector('#sequencer-time-readout');
+    if (readout) {
+      const frames = state.runtime?.frames?.length ?? state.runtime?.frame_count ?? 0;
+      readout.textContent = `播放头 ${sequencerTime().toFixed(2)} s · 帧 ${Math.max(0, Math.round(Number(state.runtimeFrame ?? 0)))}/${Math.max(0, Number(frames) - 1)}`;
+    }
+  }
+
+  function sequencerAuthoredValue(track) {
+    const entity = sceneData()?.entities?.[track?.target];
+    if (!entity) return null;
+    const tf = entity.transform ?? {};
+    const raw = track.property === 'transform.rotation_euler_deg'
+      ? tf.rotation_euler_deg
+      : track.property === 'transform.scale'
+        ? tf.scale
+        : tf.translation;
+    if (!Array.isArray(raw) || raw.length < 3) return null;
+    const value = raw.slice(0, 3).map(Number);
+    return value.every((item) => Number.isFinite(item)) ? value : null;
+  }
+
+  async function sequencerCommitKeys(newKeys, nextKeyIndex, message) {
+    const ctx = sequencerContext();
+    const scene = sceneData();
+    if (!ctx || !scene || !Number.isInteger(ctx.trackIndex)) return false;
+    const animations = deepClone(scene.animations ?? {});
+    const track = animations?.[ctx.clipId]?.tracks?.[ctx.trackIndex];
+    if (!track) return false;
+    const previousIndex = state.sequencer.keyIndex;
+    track.keys = newKeys;
+    state.sequencer.keyIndex = nextKeyIndex;
+    const ok = await applySceneOps(
+      [{ op: 'set', path: 'animations', value: animations }],
+      { source: 'edit', successMessage: message },
+    );
+    if (!ok) {
+      state.sequencer.keyIndex = previousIndex;
+      renderSequencer();
+    }
+    return ok;
+  }
+
+  async function seekSequencerTo(time) {
+    const ctx = sequencerContext();
+    if (!ctx) return;
+    const duration = Math.max(Number(ctx.clip?.duration_s ?? 0), 0.001);
+    const clamped = Math.min(Math.max(Number(time) || 0, 0), duration);
+    const usable = runtimeUsable();
+    const fps = sequencerFps();
+    if (usable) {
+      stopRuntimePlayback();
+      const frame = Math.min(Math.max(Math.round(clamped * fps), 0), usable.frames.length - 1);
+      state.runtimeView = true;
+      state.runtimeFrame = frame;
+      state.imageFailed = false;
+      state.runtimeError = null;
+      renderViewport();
+      syncSequencerPlayhead();
+      return;
+    }
+    if (!runtimeAvailable()) return;
+    await requestRuntimePreview('scrub', Math.max(0, Math.round(clamped * fps)));
+  }
+
+  function renderSequencer() {
+    const body = els.sequencerBody;
+    if (!body) return;
+    const scene = sceneData();
+    const animations = isPlainObject(scene?.animations) ? scene.animations : {};
+    const ids = Object.keys(animations);
+    body.replaceChildren();
+    if (!scene || ids.length === 0) {
+      if (els.sequencerMeta) els.sequencerMeta.textContent = '无动画片段';
+      body.append(el('p', {
+        class: 'scene-hint',
+        text: '当前场景没有 animations 片段。打开 Animation Showcase（场景…）可查看/编辑关键帧时间线。',
+      }));
+      return;
+    }
+    const ctx = sequencerContext();
+    if (!ctx) return;
+    const duration = Math.max(Number(ctx.clip?.duration_s ?? 0), 0.001);
+    const fps = sequencerFps();
+    const frameCount = state.runtime?.frames?.length ?? state.runtime?.frame_count ?? 0;
+    if (els.sequencerMeta) {
+      els.sequencerMeta.textContent = `${ctx.clipId} · ${duration.toFixed(2)} s · ${fps} fps · ${ctx.tracks.length} 轨道`;
+    }
+    const root = el('div', { class: 'sequencer-root' });
+
+    const clipSelect = el('select', { id: 'sequencer-clip', 'aria-label': '动画片段' });
+    for (const id of ids) {
+      const clip = animations[id];
+      clipSelect.append(el('option', { value: id, text: `${id} · ${Number(clip?.duration_s ?? 0).toFixed(2)} s` }));
+    }
+    clipSelect.value = ctx.clipId;
+    clipSelect.addEventListener('change', () => {
+      state.sequencer = { clipId: clipSelect.value, trackIndex: 0, keyIndex: null };
+      renderSequencer();
+    });
+    const toolbar = el(
+      'div',
+      { class: 'sequencer-toolbar' },
+      el('label', { class: 'sequencer-clip-label' }, el('span', { text: '片段' }), clipSelect),
+      el('button', {
+        type: 'button', class: 'btn btn-sm btn-ghost', id: 'sequencer-play', title: '播放/烘焙运行时预览',
+        onclick: () => { void onRuntimePlayClick(); },
+      }, '▶ 播放'),
+      el('button', {
+        type: 'button', class: 'btn btn-sm btn-ghost', id: 'sequencer-pause', title: '暂停',
+        onclick: () => { pauseRuntimePlayback(); syncSequencerPlayhead(); },
+      }, '⏸ 暂停'),
+      el('button', {
+        type: 'button', class: 'btn btn-sm btn-ghost', id: 'sequencer-step', title: '前进一帧',
+        onclick: () => { void onRuntimeStepClick(); },
+      }, '+1 帧'),
+      el('button', {
+        type: 'button', class: 'btn btn-sm btn-ghost', id: 'sequencer-first', title: '回到首帧',
+        onclick: () => { void seekSequencerTo(0); },
+      }, '⏮ 首帧'),
+      el('span', { class: 'sequencer-time mono', id: 'sequencer-time-readout' }),
+    );
+    root.append(toolbar);
+    if (!runtimeAvailable()) {
+      root.append(el('p', { class: 'field-note', text: '当前场景没有 runtime 预览：关键帧仍可编辑；播放 / 时间线点击不可用。' }));
+    } else if (!runtimeUsable()) {
+      root.append(el('p', { class: 'field-note', text: '运行时预览尚未烘焙：点击播放或时间线会请求 /api/runtime/preview（数秒）；编辑关键帧后需要重新烘焙。' }));
+    }
+    root.append(el('p', { class: 'scene-error', id: 'sequencer-error', hidden: true }));
+
+    const tick = (ratio) => el('span', { class: 'sequencer-tick mono', style: { left: `${ratio * 100}%` }, text: `${(duration * ratio).toFixed(2)}s` });
+    const ruler = el(
+      'div',
+      { class: 'sequencer-ruler' },
+      ...([0, 0.25, 0.5, 0.75, 1].map(tick)),
+      el('span', { class: 'sequencer-playhead', 'data-sequencer-playhead': true }),
+    );
+    ruler.addEventListener('click', (event) => {
+      const rect = ruler.getBoundingClientRect();
+      const ratio = Math.min(1, Math.max(0, (event.clientX - rect.left) / Math.max(1, rect.width)));
+      void seekSequencerTo(ratio * duration);
+    });
+    root.append(el('div', { class: 'sequencer-lane sequencer-ruler-row' }, el('div', { class: 'sequencer-lane-label mono', text: '时间 / 轨道' }), ruler));
+
+    if (ctx.tracks.length === 0) {
+      root.append(el('p', { class: 'scene-hint', text: '该片段没有轨道。' }));
+    }
+    ctx.tracks.forEach((track, tIdx) => {
+      const keys = Array.isArray(track?.keys) ? track.keys : [];
+      const laneTrack = el('div', {
+        class: `sequencer-lane-track${tIdx === ctx.trackIndex ? ' is-track-selected' : ''}`,
+        'data-track-index': String(tIdx),
+      });
+      keys.forEach((key, kIdx) => {
+        const at = Number(key?.at ?? 0);
+        const pct = Math.min(100, Math.max(0, (at / duration) * 100));
+        const selected = ctx.trackIndex === tIdx && ctx.keyIndex === kIdx;
+        const keyButton = el('button', {
+          type: 'button',
+          class: `sequencer-key${selected ? ' is-selected' : ''}`,
+          'data-track-index': String(tIdx),
+          'data-key-index': String(kIdx),
+          'aria-label': `关键帧 ${kIdx + 1} @ ${at.toFixed(2)} s`,
+          title: `${at.toFixed(2)} s · [${(key?.value ?? []).map((value) => Number(value).toFixed(2)).join(', ')}]`,
+          style: { left: `${pct}%` },
+        });
+        keyButton.addEventListener('click', (event) => {
+          event.stopPropagation();
+          state.sequencer.trackIndex = tIdx;
+          state.sequencer.keyIndex = kIdx;
+          renderSequencer();
+        });
+        laneTrack.append(keyButton);
+      });
+      laneTrack.append(el('span', { class: 'sequencer-playhead', 'data-sequencer-playhead': true }));
+      laneTrack.addEventListener('click', (event) => {
+        if (event.target?.closest?.('.sequencer-key')) return;
+        const rect = laneTrack.getBoundingClientRect();
+        const ratio = Math.min(1, Math.max(0, (event.clientX - rect.left) / Math.max(1, rect.width)));
+        state.sequencer.trackIndex = tIdx;
+        state.sequencer.keyIndex = null;
+        renderSequencer();
+        void seekSequencerTo(ratio * duration);
+      });
+      root.append(el(
+        'div',
+        { class: 'sequencer-lane' },
+        el(
+          'div',
+          { class: 'sequencer-lane-label' },
+          el('strong', { text: track?.target ?? '?' }),
+          el('span', { class: 'mono', text: String(track?.property ?? '').replace('transform.', '') }),
+          el('span', { class: 'sequencer-lane-count mono', text: `${keys.length} keys` }),
+        ),
+        laneTrack,
+      ));
+    });
+
+    const addKeyButton = (track) => el('button', {
+      type: 'button', class: 'btn btn-sm btn-ghost', id: 'sequencer-add-key',
+      title: '在当前播放头时间，用实体当前（作者态）属性值添加关键帧',
+      onclick: () => { void sequencerAddKey(track); },
+    }, '＋ 当前时间添加关键帧');
+
+    if (ctx.track && ctx.keyIndex !== null && ctx.track.keys?.[ctx.keyIndex]) {
+      const key = ctx.track.keys[ctx.keyIndex];
+      const value = (Array.isArray(key.value) ? key.value : [0, 0, 0]).slice(0, 3);
+      while (value.length < 3) value.push(0);
+      const atInput = el('input', { type: 'number', id: 'sequencer-key-at', step: '0.01', min: '0', max: String(duration), value: String(Number(key.at ?? 0)) });
+      const valInputs = ['x', 'y', 'z'].map((name, index) => el('input', {
+        type: 'number', id: `sequencer-key-${name}`, step: '0.01', value: String(Number(value[index] ?? 0)), 'aria-label': `关键帧值 ${name.toUpperCase()}`,
+      }));
+      const easingSelect = el('select', { id: 'sequencer-key-easing', 'aria-label': '缓动' });
+      for (const easing of ['linear', 'step', 'smooth']) {
+        easingSelect.append(el('option', { value: easing, text: easing }));
+      }
+      easingSelect.value = key.easing && ['linear', 'step', 'smooth'].includes(key.easing) ? key.easing : 'linear';
+      const form = el(
+        'form',
+        { class: 'sequencer-key-form', id: 'sequencer-key-form' },
+        el('div', { class: 'sequencer-editor-title' },
+          el('strong', { text: `关键帧 #${ctx.keyIndex + 1} · ${ctx.track.target} · ${String(ctx.track.property).replace('transform.', '')}` }),
+          el('span', { class: 'field-note', text: 'at 必须严格递增且在 0..duration 内；easing 作用于到下一个关键帧的区段。' }),
+        ),
+        el('label', { class: 'sequencer-field' }, el('span', { text: 'at (s)' }), atInput),
+        el('label', { class: 'sequencer-field' }, el('span', { text: 'X' }), valInputs[0]),
+        el('label', { class: 'sequencer-field' }, el('span', { text: 'Y' }), valInputs[1]),
+        el('label', { class: 'sequencer-field' }, el('span', { text: 'Z' }), valInputs[2]),
+        el('label', { class: 'sequencer-field' }, el('span', { text: 'easing' }), easingSelect),
+        el('button', { type: 'submit', class: 'btn btn-sm btn-primary', id: 'sequencer-key-apply' }, '应用关键帧'),
+        el('button', {
+          type: 'button', class: 'btn btn-sm btn-danger-ghost', id: 'sequencer-key-delete',
+          onclick: () => { void sequencerDeleteKey(); },
+        }, '删除关键帧'),
+        addKeyButton(ctx.track),
+      );
+      form.addEventListener('submit', (event) => {
+        event.preventDefault();
+        const at = Number(atInput.value);
+        const nextValue = [Number(valInputs[0].value), Number(valInputs[1].value), Number(valInputs[2].value)];
+        const easing = easingSelect.value;
+        void sequencerApplyEdit(at, nextValue, easing);
+      });
+      root.append(el('div', { class: 'sequencer-editor' }, form));
+    } else if (ctx.track && Number.isInteger(ctx.trackIndex)) {
+      root.append(el(
+        'div',
+        { class: 'sequencer-editor' },
+        el('div', { class: 'sequencer-editor-title' },
+          el('strong', { text: `轨道：${ctx.track.target} · ${String(ctx.track.property).replace('transform.', '')}` }),
+          el('span', { class: 'field-note', text: `${ctx.track.keys?.length ?? 0} 个关键帧。点击菱形选择并编辑；点击轨道空白处把播放头定位到该时间。` }),
+        ),
+        addKeyButton(ctx.track),
+      ));
+    } else {
+      root.append(el('p', { class: 'field-note', text: '点击轨道空白处定位播放头，点击菱形选择关键帧。' }));
+    }
+    body.append(root);
+    syncSequencerPlayhead();
+  }
+
+  async function sequencerApplyEdit(at, value, easing) {
+    const ctx = sequencerContext();
+    if (!ctx?.track || ctx.keyIndex === null) return;
+    const duration = Number(ctx.clip.duration_s);
+    const keys = ctx.track.keys ?? [];
+    if (!Number.isFinite(at) || at < 0 || at > duration) {
+      sequencerError(`at 必须在 0..${duration} 秒内`);
+      return;
+    }
+    if (!value.every((item) => Number.isFinite(item))) {
+      sequencerError('关键帧 X/Y/Z 必须是有限数字');
+      return;
+    }
+    const prev = ctx.keyIndex > 0 ? Number(keys[ctx.keyIndex - 1]?.at ?? -1) : -Infinity;
+    const next = ctx.keyIndex < keys.length - 1 ? Number(keys[ctx.keyIndex + 1]?.at ?? Infinity) : Infinity;
+    if (!(at > prev + 1e-6 && at < next - 1e-6)) {
+      sequencerError(`at 必须严格递增：需大于 ${Number.isFinite(prev) ? prev.toFixed(2) : '0'} 且小于 ${Number.isFinite(next) ? next.toFixed(2) : duration.toFixed(2)}`);
+      return;
+    }
+    sequencerError('');
+    const newKeys = deepClone(keys);
+    newKeys[ctx.keyIndex] = { ...newKeys[ctx.keyIndex], at, value, easing };
+    if (easing === 'linear') delete newKeys[ctx.keyIndex].easing;
+    await sequencerCommitKeys(newKeys, ctx.keyIndex, `已更新 ${ctx.track.target} · ${String(ctx.track.property).replace('transform.', '')} 关键帧 #${ctx.keyIndex + 1}：at ${at.toFixed(2)} s · [${value.map((item) => Number(item).toFixed(2)).join(', ')}] · ${easing} · apply 可 undo`);
+  }
+
+  async function sequencerDeleteKey() {
+    const ctx = sequencerContext();
+    if (!ctx?.track || ctx.keyIndex === null) return;
+    const keys = ctx.track.keys ?? [];
+    if (keys.length <= 1) {
+      sequencerError('至少保留 1 个关键帧');
+      return;
+    }
+    sequencerError('');
+    const newKeys = deepClone(keys);
+    const removed = newKeys.splice(ctx.keyIndex, 1)[0];
+    const nextIndex = newKeys.length === 0 ? null : Math.min(ctx.keyIndex, newKeys.length - 1);
+    await sequencerCommitKeys(newKeys, nextIndex, `已删除 ${ctx.track.target} · ${String(ctx.track.property).replace('transform.', '')} 关键帧 @ ${Number(removed?.at ?? 0).toFixed(2)} s · apply 可 undo`);
+  }
+
+  async function sequencerAddKey(track) {
+    const ctx = sequencerContext();
+    if (!ctx || !track) return;
+    const duration = Number(ctx.clip.duration_s);
+    const at = Math.min(Math.max(Math.round(sequencerTime() * 100) / 100, 0), duration);
+    const value = sequencerAuthoredValue(track);
+    if (!value) {
+      sequencerError(`无法读取 ${track.target} 的当前作者态属性值；请先检查实体/属性`);
+      return;
+    }
+    const keys = Array.isArray(track.keys) ? track.keys : [];
+    if (keys.some((key) => Math.abs(Number(key?.at ?? 0) - at) < 0.005)) {
+      sequencerError(`当前播放头 ${at.toFixed(2)} s 已有或过于接近已有 key（at 必须严格递增）`);
+      return;
+    }
+    sequencerError('');
+    const newKeys = deepClone(keys);
+    newKeys.push({ at, value });
+    newKeys.sort((a, b) => Number(a.at) - Number(b.at));
+    const newIndex = newKeys.findIndex((key) => Number(key.at) === at && key.value === value);
+    const index = newIndex >= 0 ? newIndex : newKeys.findIndex((key) => Math.abs(Number(key.at) - at) < 1e-9);
+    await sequencerCommitKeys(newKeys, index, `已在 ${at.toFixed(2)} s 添加 ${track.target} · ${String(track.property).replace('transform.', '')} 关键帧（当前作者值 [${value.map((item) => Number(item).toFixed(2)).join(', ')}]）· apply 可 undo`);
   }
 
   function bindMenus() {
@@ -5119,10 +5505,11 @@ const SCENE_TABS = ['entities', 'materials', 'settings', 'assets'];
     els.app.dataset.view = state.viewMode;
     renderTopbar();
     renderModelSelector();
-    renderViewport();
-    renderReview();
-    renderStatus();
-    syncComposer();
+  renderViewport();
+  renderReview();
+  renderStatus();
+  renderSequencer();
+  syncComposer();
     renderActions();
     renderScenePanel(false);
     syncSceneControls();
@@ -5493,6 +5880,7 @@ const SCENE_TABS = ['entities', 'materials', 'settings', 'assets'];
         state.runtimeFrame = last;
         state.imageFailed = false;
         renderViewport();
+        syncSequencerPlayhead();
         return;
       }
     } else {
@@ -5500,6 +5888,7 @@ const SCENE_TABS = ['entities', 'materials', 'settings', 'assets'];
     }
     state.imageFailed = false;
     renderViewport();
+    syncSequencerPlayhead();
     scheduleRuntimeTick();
   }
 
@@ -5603,6 +5992,7 @@ const SCENE_TABS = ['entities', 'materials', 'settings', 'assets'];
       renderViewport();
     } finally {
       state.runtimeActionPending = false;
+      syncSequencerPlayhead();
     }
   }
 
@@ -5622,6 +6012,7 @@ const SCENE_TABS = ['entities', 'materials', 'settings', 'assets'];
     // dirty/unbaked preview waits for the slider commit (change) to bake once.
     if (usable && !state.runtimeNeedRebake) state.runtimeView = true;
     renderViewport();
+    syncSequencerPlayhead();
   }
 
   async function onRuntimeScrubChange() {
@@ -5656,6 +6047,7 @@ const SCENE_TABS = ['entities', 'materials', 'settings', 'assets'];
     } finally {
       state.runtimeActionPending = false;
       renderViewport();
+      syncSequencerPlayhead();
     }
   }
 
