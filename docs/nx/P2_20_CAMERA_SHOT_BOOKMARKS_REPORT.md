@@ -55,6 +55,7 @@
 | Node mock smoke | 332/332 |
 | Rust 12-package suite | unchanged **573 passed / 0 failed / 5 ignored** |
 | `nx_studio_server --lib` / `nx_mcp` | 147 / 10 |
+| GitHub Actions `nx-ci` | run `50614997698` (commit `eddf658`): **5/5 jobs success** — core Ubuntu + Windows, Bevy integration crates, wasm32 check, Studio mock smoke 332 |
 
 Camera shots E2E: empty state/meta; record default (localStorage + CURRENT, rev
 unchanged); F frame-selected clears CURRENT; record `近景`; list jump → rev↑,
