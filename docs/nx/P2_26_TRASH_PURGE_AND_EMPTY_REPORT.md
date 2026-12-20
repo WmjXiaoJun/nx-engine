@@ -54,6 +54,7 @@
 | Node mock smoke | 332/332 |
 | Rust 12-package suite | **573 passed / 0 failed / 5 ignored** |
 | `nx_studio_server --lib` / `nx_mcp` | 147 / 10 |
+| GitHub Actions `nx-ci` | run `50625401247` (commit `a61bd03`): **5/5 jobs success** — core Ubuntu + Windows, Bevy integration crates, wasm32 check, Studio mock smoke 332 |
 
 Artifacts: `out/studio/verify/trash-purge-e2e/` (result JSON + single-purged /
 emptied screenshots).
