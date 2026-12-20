@@ -212,6 +212,7 @@ const SCENE_TABS = ['entities', 'materials', 'settings', 'assets'];
     sequencer: { clipId: null, trackIndex: 0, keyIndex: null },
     shotPlayback: null,
     shotPlayToken: 0,
+    shotRenameId: null,
     logLevel: 'all',
     logQuery: '',
     sceneOpening: null,
@@ -2675,12 +2676,126 @@ const SCENE_TABS = ['entities', 'materials', 'settings', 'assets'];
     }
   }
 
+  function beginCameraShotRename(id) {
+    if (state.shotPlayback) {
+      shotError('镜头序列播放中；请先停止再重命名。');
+      return;
+    }
+    const shots = loadSceneShots();
+    if (!shots.some((shot) => shot.id === id)) return;
+    state.shotRenameId = id;
+    shotError('');
+    renderSequencer();
+    const input = els.sequencerBody?.querySelector('#shot-rename-input');
+    input?.focus();
+    input?.select?.();
+  }
+
+  function renameCameraShot(id, rawName) {
+    if (state.shotPlayback) return;
+    const shots = loadSceneShots();
+    const shot = shots.find((item) => item.id === id);
+    if (!shot) return;
+    const name = String(rawName ?? '').trim().slice(0, 32);
+    if (!name) {
+      shotError('镜头名不能为空（1–32 字符）。');
+      return;
+    }
+    const previous = shot.name;
+    shot.name = name;
+    if (!saveSceneShots(shots)) {
+      shotError('无法写入 localStorage（镜头名未更新）。');
+      return;
+    }
+    state.shotRenameId = null;
+    appendSystem('info', `已重命名镜头「${previous}」→「${name}」（仅本机镜头库）`);
+    renderSequencer();
+  }
+
+  function updateCameraShotFromCurrent(id) {
+    if (state.shotPlayback) {
+      shotError('镜头序列播放中；请先停止再更新镜头。');
+      return;
+    }
+    const active = activeCameraEntity();
+    const tf = active ? cameraTransformOf(active[1]) : null;
+    if (!active || !tf) {
+      shotError('当前场景没有可用的活动相机，无法用当前视角更新镜头。');
+      return;
+    }
+    const shots = loadSceneShots();
+    const shot = shots.find((item) => item.id === id);
+    if (!shot) return;
+    shot.cameraId = active[0];
+    shot.translation = tf.translation;
+    shot.rotation = tf.rotation;
+    if (!saveSceneShots(shots)) {
+      shotError('无法写入 localStorage（镜头视角未更新）。');
+      return;
+    }
+    appendSystem('info', `已用当前视角更新镜头「${shot.name}」：${active[0]} · pos [${tf.translation.map((value) => Number(value).toFixed(2)).join(', ')}]（仅本机镜头库）`);
+    renderSequencer();
+  }
+
+  function duplicateCameraShot(id) {
+    if (state.shotPlayback) {
+      shotError('镜头序列播放中；请先停止再复制镜头。');
+      return;
+    }
+    const shots = loadSceneShots();
+    const index = shots.findIndex((item) => item.id === id);
+    if (index < 0) return;
+    if (shots.length >= CAMERA_SHOT_LIMIT) {
+      shotError(`镜头数量已达上限 ${CAMERA_SHOT_LIMIT}；先删除不再需要的镜头。`);
+      return;
+    }
+    const source = shots[index];
+    let copyId = `shot-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`;
+    while (shots.some((shot) => shot.id === copyId)) {
+      copyId = `shot-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`;
+    }
+    const copy = {
+      ...deepClone(source),
+      id: copyId,
+      name: `${source.name} 副本`.slice(0, 32),
+      createdAt: new Date().toISOString(),
+    };
+    shots.splice(index + 1, 0, copy);
+    if (!saveSceneShots(shots)) {
+      shotError('无法写入 localStorage（镜头未复制）。');
+      return;
+    }
+    appendSystem('info', `已复制镜头「${source.name}」→「${copy.name}」（紧跟其后；仅本机镜头库）`);
+    renderSequencer();
+  }
+
+  function moveCameraShot(id, delta) {
+    if (state.shotPlayback) {
+      shotError('镜头序列播放中；请先停止再调整顺序。');
+      return;
+    }
+    const shots = loadSceneShots();
+    const index = shots.findIndex((item) => item.id === id);
+    const next = index + Number(delta);
+    if (index < 0 || next < 0 || next >= shots.length) return;
+    [shots[index], shots[next]] = [shots[next], shots[index]];
+    if (!saveSceneShots(shots)) {
+      shotError('无法写入 localStorage（镜头顺序未更新）。');
+      return;
+    }
+    appendSystem('info', `镜头「${shots[next].name}」已${delta < 0 ? '上移' : '下移'}：第 ${index + 1} → ${next + 1} 位（仅本机镜头库；播放序列顺序随之改变）`);
+    renderSequencer();
+  }
+
   function renderCameraShotsSection() {
     const section = el('section', { class: 'shot-section', 'aria-label': '相机镜头' });
     const shots = loadSceneShots();
     const active = activeCameraEntity();
     const currentTransform = active ? cameraTransformOf(active[1]) : null;
     const playing = Boolean(state.shotPlayback);
+    if (state.shotRenameId && (!shots.some((shot) => shot.id === state.shotRenameId) || playing)) {
+      state.shotRenameId = null;
+    }
     const playingId = state.shotPlayback?.currentId ?? null;
     const playbackShot = playingId ? shots.find((shot) => shot.id === playingId) : null;
     const playbackIndex = Number.isInteger(state.shotPlayback?.index) ? state.shotPlayback.index : 0;
@@ -2766,6 +2881,31 @@ const SCENE_TABS = ['entities', 'materials', 'settings', 'assets'];
       ));
     });
     section.append(strip);
+    if (state.shotRenameId) {
+      const target = shots.find((shot) => shot.id === state.shotRenameId);
+      if (target) {
+        const renameInput = el('input', {
+          type: 'text', id: 'shot-rename-input', maxlength: '32', autocomplete: 'off', spellcheck: 'false',
+          value: target.name, 'aria-label': '新镜头名', placeholder: '镜头名（1–32 字符）',
+        });
+        const renameForm = el(
+          'form',
+          { class: 'shot-rename-form', id: 'shot-rename-form' },
+          el('span', { class: 'field-note', text: `重命名镜头「${target.name}」：` }),
+          renameInput,
+          el('button', { type: 'submit', class: 'btn btn-sm btn-primary', id: 'shot-rename-save' }, '保存名称'),
+          el('button', {
+            type: 'button', class: 'btn btn-sm btn-ghost', id: 'shot-rename-cancel',
+            onclick: () => { state.shotRenameId = null; shotError(''); renderSequencer(); },
+          }, '取消'),
+        );
+        renameForm.addEventListener('submit', (event) => {
+          event.preventDefault();
+          renameCameraShot(target.id, renameInput.value);
+        });
+        section.append(renameForm);
+      }
+    }
     const list = el('div', { class: 'shot-list' });
     shots.forEach((shot, index) => {
       const isCurrent = cameraShotMatchesCurrent(shot, active, currentTransform);
@@ -2784,6 +2924,40 @@ const SCENE_TABS = ['entities', 'materials', 'settings', 'assets'];
         ),
         isCurrent ? el('span', { class: 'chip chip-soft mono', text: 'CURRENT' }) : null,
         isPlaying ? el('span', { class: 'chip chip-soft mono', text: 'PLAYING' }) : null,
+        el(
+          'div',
+          { class: 'shot-actions' },
+          el('button', {
+            type: 'button', class: 'btn btn-xs btn-ghost shot-update', 'data-shot-id': shot.id,
+            disabled: playing,
+            title: '用当前活动相机视角覆盖该镜头（保留名称/时长；仅本机镜头库）',
+            onclick: () => updateCameraShotFromCurrent(shot.id),
+          }, '更新视角'),
+          el('button', {
+            type: 'button', class: 'btn btn-xs btn-ghost shot-rename', 'data-shot-id': shot.id,
+            disabled: playing,
+            title: '重命名该镜头（仅本机镜头库）',
+            onclick: () => beginCameraShotRename(shot.id),
+          }, '重命名'),
+          el('button', {
+            type: 'button', class: 'btn btn-xs btn-ghost shot-duplicate', 'data-shot-id': shot.id,
+            disabled: playing,
+            title: '复制该镜头到其后（同视角/时长，新 id；仅本机镜头库）',
+            onclick: () => duplicateCameraShot(shot.id),
+          }, '复制'),
+          el('button', {
+            type: 'button', class: 'btn btn-xs btn-ghost shot-move', 'data-shot-id': shot.id, 'data-direction': 'up',
+            disabled: playing || index === 0,
+            title: '上移镜头（影响播放序列顺序）',
+            onclick: () => moveCameraShot(shot.id, -1),
+          }, '↑'),
+          el('button', {
+            type: 'button', class: 'btn btn-xs btn-ghost shot-move', 'data-shot-id': shot.id, 'data-direction': 'down',
+            disabled: playing || index === shots.length - 1,
+            title: '下移镜头（影响播放序列顺序）',
+            onclick: () => moveCameraShot(shot.id, 1),
+          }, '↓'),
+        ),
         el(
           'label',
           { class: 'shot-duration-wrap', title: '播放镜头序列时，该镜头渲染完成后等待的秒数（0.2–20）' },

@@ -6491,3 +6491,34 @@ body.modal-open {
 .trash-purge {
   flex: 0 0 auto;
 }
+
+.shot-item {
+  flex-wrap: wrap;
+}
+.shot-actions {
+  display: flex;
+  align-items: center;
+  gap: 3px;
+  flex: 0 0 auto;
+}
+.shot-rename-form {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+  padding: 6px 8px;
+  border: 1px solid #384a60;
+  border-radius: 4px;
+  background: #1b2430;
+}
+#shot-rename-input {
+  height: 26px;
+  width: 200px;
+  padding: 0 8px;
+  border: 1px solid #3c4e64;
+  border-radius: 4px;
+  background: #141b24;
+  color: #e3edf9;
+  font: inherit;
+  font-size: 11px;
+}

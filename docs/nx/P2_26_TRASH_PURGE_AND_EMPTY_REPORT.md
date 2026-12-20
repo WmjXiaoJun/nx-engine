@@ -1,5 +1,9 @@
 # P2-26 Report — Trash permanent delete + empty trash (two-step, irreversible)
 
+> **Follow-up:** P2-27 adds camera shot management (rename / update from current
+> view / duplicate / reorder ↑↓, localStorage-only); all 24 E2Es pass. See
+> `P2_27_CAMERA_SHOT_MANAGEMENT_REPORT.md` and RFC 0039.
+
 - Date: 2026-12-20
 - Baseline: P2-25 code `f70b26b` / docs `3be3455` (Rust 573 / 5 ignored; server
   147; MCP 10; 22 Studio E2Es 362 checks; mock 332; CI run `50623627617` 5/5)
