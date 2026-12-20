@@ -72,6 +72,7 @@
 | Node mock smoke | 332/332 |
 | Rust 12-package suite | unchanged **572 passed / 5 ignored** |
 | `nx_studio_server --lib` / `nx_mcp` | 146 / 10 |
+| GitHub Actions `nx-ci` | run `50607172662` (commit `76077fb`): **5/5 jobs success** — core Ubuntu + Windows, Bevy integration crates, wasm32 check, Studio mock smoke 332 |
 
 Sequencer E2E: base clip/key values; timeline lanes/diamonds/playheads; form
 prefill; apply at/value/easing + revision + form/selection + transcript; undo
