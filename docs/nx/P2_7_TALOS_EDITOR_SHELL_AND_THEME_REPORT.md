@@ -97,6 +97,7 @@ below show the Review and Status drawer tabs.
 | Node mock smoke | **332/332** |
 | Rust suite | unchanged (no Rust changes): 566 passed / 5 ignored; server 140; MCP 10 |
 | Real backend | fresh `nx-studio-server` + orbit-showcase; pending prompt → Review auto-switch → Reject → Prompt verified |
+| GitHub Actions `nx-ci` | run `50559066704` (commit `581bc0c`): **5/5 jobs success** — core Ubuntu + Windows, Bevy integration crates, wasm32 check, Studio mock smoke 332 |
 
 Shell E2E covers: 5 menu labels; one-row toolbar contains Undo + Play + project
 name; right column beside viewport, full height to statusbar; drawer only under
