@@ -92,6 +92,7 @@
 | Node mock smoke | 332/332 |
 | Rust 12-package suite | unchanged **570 passed / 5 ignored** |
 | `nx_studio_server --lib` / `nx_mcp` | 144 / 10 |
+| GitHub Actions `nx-ci` | run `50597266149` (commit `5addf56`): **5/5 jobs success** — core Ubuntu + Windows, Bevy integration crates, wasm32 check, Studio mock smoke 332 |
 
 Alt/group E2E: Alt X-drag copy semantics + undo; Ctrl+D two copies selected +
 undo; Delete arm/no-write then delete both + undo; view-ring hover, free move,
