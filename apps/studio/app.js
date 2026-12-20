@@ -71,6 +71,11 @@ const SCENE_TABS = ['entities', 'materials', 'settings', 'assets'];
     projectNameInput: $('#project-name-input'),
     projectSaveBtn: $('#project-save-btn'),
     projectSaveStatus: $('#project-save-status'),
+    projectRenameForm: $('#project-rename-form'),
+    projectRenameFrom: $('#project-rename-from'),
+    projectRenameInput: $('#project-rename-input'),
+    projectRenameConfirm: $('#project-rename-confirm'),
+    projectRenameCancel: $('#project-rename-cancel'),
     prefsModal: $('#prefs-modal'),
     prefsModalClose: $('#prefs-modal-close'),
     prefsError: $('#prefs-error'),
@@ -191,6 +196,9 @@ const SCENE_TABS = ['entities', 'materials', 'settings', 'assets'];
     startCardForced: false,
     scenesCache: null,
     projectsCache: null,
+    projectSavedRevision: null,
+    projectRenameTarget: null,
+    projectDeleteArmed: null,
     keymap: { move: 'w', rotate: 'e', scale: 'r', select: 'q', space: 'x', frame: 'f' },
     sequencer: { clipId: null, trackIndex: 0, keyIndex: null },
     sceneOpening: null,
@@ -1224,13 +1232,14 @@ const SCENE_TABS = ['entities', 'materials', 'settings', 'assets'];
     if (els.toolbarProjectName) els.toolbarProjectName.textContent = title;
     if (els.viewportSceneTitle) els.viewportSceneTitle.textContent = title;
     const persistence = persistenceInfo(state.server);
-    const savedLabel = persistence.available
+    let savedLabel = persistence.available
       ? persistence.enabled === false
         ? '不持久化'
         : persistence.saved_at
           ? `已保存 · ${formatSavedAt(persistence.saved_at)}`
           : '自动保存'
       : 'AUTOSAVE';
+    if (isProjectDirty()) savedLabel = `● 项目未保存 · ${savedLabel}`;
     if (els.toolbarSaveState) {
       els.toolbarSaveState.textContent = savedLabel;
       els.toolbarSaveState.title = persistence.available
@@ -1305,6 +1314,7 @@ const SCENE_TABS = ['entities', 'materials', 'settings', 'assets'];
       file: [
         { label: '打开场景…', hint: 'Ctrl+O', action: 'openScene' },
         { label: '项目 / 工作区…', action: 'projects' },
+        { label: '保存当前项目', hint: 'Ctrl+S', action: 'saveProject' },
         { label: '刷新状态', hint: 'F5', action: 'refresh' },
         { label: '打开资产浏览器', action: 'assets' },
         { label: '聚焦提示输入', action: 'focusPrompt' },
@@ -1384,6 +1394,7 @@ const SCENE_TABS = ['entities', 'materials', 'settings', 'assets'];
     if (!action) return;
     if (action === 'openScene') void openSceneModal();
     else if (action === 'projects') void openProjectModal();
+    else if (action === 'saveProject') void saveCurrentProjectFile();
     else if (action === 'refresh') els.refreshBtn?.click();
     else if (action === 'undo') els.undoBtn?.click();
     else if (action === 'redo') els.redoBtn?.click();
@@ -1588,7 +1599,23 @@ const SCENE_TABS = ['entities', 'materials', 'settings', 'assets'];
         ),
         el('span', { class: 'scene-card-state mono', text: isCurrent ? '当前项目 · 点击重新打开' : '打开项目（新会话，revision 0）→' }),
       );
-      els.projectList.append(card);
+      const armed = state.projectDeleteArmed === item.name;
+      const actions = el(
+        'div',
+        { class: 'project-actions' },
+        el('button', {
+          type: 'button', class: 'btn btn-xs btn-ghost', 'data-project-action': 'rename', 'data-project-name': item.name,
+          title: `重命名 ${item.name}`,
+          onclick: () => startProjectRename(item.name),
+        }, '重命名'),
+        el('button', {
+          type: 'button', class: `btn btn-xs ${armed ? 'btn-danger' : 'btn-ghost'}`, 'data-project-action': 'delete', 'data-project-name': item.name,
+          disabled: isCurrent,
+          title: isCurrent ? '当前打开的项目不能删除（先打开其他场景/项目）' : `删除 ${item.name}（两步确认）`,
+          onclick: () => requestDeleteProject(item.name),
+        }, armed ? '确认删除' : '删除'),
+      );
+      els.projectList.append(el('div', { class: `project-item${isCurrent ? ' is-current' : ''}` }, card, actions));
     }
   }
 
@@ -1612,6 +1639,8 @@ const SCENE_TABS = ['entities', 'materials', 'settings', 'assets'];
     document.body.classList.add('modal-open');
     projectModalError('');
     projectSaveStatus('');
+    state.projectDeleteArmed = null;
+    closeProjectRename();
     if (!state.projectsCache) {
       els.projectList?.replaceChildren(el('p', { class: 'scene-modal-loading', text: '正在读取 /api/projects…' }));
     } else {
@@ -1646,15 +1675,132 @@ const SCENE_TABS = ['entities', 'materials', 'settings', 'assets'];
     try {
       const payload = await api('POST', '/api/save-project', { name: raw });
       const savedName = String(payload?.name ?? raw);
+      if (currentProjectName() === savedName) {
+        state.projectSavedRevision = Number(state.sceneInfo?.revision ?? state.server?.revision ?? 0);
+      }
       projectSaveStatus(`已保存 ${payload?.path ?? `projects/${savedName}.json`} · ${payload?.bytes ?? '?'} B · 当前 revision/历史未变`);
       if (els.projectNameInput) els.projectNameInput.value = savedName;
       appendSystem('success', `已另存为项目 ${payload?.path ?? savedName}：${payload?.entities ?? '?'} 实体 / ${payload?.materials ?? '?'} 材质；当前场景 revision 未变 · 可在「项目…」中打开。`);
       await refreshProjectList();
+      renderEditorChrome();
     } catch (error) {
       projectSaveStatus('');
       projectModalError(error instanceof ApiError ? `${error.message}${error.hint ? `（${error.hint}）` : ''}` : String(error?.message || error));
     } finally {
       if (els.projectSaveBtn) els.projectSaveBtn.disabled = false;
+    }
+  }
+
+  function currentProjectName() {
+    const id = String(state.server?.scene_summary?.id ?? '');
+    const match = /^projects\/(.+)\.json$/.exec(id);
+    return match ? match[1] : null;
+  }
+
+  function isProjectDirty() {
+    if (!currentProjectName() || state.projectSavedRevision === null) return false;
+    const revision = Number(state.sceneInfo?.revision ?? state.server?.revision ?? 0);
+    return revision !== Number(state.projectSavedRevision);
+  }
+
+  async function saveCurrentProjectFile() {
+    const name = currentProjectName();
+    if (!name) {
+      await openProjectModal();
+      projectSaveStatus('当前是内置场景：先输入项目名「另存为项目」，之后 Ctrl+S 才会保存到当前项目。');
+      return false;
+    }
+    if (state.busy) {
+      projectModalError('正在处理上一个请求，请稍候再保存项目。');
+      return false;
+    }
+    try {
+      const payload = await api('POST', '/api/save-project', { name });
+      state.projectSavedRevision = Number(state.sceneInfo?.revision ?? state.server?.revision ?? 0);
+      appendSystem('success', `已保存当前项目 ${payload?.path ?? `projects/${name}.json`}：${payload?.entities ?? '?'} 实体 / ${payload?.materials ?? '?'} 材质 · ${payload?.bytes ?? '?'} B · revision ${state.projectSavedRevision} 已落盘（不改变历史）`);
+      renderAll();
+      return true;
+    } catch (error) {
+      const message = error instanceof ApiError ? `${error.message}${error.hint ? `（${error.hint}）` : ''}` : String(error?.message || error);
+      appendSystem('error', `保存当前项目失败：${message}`);
+      return false;
+    }
+  }
+
+  function closeProjectRename() {
+    state.projectRenameTarget = null;
+    if (els.projectRenameForm) els.projectRenameForm.hidden = true;
+  }
+
+  function startProjectRename(name) {
+    state.projectRenameTarget = name;
+    state.projectDeleteArmed = null;
+    projectModalError('');
+    projectSaveStatus('');
+    if (els.projectRenameForm) els.projectRenameForm.hidden = false;
+    if (els.projectRenameFrom) els.projectRenameFrom.textContent = name;
+    if (els.projectRenameInput) {
+      els.projectRenameInput.value = name;
+      els.projectRenameInput.focus();
+      els.projectRenameInput.select?.();
+    }
+    if (els.projectNameInput) els.projectNameInput.value = '';
+  }
+
+  async function submitProjectRename() {
+    const name = state.projectRenameTarget;
+    if (!name) return;
+    const newName = String(els.projectRenameInput?.value ?? '').trim();
+    if (!newName) {
+      projectModalError('请输入新项目名（1–48 字符）。');
+      els.projectRenameInput?.focus();
+      return;
+    }
+    projectModalError('');
+    try {
+      const payload = await api('POST', '/api/rename-project', { name, newName });
+      closeProjectRename();
+      state.projectDeleteArmed = null;
+      if (payload?.current) {
+        await refreshStateQuiet();
+        renderAll();
+      }
+      projectSaveStatus(`已重命名 ${name} → ${payload?.newName ?? newName} · ${payload?.path ?? `projects/${newName}.json`}${payload?.current ? ' · 当前项目标题/路径已更新（revision/历史不变）' : ''}`);
+      appendSystem('success', `已重命名项目：${name} → ${payload?.newName ?? newName}${payload?.current ? '（当前项目，标题/路径已更新）' : ''}`);
+      await refreshProjectList();
+    } catch (error) {
+      projectModalError(error instanceof ApiError ? `${error.message}${error.hint ? `（${error.hint}）` : ''}` : String(error?.message || error));
+    }
+  }
+
+  function requestDeleteProject(name) {
+    if (!name) return;
+    if (state.projectDeleteArmed !== name) {
+      state.projectDeleteArmed = name;
+      projectModalError('');
+      projectSaveStatus(`再次点击「确认删除」以删除项目 ${name}（4 秒内有效；当前项目不可删除）`);
+      renderProjectList(state.projectsCache ?? []);
+      setTimeout(() => {
+        if (state.projectDeleteArmed === name) {
+          state.projectDeleteArmed = null;
+          if (els.projectModal && !els.projectModal.hidden) renderProjectList(state.projectsCache ?? []);
+        }
+      }, 4000);
+      return;
+    }
+    state.projectDeleteArmed = null;
+    void deleteSavedProject(name);
+  }
+
+  async function deleteSavedProject(name) {
+    try {
+      const payload = await api('POST', '/api/delete-project', { name });
+      projectSaveStatus(`已删除项目 ${name} · ${payload?.path ?? `projects/${name}.json`}`);
+      appendSystem('success', `已删除项目 ${name}（不影响当前会话）`);
+      await refreshProjectList();
+    } catch (error) {
+      projectModalError(error instanceof ApiError ? `${error.message}${error.hint ? `（${error.hint}）` : ''}` : String(error?.message || error));
+      await refreshProjectList();
     }
   }
 
@@ -1694,6 +1840,17 @@ const SCENE_TABS = ['entities', 'materials', 'settings', 'assets'];
     els.projectNameInput?.addEventListener('input', () => {
       projectSaveStatus('');
       projectModalError('');
+    });
+    els.projectRenameForm?.addEventListener('submit', (event) => {
+      event.preventDefault();
+      void submitProjectRename();
+    });
+    els.projectRenameCancel?.addEventListener('click', closeProjectRename);
+    els.projectRenameInput?.addEventListener('input', () => projectModalError(''));
+    window.addEventListener('beforeunload', (event) => {
+      if (!isProjectDirty()) return;
+      event.preventDefault();
+      event.returnValue = '';
     });
     window.addEventListener('keydown', (event) => {
       if (event.key === 'Escape' && els.projectModal && !els.projectModal.hidden) {
@@ -2322,7 +2479,10 @@ const SCENE_TABS = ['entities', 'materials', 'settings', 'assets'];
         const target = event.target;
         const tag = target?.tagName?.toLowerCase?.() ?? '';
         const typing = tag === 'input' || tag === 'textarea' || tag === 'select' || target?.isContentEditable;
-        if (!typing && (event.ctrlKey || event.metaKey) && !event.altKey && String(event.key || '').toLowerCase() === 'd') {
+        if (!typing && (event.ctrlKey || event.metaKey) && !event.altKey && String(event.key || '').toLowerCase() === 's') {
+          event.preventDefault();
+          void saveCurrentProjectFile();
+        } else if (!typing && (event.ctrlKey || event.metaKey) && !event.altKey && String(event.key || '').toLowerCase() === 'd') {
           event.preventDefault();
           duplicateSelectedEntities();
         } else if (!typing && event.key === 'Delete') {
@@ -6138,6 +6298,7 @@ const SCENE_TABS = ['entities', 'materials', 'settings', 'assets'];
     try {
       const payload = await api('GET', '/api/state');
       applyServerState(payload);
+      state.projectSavedRevision = currentProjectName() ? Number(state.server?.revision ?? payload.revision ?? 0) : null;
       state.lastError = null;
       // v2 endpoints are optional against older backends: failures degrade quietly.
       await loadAuxQuiet();

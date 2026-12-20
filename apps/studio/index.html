@@ -479,6 +479,13 @@
             <span class="field-note" id="project-name-note">1–48 字符；可含空格 / 中文，不能含路径分隔符或 / \ : * ? " &lt; &gt; |</span>
             <span class="field-note mono" id="project-save-status" role="status"></span>
           </form>
+          <form class="project-save-form" id="project-rename-form" hidden>
+            <label class="project-name-label" for="project-rename-input">重命名 <strong id="project-rename-from"></strong> →</label>
+            <input id="project-rename-input" name="project-new-name" type="text" maxlength="48" autocomplete="off" spellcheck="false" placeholder="new-name">
+            <button type="submit" class="btn btn-sm btn-primary" id="project-rename-confirm">确认重命名</button>
+            <button type="button" class="btn btn-sm btn-ghost" id="project-rename-cancel">取消</button>
+            <span class="field-note">不覆盖已有项目；当前项目重命名后标题/路径随之更新，revision/历史不变。</span>
+          </form>
           <div class="project-list" id="project-list">
             <p class="scene-modal-loading">正在读取 /api/projects…</p>
           </div>

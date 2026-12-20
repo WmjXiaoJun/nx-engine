@@ -29,7 +29,7 @@ use serde_json::{json, Value};
 
 use crate::body::{
     parse_apply_body, parse_checkpoint_body, parse_model_body, parse_pick_body, parse_pick_box_body,
-    parse_project_name_body,
+    parse_project_name_body, parse_project_rename_body,
     parse_open_scene_body, parse_prompt_body, parse_restore_body, parse_runtime_control_body,
     parse_runtime_preview_body,
 };
@@ -497,6 +497,14 @@ fn route_api(req: &HttpRequest, shared: &Shared) -> Result<HttpResponse, StudioE
             require_method(method, "POST")?;
             handle_open_project(req, shared)
         }
+        "/api/rename-project" => {
+            require_method(method, "POST")?;
+            handle_rename_project(req, shared)
+        }
+        "/api/delete-project" => {
+            require_method(method, "POST")?;
+            handle_delete_project(req, shared)
+        }
         _ => Err(StudioError::not_found(format!("未知 API 路由：{method} {path}")).hint(API_ENDPOINTS_HINT)),
     }
 }
@@ -945,6 +953,30 @@ fn handle_open_project(req: &HttpRequest, shared: &Shared) -> Result<HttpRespons
     let payload = {
         let mut guard = lock_state(&shared.state);
         guard.open_project_file(&name)?
+    };
+    Ok(HttpResponse::json(200, &payload))
+}
+
+/// `POST /api/rename-project {name,newName}`: rename a saved project; updates
+/// the live scene label/title if it is the currently open project.
+fn handle_rename_project(req: &HttpRequest, shared: &Shared) -> Result<HttpResponse, StudioError> {
+    let value = parse_json_body(&req.body)?;
+    let (name, new_name) = parse_project_rename_body(value.as_ref())?;
+    let payload = {
+        let mut guard = lock_state(&shared.state);
+        guard.rename_project_file(&name, &new_name)?
+    };
+    Ok(HttpResponse::json(200, &payload))
+}
+
+/// `POST /api/delete-project {name}`: delete a saved project (the current
+/// project is protected; returns 400 with a hint).
+fn handle_delete_project(req: &HttpRequest, shared: &Shared) -> Result<HttpResponse, StudioError> {
+    let value = parse_json_body(&req.body)?;
+    let name = parse_project_name_body(value.as_ref())?;
+    let payload = {
+        let mut guard = lock_state(&shared.state);
+        guard.delete_project_file(&name)?
     };
     Ok(HttpResponse::json(200, &payload))
 }

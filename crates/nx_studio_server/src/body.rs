@@ -394,6 +394,31 @@ pub fn parse_open_scene_body(value: Option<&Value>) -> Result<String, StudioErro
 /// `{name}` only. Names are trimmed, 1..=48 chars, may contain spaces / CJK but
 /// never path separators, Windows-reserved filename characters, control chars,
 /// leading/trailing dots or `..`. The file is always `projects/<name>.json`.
+fn validate_project_name(raw: &str) -> Result<String, StudioError> {
+    let raw = raw.trim();
+    let count = raw.chars().count();
+    if count == 0 || count > 48 {
+        return Err(StudioError::bad_request("name 必须为 1..=48 个字符"));
+    }
+    if raw.starts_with('.') || raw.ends_with('.') || raw.contains("..") {
+        return Err(StudioError::bad_request("name 不能以点开头/结尾，也不能包含 .."));
+    }
+    if raw.chars().any(|ch| {
+        ch.is_control()
+            || matches!(ch, '/' | '\\' | ':' | '*' | '?' | '"' | '<' | '>' | '|')
+    }) {
+        return Err(StudioError::bad_request("name 不能包含路径分隔符或文件名保留字符 / \\ : * ? \" < > |"));
+    }
+    if raw.ends_with(' ') {
+        return Err(StudioError::bad_request("name 不能以空格结尾"));
+    }
+    Ok(raw.to_string())
+}
+
+/// P2-16 project name for `POST /api/save-project` / `POST /api/open-project`:
+/// `{name}` only. Names are trimmed, 1..=48 chars, may contain spaces / CJK but
+/// never path separators, Windows-reserved filename characters, control chars,
+/// leading/trailing dots or `..`. The file is always `projects/<name>.json`.
 pub fn parse_project_name_body(value: Option<&Value>) -> Result<String, StudioError> {
     let Some(value) = value else {
         return Err(StudioError::bad_request("缺少请求体；期望 {\"name\":\"my-project\"}")
@@ -412,25 +437,40 @@ pub fn parse_project_name_body(value: Option<&Value>) -> Result<String, StudioEr
     let raw = object
         .get("name")
         .and_then(Value::as_str)
-        .ok_or_else(|| StudioError::bad_request("缺少字符串字段 name"))?
-        .trim();
-    let count = raw.chars().count();
-    if count == 0 || count > 48 {
-        return Err(StudioError::bad_request("name 必须为 1..=48 个字符"));
+        .ok_or_else(|| StudioError::bad_request("缺少字符串字段 name"))?;
+    validate_project_name(raw)
+}
+
+/// P2-19 project rename body: `{name, newName}` only; both pass the same name
+/// rules and must differ. Returns `(old_name, new_name)`.
+pub fn parse_project_rename_body(value: Option<&Value>) -> Result<(String, String), StudioError> {
+    let Some(value) = value else {
+        return Err(StudioError::bad_request("缺少请求体；期望 {\"name\":\"old\",\"newName\":\"new\"}"));
+    };
+    let object = value.as_object().ok_or_else(|| {
+        StudioError::bad_request("rename-project 请求体必须是 JSON 对象")
+            .hint("{\"name\":\"old\",\"newName\":\"new\"}")
+    })?;
+    if let Some(key) = object.keys().find(|key| !matches!(key.as_str(), "name" | "newName")) {
+        return Err(StudioError::bad_request(format!(
+            "rename-project 不接受字段 '{key}'"
+        ))
+        .hint("只接受 name 与 newName"));
     }
-    if raw.starts_with('.') || raw.ends_with('.') || raw.contains("..") {
-        return Err(StudioError::bad_request("name 不能以点开头/结尾，也不能包含 .."));
+    let name_raw = object
+        .get("name")
+        .and_then(Value::as_str)
+        .ok_or_else(|| StudioError::bad_request("缺少字符串字段 name"))?;
+    let new_raw = object
+        .get("newName")
+        .and_then(Value::as_str)
+        .ok_or_else(|| StudioError::bad_request("缺少字符串字段 newName"))?;
+    let name = validate_project_name(name_raw)?;
+    let new_name = validate_project_name(new_raw)?;
+    if name == new_name {
+        return Err(StudioError::bad_request("新旧项目名相同"));
     }
-    if raw.chars().any(|ch| {
-        ch.is_control()
-            || matches!(ch, '/' | '\\' | ':' | '*' | '?' | '"' | '<' | '>' | '|')
-    }) {
-        return Err(StudioError::bad_request("name 不能包含路径分隔符或文件名保留字符 / \\ : * ? \" < > |"));
-    }
-    if raw.ends_with(' ') {
-        return Err(StudioError::bad_request("name 不能以空格结尾"));
-    }
-    Ok(raw.to_string())
+    Ok((name, new_name))
 }
 
 /// P2-11 box-selection request: normalized image rectangle corners + optional time.
@@ -999,6 +1039,30 @@ mod tests {
             assert_eq!(error.status, 400, "value: {bad}");
         }
         assert!(parse_project_name_body(None).is_err());
+    }
+
+    #[test]
+    fn project_rename_body_validates_both_names_and_difference() {
+        assert_eq!(
+            parse_project_rename_body(Some(&json!({"name":"old name","newName":"新 名称"}))).unwrap(),
+            ("old name".to_string(), "新 名称".to_string())
+        );
+        for bad in [
+            json!({"name":"old"}),
+            json!({"newName":"new"}),
+            json!({"name":"same","newName":"same"}),
+            json!({"name":"old","newName":"bad/name"}),
+            json!({"name":"../old","newName":"new"}),
+            json!({"name":"old","newName":""}),
+            json!({"name":"old","newName":"new","extra":1}),
+            json!({"name":1,"newName":"new"}),
+            json!(null),
+            json!([]),
+        ] {
+            let error = parse_project_rename_body(Some(&bad)).unwrap_err();
+            assert_eq!(error.status, 400, "value: {bad}");
+        }
+        assert!(parse_project_rename_body(None).is_err());
     }
 
     #[test]

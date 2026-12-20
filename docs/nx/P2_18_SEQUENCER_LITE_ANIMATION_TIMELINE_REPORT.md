@@ -1,5 +1,9 @@
 # P2-18 Report — Sequencer-lite: animation clip/track timeline, playhead, keyframe editing (apply + undo)
 
+> **Follow-up:** P2-19 completes project management (rename/two-step delete,
+> Ctrl+S save, dirty marker, beforeunload guard); all regressions pass. See
+> `P2_19_PROJECT_RENAME_DELETE_SAVE_DIRTY_GUARD_REPORT.md` and RFC 0031.
+
 - Date: 2026-12-20
 - Baseline: P2-17 code `0973354` / docs `cdcb445` (Rust 572 / 5 ignored; server
   146; MCP 10; preferences E2E 17/17; projects 15/15; surface 12/12; alt/group

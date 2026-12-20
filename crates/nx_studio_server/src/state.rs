@@ -1771,6 +1771,85 @@ impl StudioState {
         }))
     }
 
+    /// P2-19: rename `projects/<name>.json` → `projects/<new_name>.json`.
+    /// If the renamed project is the currently open one, update
+    /// `config.scene_label` (and therefore the title / summary id) without
+    /// touching the scene revision or history. Never overwrites another project.
+    pub fn rename_project_file(&mut self, name: &str, new_name: &str) -> Result<Value, StudioError> {
+        let dir = self.config.engine_root.join("projects");
+        let from = dir.join(format!("{name}.json"));
+        let to = dir.join(format!("{new_name}.json"));
+        if !from.is_file() {
+            return Err(StudioError::bad_request(format!("项目不存在：{name}"))
+                .hint("GET /api/projects 列出已保存项目"));
+        }
+        if to.exists() {
+            return Err(StudioError::bad_request(format!("目标项目已存在：{new_name}"))
+                .hint("请换一个项目名（不会覆盖已有项目）"));
+        }
+        std::fs::rename(&from, &to).map_err(|error| {
+            StudioError::bad_request(format!("重命名项目失败：{error}"))
+        })?;
+        let old_relative = format!("projects/{name}.json");
+        let new_relative = format!("projects/{new_name}.json");
+        let current = self.config.scene_label == old_relative;
+        if current {
+            let mut config = (*self.config).clone();
+            config.scene_label = new_relative.clone();
+            self.config = Arc::new(config);
+        }
+        self.add_log(
+            LogEntry::new(
+                "info",
+                "project.rename",
+                format!(
+                    "已重命名项目 {old_relative} → {new_relative}{}",
+                    if current { "（当前打开的项目；revision/历史不变）" } else { "" }
+                ),
+            )
+            .with_revision(self.store.revision())
+            .with_generation(self.store.generation()),
+        );
+        self.persist_now("project.rename");
+        Ok(json!({
+            "ok": true,
+            "name": name,
+            "newName": new_name,
+            "path": new_relative,
+            "title": scene_title(&new_relative),
+            "current": current,
+        }))
+    }
+
+    /// P2-19: delete `projects/<name>.json`. The currently open project is
+    /// protected (open another scene/project first); missing files are 400s.
+    pub fn delete_project_file(&mut self, name: &str) -> Result<Value, StudioError> {
+        let relative = format!("projects/{name}.json");
+        if self.config.scene_label == relative {
+            return Err(StudioError::bad_request("不能删除当前打开的项目")
+                .hint("先打开其他场景或项目，再删除它"));
+        }
+        let path = self.config.engine_root.join(&relative);
+        if !path.is_file() {
+            return Err(StudioError::bad_request(format!("项目不存在：{name}"))
+                .hint("GET /api/projects 列出已保存项目"));
+        }
+        std::fs::remove_file(&path).map_err(|error| {
+            StudioError::bad_request(format!("删除项目失败：{error}"))
+        })?;
+        self.add_log(
+            LogEntry::new(
+                "info",
+                "project.delete",
+                format!("已删除项目 {relative}（不影响当前会话）"),
+            )
+            .with_revision(self.store.revision())
+            .with_generation(self.store.generation()),
+        );
+        self.persist_now("project.delete");
+        Ok(json!({ "ok": true, "name": name, "path": relative }))
+    }
+
     fn open_scene_in_dir(&mut self, relative: &str, dir: &str) -> Result<Value, StudioError> {
         let scenes_root = std::fs::canonicalize(self.config.engine_root.join(dir))
             .map_err(|error| {
