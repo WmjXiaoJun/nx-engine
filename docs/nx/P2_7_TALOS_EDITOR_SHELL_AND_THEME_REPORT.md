@@ -1,5 +1,9 @@
 # P2-7 Report — Talos-referenced editor shell layout + theme (Studio shell v2)
 
+> **Follow-up:** P2-8 adds the Rotate/Scale transform tools, World/Local space,
+> snapping and W/E/R/Q toolstrip inside this shell. Shell E2E still passes 25/25.
+> See `P2_8_EDITOR_TRANSFORM_TOOLS_ROTATE_SCALE_REPORT.md` and RFC 0020.
+
 - Date: 2026-12-20
 - Baseline: P2-6 code `fc37b48` / docs `d3858a5` (566 Rust passed / 5 ignored;
   editor E2E 13/13; assets+SIM 18/18; legacy 58/58; mock 332; CI run

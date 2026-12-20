@@ -187,8 +187,8 @@
                       <span class="start-card-title mono">GETTING STARTED</span>
                       <button type="button" class="start-card-close" id="start-card-close" aria-label="关闭快速上手">×</button>
                     </div>
-                    <p class="start-card-line">单击模型选择 · 拖动 X/Y/Z 轴移动</p>
-                    <p class="start-card-line"><kbd>0.1 m</kbd> 网格吸附 · 按住 <kbd>Ctrl</kbd> 关闭 · <kbd>Esc</kbd> 取消</p>
+                    <p class="start-card-line">单击模型选择 · <kbd>W</kbd> 移动 · <kbd>E</kbd> 旋转 · <kbd>R</kbd> 缩放 · <kbd>Q</kbd> 选择</p>
+                    <p class="start-card-line"><kbd>0.1 m</kbd> 网格 · <kbd>10°</kbd> 角度 · <kbd>0.25×</kbd> 缩放吸附 · <kbd>Ctrl</kbd> 反转 · <kbd>Esc</kbd> 取消</p>
                     <p class="start-card-line">提示 / 审核在底部 Drawer · 场景与详情在右侧</p>
                   </aside>
 
@@ -206,6 +206,16 @@
                     <button type="button" data-view="before" aria-pressed="true">Before</button>
                     <button type="button" data-view="after" aria-pressed="false">After</button>
                     <button type="button" data-view="diff" aria-pressed="false">Diff</button>
+                  </div>
+                  <div class="gizmo-toolbar" id="gizmo-toolbar" role="toolbar" aria-label="变换工具与吸附">
+                    <button type="button" class="gizmo-tool" data-gizmo-tool="select" id="gizmo-select-btn" title="选择工具，隐藏 gizmo（Q）">选择 <kbd>Q</kbd></button>
+                    <button type="button" class="gizmo-tool is-active" data-gizmo-tool="move" id="gizmo-move-btn" title="移动工具（W）：拖动轴移动；世界/局部空间">移动 <kbd>W</kbd></button>
+                    <button type="button" class="gizmo-tool" data-gizmo-tool="rotate" id="gizmo-rotate-btn" title="旋转工具（E）：拖动轴环旋转；角度吸附 10°">旋转 <kbd>E</kbd></button>
+                    <button type="button" class="gizmo-tool" data-gizmo-tool="scale" id="gizmo-scale-btn" title="缩放工具（R）：拖动方柄缩放（始终使用实体局部轴）">缩放 <kbd>R</kbd></button>
+                    <span class="gizmo-sep" aria-hidden="true"></span>
+                    <button type="button" class="gizmo-tool" id="gizmo-space-btn" title="世界 / 局部变换空间（X）；缩放始终使用局部轴">世界</button>
+                    <button type="button" class="gizmo-tool is-on" id="gizmo-snap-toggle" aria-pressed="true" title="吸附开关；拖动时按住 Ctrl 可临时反转">吸附 ON</button>
+                    <span class="gizmo-snap-label mono" id="gizmo-snap-label">0.1 m · 10° · 0.25×</span>
                   </div>
                   <span class="transport-note" id="transport-note">播放演示：before / after 静态图对</span>
                 </div>

@@ -92,6 +92,11 @@ const SCENE_TABS = ['entities', 'materials', 'settings', 'assets'];
     playingChip: $('#playing-chip'),
     playingChipText: $('#playing-chip-text'),
     viewButtons: $$('.segmented [data-view]'),
+    gizmoToolbar: $('#gizmo-toolbar'),
+    gizmoToolButtons: $$('[data-gizmo-tool]'),
+    gizmoSpaceBtn: $('#gizmo-space-btn'),
+    gizmoSnapToggle: $('#gizmo-snap-toggle'),
+    gizmoSnapLabel: $('#gizmo-snap-label'),
     playBtn: $('#play-btn'),
     playIcon: $('#play-icon'),
     playLabel: $('#play-label'),
@@ -202,6 +207,10 @@ const SCENE_TABS = ['entities', 'materials', 'settings', 'assets'];
       lastPickError: null,
       lastHint: '',
     },
+    // P2-8 transform tools (W move, E rotate, R scale, Q select/none) + space/snap
+    gizmoTool: 'move',
+    gizmoSpace: 'world',
+    gizmoSnap: true,
     sceneTab: 'entities',
     sceneSelection: { entityId: null, materialId: null },
     sceneFilter: { query: '', type: 'all' },
@@ -1041,6 +1050,70 @@ const SCENE_TABS = ['entities', 'materials', 'settings', 'assets'];
     els.startCard.hidden = state.startCardDismissed || !state.connected;
   }
 
+  function syncGizmoToolbar() {
+    for (const button of els.gizmoToolButtons) {
+      const active = button.dataset.gizmoTool === state.gizmoTool;
+      button.classList.toggle('is-active', active);
+      button.setAttribute('aria-pressed', String(active));
+    }
+    if (els.gizmoSpaceBtn) {
+      els.gizmoSpaceBtn.textContent = state.gizmoSpace === 'world' ? '世界' : '局部';
+      els.gizmoSpaceBtn.dataset.space = state.gizmoSpace;
+      els.gizmoSpaceBtn.classList.toggle('is-on', state.gizmoSpace === 'local');
+      els.gizmoSpaceBtn.title = state.gizmoSpace === 'world'
+        ? '当前：世界空间；点击切到局部（X）；缩放始终用局部轴'
+        : '当前：局部空间；点击切到世界（X）；缩放始终用局部轴';
+    }
+    if (els.gizmoSnapToggle) {
+      els.gizmoSnapToggle.textContent = state.gizmoSnap ? '吸附 ON' : '吸附 OFF';
+      els.gizmoSnapToggle.setAttribute('aria-pressed', String(state.gizmoSnap));
+      els.gizmoSnapToggle.classList.toggle('is-on', state.gizmoSnap);
+    }
+    if (els.gizmoSnapLabel) {
+      els.gizmoSnapLabel.textContent = `${GIZMO_SNAP_M} m · ${GIZMO_ANGLE_SNAP_DEG}° · ${GIZMO_SCALE_SNAP}×`;
+    }
+  }
+
+  function setGizmoTool(tool) {
+    if (!['select', 'move', 'rotate', 'scale'].includes(tool)) return;
+    if (state.viewportGizmo.dragging) return;
+    state.gizmoTool = tool;
+    syncGizmoToolbar();
+    updateViewportInteraction();
+  }
+
+  function toggleGizmoSpace() {
+    state.gizmoSpace = state.gizmoSpace === 'world' ? 'local' : 'world';
+    syncGizmoToolbar();
+    updateViewportInteraction();
+  }
+
+  function toggleGizmoSnap() {
+    state.gizmoSnap = !state.gizmoSnap;
+    syncGizmoToolbar();
+    updateViewportInteraction();
+  }
+
+  function bindGizmoToolbar() {
+    for (const button of els.gizmoToolButtons) {
+      button.addEventListener('click', () => setGizmoTool(button.dataset.gizmoTool));
+    }
+    els.gizmoSpaceBtn?.addEventListener('click', toggleGizmoSpace);
+    els.gizmoSnapToggle?.addEventListener('click', toggleGizmoSnap);
+    window.addEventListener('keydown', (event) => {
+      if (event.defaultPrevented || event.ctrlKey || event.metaKey || event.altKey) return;
+      const target = event.target;
+      const tag = target?.tagName?.toLowerCase?.() ?? '';
+      if (tag === 'input' || tag === 'textarea' || tag === 'select' || target?.isContentEditable) return;
+      const key = String(event.key || '').toLowerCase();
+      if (key === 'w') setGizmoTool('move');
+      else if (key === 'e') setGizmoTool('rotate');
+      else if (key === 'r') setGizmoTool('scale');
+      else if (key === 'q') setGizmoTool('select');
+      else if (key === 'x') toggleGizmoSpace();
+    });
+  }
+
   function renderEditorChrome() {
     const summary = state.server?.scene_summary ?? {};
     const title = summary.title || '—';
@@ -1099,6 +1172,7 @@ const SCENE_TABS = ['entities', 'materials', 'settings', 'assets'];
       }
     }
     updateStartCard();
+    syncGizmoToolbar();
     applyDrawerState();
   }
 
@@ -1472,6 +1546,8 @@ const SCENE_TABS = ['entities', 'materials', 'settings', 'assets'];
   const SVG_NS = 'http://www.w3.org/2000/svg';
   const GIZMO_LENGTH_PX = 78;
   const GIZMO_SNAP_M = 0.1;
+  const GIZMO_ANGLE_SNAP_DEG = 10;
+  const GIZMO_SCALE_SNAP = 0.25;
   const GIZMO_COLORS = { x: '#ff6f6f', y: '#86e894', z: '#72aeff' };
   const GIZMO_AXES = { x: [1, 0, 0], y: [0, 1, 0], z: [0, 0, 1] };
   const GIZMO_AXIS_INDEX = { x: 0, y: 1, z: 2 };
@@ -1510,6 +1586,53 @@ const SCENE_TABS = ['entities', 'materials', 'settings', 'assets'];
     const u = [qx, qy, qz];
     const t = v3scale(v3cross(u, v), 2);
     return v3add(v3add(v, v3scale(t, qw)), v3cross(u, t));
+  }
+  function qFromAxisAngle(axis, angleRad) {
+    const s = Math.sin(angleRad / 2);
+    return [axis[0] * s, axis[1] * s, axis[2] * s, Math.cos(angleRad / 2)];
+  }
+  function eulerYXZFromQuat(q) {
+    const [x, y, z, w] = q;
+    const m02 = 2 * (x * z + w * y);
+    const m10 = 2 * (x * y + w * z);
+    const m11 = 1 - 2 * (x * x + z * z);
+    const m12 = 2 * (y * z - w * x);
+    const m20 = 2 * (x * z - w * y);
+    const m22 = 1 - 2 * (x * x + y * y);
+    const sx = Math.max(-1, Math.min(1, -m12));
+    const rx = Math.asin(sx);
+    let ry;
+    let rz;
+    if (Math.abs(Math.cos(rx)) > 1e-6) {
+      ry = Math.atan2(m02, m22);
+      rz = Math.atan2(m10, m11);
+    } else {
+      ry = Math.atan2(-m20, 1 - 2 * (x * x + z * z));
+      rz = 0;
+    }
+    const deg = (value) => value * 180 / Math.PI;
+    return [deg(rx), deg(ry), deg(rz)];
+  }
+  function normalizeDeg(value) {
+    let v = value;
+    while (v > 180) v -= 360;
+    while (v <= -180) v += 360;
+    return Math.round(v * 1e4) / 1e4;
+  }
+  function angleNormalize(rad) {
+    let v = rad;
+    while (v > Math.PI) v -= Math.PI * 2;
+    while (v <= -Math.PI) v += Math.PI * 2;
+    return v;
+  }
+  function ringBasis(axis) {
+    const helper = Math.abs(axis[1]) < 0.9 ? [0, 1, 0] : [1, 0, 0];
+    const b1 = v3norm(v3cross(axis, helper));
+    const b2 = v3norm(v3cross(axis, b1));
+    return [b1, b2];
+  }
+  function gizmoSnapActive(event) {
+    return state.gizmoSnap !== Boolean(event?.ctrlKey);
   }
 
   function viewportCamera(scene) {
@@ -1628,11 +1751,23 @@ const SCENE_TABS = ['entities', 'materials', 'settings', 'assets'];
     }
     const id = state.sceneSelection.entityId;
     const entity = id && scene.entities?.[id]?.hidden !== true ? scene.entities[id] : null;
+    const tool = state.gizmoTool;
     let originWorld = null;
+    let displayRotation = [0, 0, 0];
+    let displayScale = [1, 1, 1];
     if (entity) {
-      originWorld = vg.dragging
-        ? vg.dragging.ghost.slice()
-        : (Array.isArray(entity.transform?.translation) ? entity.transform.translation.slice() : [0, 0, 0]);
+      const tf = entity.transform ?? {};
+      originWorld = Array.isArray(tf.translation) ? tf.translation.slice(0, 3) : [0, 0, 0];
+      displayRotation = Array.isArray(tf.rotation_euler_deg) ? tf.rotation_euler_deg.slice(0, 3) : [0, 0, 0];
+      displayScale = Array.isArray(tf.scale) ? tf.scale.slice(0, 3) : [1, 1, 1];
+      while (originWorld.length < 3) originWorld.push(0);
+      while (displayRotation.length < 3) displayRotation.push(0);
+      while (displayScale.length < 3) displayScale.push(1);
+    }
+    if (vg.dragging && entity) {
+      if (vg.dragging.kind === 'move') originWorld = vg.dragging.ghost.slice();
+      else if (vg.dragging.kind === 'rotate') displayRotation = vg.dragging.ghost.slice();
+      else if (vg.dragging.kind === 'scale') displayScale = vg.dragging.ghost.slice();
     }
     if (entity && originWorld) {
       const center = projectWorld(cam, originWorld);
@@ -1658,67 +1793,184 @@ const SCENE_TABS = ['entities', 'materials', 'settings', 'assets'];
         svg.append(marker);
         vg.marker = { entityId: id, cx, cy };
 
-        for (const axis of ['x', 'y', 'z']) {
-          const unit = GIZMO_AXES[axis];
-          const along = projectWorld(cam, v3add(originWorld, unit));
-          if (!along) continue;
-          const pxPerWorld = Math.hypot((along.x - center.x) * rect.width, (along.y - center.y) * rect.height);
-          if (pxPerWorld < 0.2) continue;
-          const worldLength = GIZMO_LENGTH_PX / pxPerWorld;
-          const tip = projectWorld(cam, v3add(originWorld, v3scale(unit, worldLength)));
-          if (!tip) continue;
-          const x1 = center.x * rect.width;
-          const y1 = center.y * rect.height;
-          const x2 = tip.x * rect.width;
-          const y2 = tip.y * rect.height;
-          const dx = x2 - x1;
-          const dy = y2 - y1;
-          const len = Math.hypot(dx, dy) || 1;
-          const ux = dx / len;
-          const uy = dy / len;
-          const px = -uy;
-          const py = ux;
-          const dragging = vg.dragging?.axis === axis;
-          const color = dragging ? '#ffe066' : GIZMO_COLORS[axis];
-          const lineEndX = x2 - ux * 8;
-          const lineEndY = y2 - uy * 8;
-          const line = svgNode('line', {
-            id: `gizmo-axis-${axis}`,
-            'data-axis': axis,
-            class: 'gizmo-axis-line',
-            x1,
-            y1,
-            x2: lineEndX,
-            y2: lineEndY,
-            stroke: color,
-          });
-          const head = svgNode('polygon', {
-            points: `${x2},${y2} ${x2 - ux * 11 + px * 5},${y2 - uy * 11 + py * 5} ${x2 - ux * 11 - px * 5},${y2 - uy * 11 - py * 5}`,
-            fill: color,
+        const rotQ = qFromEulerYXZ(displayRotation);
+        const axes = ['x', 'y', 'z'].map((name) => {
+          const unit = GIZMO_AXES[name];
+          const axisVec = tool === 'scale' || state.gizmoSpace === 'local' ? qRotate(rotQ, unit) : unit;
+          return { name, unit, axisVec };
+        });
+
+        if (tool === 'move' || tool === 'scale') {
+          for (const { name, axisVec } of axes) {
+            const along = projectWorld(cam, v3add(originWorld, axisVec));
+            if (!along) continue;
+            const pxPerWorld = Math.hypot((along.x - center.x) * rect.width, (along.y - center.y) * rect.height);
+            if (pxPerWorld < 0.2) continue;
+            const worldLength = GIZMO_LENGTH_PX / pxPerWorld;
+            const tip = projectWorld(cam, v3add(originWorld, v3scale(axisVec, worldLength)));
+            if (!tip) continue;
+            const x1 = center.x * rect.width;
+            const y1 = center.y * rect.height;
+            const x2 = tip.x * rect.width;
+            const y2 = tip.y * rect.height;
+            const dx = x2 - x1;
+            const dy = y2 - y1;
+            const len = Math.hypot(dx, dy) || 1;
+            const ux = dx / len;
+            const uy = dy / len;
+            const px = -uy;
+            const py = ux;
+            const dragging = vg.dragging?.axis === name;
+            const color = dragging ? '#ffe066' : GIZMO_COLORS[name];
+            const lineEndX = x2 - ux * 8;
+            const lineEndY = y2 - uy * 8;
+            const line = svgNode('line', {
+              id: `gizmo-axis-${name}`,
+              'data-axis': name,
+              class: 'gizmo-axis-line',
+              x1,
+              y1,
+              x2: tool === 'move' ? lineEndX : x2,
+              y2: tool === 'move' ? lineEndY : y2,
+              stroke: color,
+            });
+            svg.append(line);
+            if (tool === 'move') {
+              svg.append(svgNode('polygon', {
+                points: `${x2},${y2} ${x2 - ux * 11 + px * 5},${y2 - uy * 11 + py * 5} ${x2 - ux * 11 - px * 5},${y2 - uy * 11 - py * 5}`,
+                fill: color,
+                'pointer-events': 'none',
+              }));
+            } else {
+              const size = 4.2;
+              svg.append(svgNode('rect', {
+                x: x2 - size,
+                y: y2 - size,
+                width: size * 2,
+                height: size * 2,
+                fill: color,
+                stroke: '#111',
+                'stroke-width': 0.8,
+                'pointer-events': 'none',
+              }));
+            }
+            const text = svgNode('text', {
+              x: x2 + ux * 11 + px * 9,
+              y: y2 + uy * 11 + py * 9 + 4,
+              fill: color,
+              'font-size': 12,
+              'text-anchor': 'middle',
+            });
+            text.textContent = name.toUpperCase();
+            svg.append(text);
+            vg.handles.push({
+              kind: 'axis',
+              axis: name,
+              x1,
+              y1,
+              x2,
+              y2,
+              len,
+              worldLen: worldLength,
+              axisVec,
+            });
+          }
+        } else if (tool === 'rotate') {
+          for (const { name, axisVec } of axes) {
+            const [b1, b2] = ringBasis(axisVec);
+            const pUnit = projectWorld(cam, v3add(originWorld, b1));
+            if (!pUnit) continue;
+            const pxPerWorld = Math.hypot((pUnit.x - center.x) * rect.width, (pUnit.y - center.y) * rect.height);
+            if (pxPerWorld < 0.2) continue;
+            const worldRadius = 64 / pxPerWorld;
+            const points = [];
+            let ok = true;
+            for (let i = 0; i < 48; i += 1) {
+              const theta = (Math.PI * 2 * i) / 48;
+              const world = v3add(originWorld, v3add(v3scale(b1, Math.cos(theta) * worldRadius), v3scale(b2, Math.sin(theta) * worldRadius)));
+              const projected = projectWorld(cam, world);
+              if (!projected) { ok = false; break; }
+              points.push({ x: projected.x * rect.width, y: projected.y * rect.height });
+            }
+            if (!ok || points.length < 24) continue;
+            const dragging = vg.dragging?.axis === name;
+            const color = dragging ? '#ffe066' : GIZMO_COLORS[name];
+            const d = points.map((p, index) => `${index === 0 ? 'M' : 'L'}${p.x.toFixed(2)},${p.y.toFixed(2)}`).join(' ') + ' Z';
+            const path = svgNode('path', {
+              id: `gizmo-ring-${name}`,
+              'data-axis': name,
+              'data-hit-x': points[6].x.toFixed(2),
+              'data-hit-y': points[6].y.toFixed(2),
+              class: 'gizmo-ring-line',
+              d,
+              fill: 'none',
+              stroke: color,
+              'stroke-width': dragging ? 3.4 : 2.4,
+              'pointer-events': 'none',
+            });
+            svg.append(path);
+            const text = svgNode('text', {
+              x: points[0].x + 8,
+              y: points[0].y - 7,
+              fill: color,
+              'font-size': 12,
+            });
+            text.textContent = name.toUpperCase();
+            svg.append(text);
+            vg.handles.push({ kind: 'ring', axis: name, points, axisVec });
+          }
+          // Screen ring around the axis rings: rotates about the view direction.
+          const viewRadius = Math.max(52, Math.min(92, Math.min(rect.width, rect.height) * 0.3));
+          const viewPoints = [];
+          for (let i = 0; i < 48; i += 1) {
+            const theta = (Math.PI * 2 * i) / 48;
+            viewPoints.push({ x: cx + Math.cos(theta) * viewRadius, y: cy + Math.sin(theta) * viewRadius });
+          }
+          const viewDrag = vg.dragging?.axis === 'view';
+          const viewColor = viewDrag ? '#ffe066' : '#c9c9c9';
+          const viewD = viewPoints.map((p, index) => `${index === 0 ? 'M' : 'L'}${p.x.toFixed(2)},${p.y.toFixed(2)}`).join(' ') + ' Z';
+          svg.append(svgNode('path', {
+            id: 'gizmo-ring-view',
+            'data-axis': 'view',
+            'data-hit-x': viewPoints[12].x.toFixed(2),
+            'data-hit-y': viewPoints[12].y.toFixed(2),
+            class: 'gizmo-ring-line gizmo-ring-view',
+            d: viewD,
+            fill: 'none',
+            stroke: viewColor,
+            'stroke-width': viewDrag ? 3.2 : 1.8,
+            'stroke-dasharray': '3 3',
             'pointer-events': 'none',
-          });
-          const text = svgNode('text', {
-            x: x2 + ux * 11 + px * 9,
-            y: y2 + uy * 11 + py * 9 + 4,
-            fill: color,
-            'font-size': 12,
-            'text-anchor': 'middle',
-          });
-          text.textContent = axis.toUpperCase();
-          svg.append(line, head, text);
-          vg.handles.push({ axis, x1, y1, x2, y2, len });
+          }));
+          vg.handles.push({ kind: 'ring', axis: 'view', points: viewPoints, axisVec: qRotate(cam.rotation, [0, 0, -1]) });
         }
       }
     }
     if (vg.dragging) {
       const drag = vg.dragging;
-      const idx = GIZMO_AXIS_INDEX[drag.axis];
-      const delta = drag.ghost[idx] - drag.origin[idx];
-      hint.textContent = `拖动 ${drag.axis.toUpperCase()} 轴 · Δ${drag.axis.toUpperCase()} ${delta >= 0 ? '+' : ''}${delta.toFixed(2)} m · 0.1 m 捕捉（Ctrl 关闭）· Esc 取消`;
+      const idx = GIZMO_AXIS_INDEX[drag.axis] ?? 0;
+      const snapState = state.gizmoSnap ? '' : 'Ctrl 临时开启';
+      if (drag.kind === 'move') {
+        const delta = drag.ghost[idx] - drag.origin[idx];
+        hint.textContent = `移动 ${drag.axis.toUpperCase()} · Δ${drag.axis.toUpperCase()} ${delta >= 0 ? '+' : ''}${delta.toFixed(2)} m · 0.1 m 吸附${snapState ? `（${snapState}）` : '（Ctrl 关闭）'} · Esc 取消`;
+      } else if (drag.kind === 'rotate') {
+        const label = drag.axis === 'view' ? 'VIEW' : drag.axis.toUpperCase();
+        hint.textContent = `旋转 ${label} · Δ ${Number(drag.deltaDeg ?? 0) >= 0 ? '+' : ''}${Number(drag.deltaDeg ?? 0).toFixed(0)}° · ${GIZMO_ANGLE_SNAP_DEG}° 吸附${snapState ? `（${snapState}）` : '（Ctrl 关闭）'} · Esc 取消`;
+      } else {
+        hint.textContent = `缩放 ${drag.axis.toUpperCase()} · ×${Number(drag.factor ?? 1).toFixed(2)} → ${Number(drag.ghost[idx]).toFixed(2)} · ${GIZMO_SCALE_SNAP}× 吸附${snapState ? `（${snapState}）` : '（Ctrl 关闭）'} · Esc 取消`;
+      }
     } else if (entity) {
-      hint.textContent = '单击模型选择实体 · 拖动 X/Y/Z 轴移动 · 0.1 m 捕捉（Ctrl 关闭）';
+      if (tool === 'select') {
+        hint.textContent = '选择工具（Q）· W 移动 · E 旋转 · R 缩放 · 单击模型选择';
+      } else if (tool === 'move') {
+        hint.textContent = `移动 · ${state.gizmoSpace === 'world' ? '世界' : '局部'}轴 · 0.1 m 吸附 · W/E/R 切换 · Esc 取消`;
+      } else if (tool === 'rotate') {
+        hint.textContent = `旋转 · ${state.gizmoSpace === 'world' ? '世界' : '局部'}轴 / 视图环 · ${GIZMO_ANGLE_SNAP_DEG}° 吸附 · Esc 取消`;
+      } else {
+        hint.textContent = `缩放 · 局部轴（始终）· ${GIZMO_SCALE_SNAP}× 吸附 · 拖动方柄 · Esc 取消`;
+      }
     } else {
-      hint.textContent = '单击模型选择实体';
+      hint.textContent = '单击模型选择实体 · W 移动 · E 旋转 · R 缩放';
     }
   }
 
@@ -1728,16 +1980,28 @@ const SCENE_TABS = ['entities', 'materials', 'settings', 'assets'];
     const ir = interact.getBoundingClientRect();
     const px = clientX - ir.left;
     const py = clientY - ir.top;
+    const pointSegDist = (x, y, x1, y1, x2, y2) => {
+      const dx = x2 - x1;
+      const dy = y2 - y1;
+      const lengthSq = dx * dx + dy * dy || 1;
+      const t = Math.max(0, Math.min(1, ((x - x1) * dx + (y - y1) * dy) / lengthSq));
+      return Math.hypot(x - (x1 + t * dx), y - (y1 + t * dy));
+    };
     let best = null;
     for (const handle of state.viewportGizmo.handles) {
-      const dx = handle.x2 - handle.x1;
-      const dy = handle.y2 - handle.y1;
-      const lengthSq = dx * dx + dy * dy || 1;
-      const t = Math.max(0, Math.min(1, ((px - handle.x1) * dx + (py - handle.y1) * dy) / lengthSq));
-      const qx = handle.x1 + t * dx;
-      const qy = handle.y1 + t * dy;
-      const dist = Math.hypot(px - qx, py - qy);
-      if (dist <= 12 && (!best || dist < best.dist)) best = { ...handle, dist };
+      let dist = Infinity;
+      if (handle.kind === 'ring') {
+        const points = handle.points;
+        for (let i = 0; i < points.length; i += 1) {
+          const a = points[i];
+          const b = points[(i + 1) % points.length];
+          dist = Math.min(dist, pointSegDist(px, py, a.x, a.y, b.x, b.y));
+        }
+        if (dist <= 11 && (!best || dist < best.dist)) best = { ...handle, dist };
+      } else {
+        dist = pointSegDist(px, py, handle.x1, handle.y1, handle.x2, handle.y2);
+        if (dist <= 12 && (!best || dist < best.dist)) best = { ...handle, dist };
+      }
     }
     return best;
   }
@@ -1749,28 +2013,88 @@ const SCENE_TABS = ['entities', 'materials', 'settings', 'assets'];
     const cam = viewportCamera(scene);
     const rect = viewportImageRect();
     if (!entity || !cam || !rect) return;
-    const origin = Array.isArray(entity.transform?.translation)
-      ? entity.transform.translation.slice(0, 3)
-      : [0, 0, 0];
+    const tool = state.gizmoTool;
+    if (tool === 'select') return;
+    const tf = entity.transform ?? {};
+    const origin = Array.isArray(tf.translation) ? tf.translation.slice(0, 3) : [0, 0, 0];
+    const originRotation = Array.isArray(tf.rotation_euler_deg) ? tf.rotation_euler_deg.slice(0, 3) : [0, 0, 0];
+    const originScale = Array.isArray(tf.scale) ? tf.scale.slice(0, 3) : [1, 1, 1];
     while (origin.length < 3) origin.push(0);
-    const axisVec = GIZMO_AXES[handle.axis];
+    while (originRotation.length < 3) originRotation.push(0);
+    while (originScale.length < 3) originScale.push(1);
     const cameraForward = qRotate(cam.rotation, [0, 0, -1]);
-    let normal = v3norm(v3cross(axisVec, cameraForward));
-    if (v3len(normal) < 0.1) normal = v3norm(v3cross(axisVec, [0, 1, 0]));
     const ray = screenRay(cam, (event.clientX - rect.left) / rect.width, (event.clientY - rect.top) / rect.height);
-    const denom = v3dot(normal, ray.dir);
-    if (Math.abs(denom) < 1e-5) return;
-    const t = v3dot(normal, v3sub(origin, ray.origin)) / denom;
-    const hit = v3add(ray.origin, v3scale(ray.dir, t));
-    state.viewportGizmo.dragging = {
+    const base = {
       entityId: id,
+      kind: tool,
       axis: handle.axis,
       origin,
-      ghost: origin.slice(),
-      normal,
-      startAxis: v3dot(v3sub(hit, origin), axisVec),
+      originRotation,
+      originScale,
       pointerId: event.pointerId,
     };
+    let drag;
+    if (tool === 'move') {
+      const unit = GIZMO_AXES[handle.axis];
+      const rotQ = qFromEulerYXZ(originRotation);
+      const axisVec = state.gizmoSpace === 'local' ? qRotate(rotQ, unit) : unit;
+      let normal = v3norm(v3cross(axisVec, cameraForward));
+      if (v3len(normal) < 0.1) normal = v3norm(v3cross(axisVec, [0, 1, 0]));
+      const denom = v3dot(normal, ray.dir);
+      if (Math.abs(denom) < 1e-5) return;
+      const t = v3dot(normal, v3sub(origin, ray.origin)) / denom;
+      const hit = v3add(ray.origin, v3scale(ray.dir, t));
+      drag = {
+        ...base,
+        axisVec,
+        normal,
+        startAxis: v3dot(v3sub(hit, origin), axisVec),
+        ghost: origin.slice(),
+      };
+    } else if (tool === 'rotate') {
+      let axisVec;
+      if (handle.axis === 'view') axisVec = cameraForward;
+      else {
+        const unit = GIZMO_AXES[handle.axis];
+        const rotQ = qFromEulerYXZ(originRotation);
+        axisVec = state.gizmoSpace === 'local' ? qRotate(rotQ, unit) : unit;
+      }
+      const [b1, b2] = ringBasis(axisVec);
+      const denom = v3dot(axisVec, ray.dir);
+      if (Math.abs(denom) < 1e-5) return;
+      const t = v3dot(axisVec, v3sub(origin, ray.origin)) / denom;
+      const hit = v3add(ray.origin, v3scale(ray.dir, t));
+      const v = v3sub(hit, origin);
+      drag = {
+        ...base,
+        axisVec,
+        basis1: b1,
+        basis2: b2,
+        startAngle: Math.atan2(v3dot(v, b2), v3dot(v, b1)),
+        ghost: originRotation.slice(),
+        deltaDeg: 0,
+      };
+    } else {
+      const unit = GIZMO_AXES[handle.axis];
+      const rotQ = qFromEulerYXZ(originRotation);
+      const axisVec = qRotate(rotQ, unit);
+      let normal = v3norm(v3cross(axisVec, cameraForward));
+      if (v3len(normal) < 0.1) normal = v3norm(v3cross(axisVec, [0, 1, 0]));
+      const denom = v3dot(normal, ray.dir);
+      if (Math.abs(denom) < 1e-5) return;
+      const t = v3dot(normal, v3sub(origin, ray.origin)) / denom;
+      const hit = v3add(ray.origin, v3scale(ray.dir, t));
+      drag = {
+        ...base,
+        axisVec,
+        normal,
+        startAlong: v3dot(v3sub(hit, origin), axisVec),
+        worldLen: Math.max(handle.worldLen ?? 1, 0.05),
+        ghost: originScale.slice(),
+        factor: 1,
+      };
+    }
+    state.viewportGizmo.dragging = drag;
     try { els.viewportInteract.setPointerCapture(event.pointerId); } catch {}
     els.viewportGizmoSvg.classList.add('is-dragging');
     event.preventDefault();
@@ -1785,24 +2109,59 @@ const SCENE_TABS = ['entities', 'materials', 'settings', 'assets'];
     const rect = viewportImageRect();
     if (!cam || !rect) return;
     const ray = screenRay(cam, (event.clientX - rect.left) / rect.width, (event.clientY - rect.top) / rect.height);
-    const denom = v3dot(drag.normal, ray.dir);
-    if (Math.abs(denom) < 1e-5) return;
-    const t = v3dot(drag.normal, v3sub(drag.origin, ray.origin)) / denom;
-    const hit = v3add(ray.origin, v3scale(ray.dir, t));
-    const axisVec = GIZMO_AXES[drag.axis];
-    const along = v3dot(v3sub(hit, drag.origin), axisVec);
-    let delta = along - drag.startAxis;
-    if (!Number.isFinite(delta)) return;
-    const idx = GIZMO_AXIS_INDEX[drag.axis];
-    const ghost = drag.origin.slice();
-    if (event.ctrlKey) {
-      ghost[idx] = Number((drag.origin[idx] + delta).toFixed(4));
-    } else {
-      ghost[idx] = Number((Math.round((drag.origin[idx] + delta) / GIZMO_SNAP_M) * GIZMO_SNAP_M).toFixed(4));
+    const snap = gizmoSnapActive(event);
+    if (drag.kind === 'move') {
+      const denom = v3dot(drag.normal, ray.dir);
+      if (Math.abs(denom) < 1e-5) return;
+      const t = v3dot(drag.normal, v3sub(drag.origin, ray.origin)) / denom;
+      const hit = v3add(ray.origin, v3scale(ray.dir, t));
+      const along = v3dot(v3sub(hit, drag.origin), drag.axisVec);
+      const delta = along - drag.startAxis;
+      if (!Number.isFinite(delta)) return;
+      const idx = GIZMO_AXIS_INDEX[drag.axis];
+      const ghost = drag.origin.slice();
+      if (snap) {
+        if (state.gizmoSpace === 'world') {
+          ghost[idx] = Number((Math.round((drag.origin[idx] + delta) / GIZMO_SNAP_M) * GIZMO_SNAP_M).toFixed(4));
+        } else {
+          ghost[idx] = Number((drag.origin[idx] + Math.round(delta / GIZMO_SNAP_M) * GIZMO_SNAP_M).toFixed(4));
+        }
+      } else {
+        ghost[idx] = Number((drag.origin[idx] + delta).toFixed(4));
+      }
+      drag.ghost = ghost;
+      drag.rawDelta = delta;
+    } else if (drag.kind === 'rotate') {
+      const denom = v3dot(drag.axisVec, ray.dir);
+      if (Math.abs(denom) < 1e-5) return;
+      const t = v3dot(drag.axisVec, v3sub(drag.origin, ray.origin)) / denom;
+      const hit = v3add(ray.origin, v3scale(ray.dir, t));
+      const v = v3sub(hit, drag.origin);
+      const angle = Math.atan2(v3dot(v, drag.basis2), v3dot(v, drag.basis1));
+      let deltaDeg = (angleNormalize(angle - drag.startAngle) * 180) / Math.PI;
+      if (snap) deltaDeg = Math.round(deltaDeg / GIZMO_ANGLE_SNAP_DEG) * GIZMO_ANGLE_SNAP_DEG;
+      const qDelta = qFromAxisAngle(drag.axisVec, (deltaDeg * Math.PI) / 180);
+      const q0 = qFromEulerYXZ(drag.originRotation);
+      const useLocal = state.gizmoSpace === 'local' && drag.axis !== 'view';
+      const qNew = useLocal ? qMul(q0, qDelta) : qMul(qDelta, q0);
+      drag.ghost = eulerYXZFromQuat(qNew).map(normalizeDeg);
+      drag.deltaDeg = deltaDeg;
+    } else if (drag.kind === 'scale') {
+      const denom = v3dot(drag.normal, ray.dir);
+      if (Math.abs(denom) < 1e-5) return;
+      const t = v3dot(drag.normal, v3sub(drag.origin, ray.origin)) / denom;
+      const hit = v3add(ray.origin, v3scale(ray.dir, t));
+      const along = v3dot(v3sub(hit, drag.origin), drag.axisVec);
+      let factor = 1 + (along - drag.startAlong) / Math.max(drag.worldLen, 0.05);
+      if (!Number.isFinite(factor)) return;
+      if (snap) factor = Math.max(GIZMO_SCALE_SNAP, Math.round(factor / GIZMO_SCALE_SNAP) * GIZMO_SCALE_SNAP);
+      else factor = Math.max(0.01, factor);
+      const idx = GIZMO_AXIS_INDEX[drag.axis];
+      const ghost = drag.originScale.slice();
+      ghost[idx] = Number((drag.originScale[idx] * factor).toFixed(4));
+      drag.ghost = ghost;
+      drag.factor = factor;
     }
-    drag.ghost = ghost;
-    drag.rawDelta = delta;
-    drag.snapDisabled = event.ctrlKey;
     updateViewportInteraction();
     event.preventDefault();
   }
@@ -1818,22 +2177,52 @@ const SCENE_TABS = ['entities', 'materials', 'settings', 'assets'];
       return;
     }
     const entity = sceneData()?.entities?.[drag.entityId];
-    const current = Array.isArray(entity?.transform?.translation)
-      ? entity.transform.translation
-      : [0, 0, 0];
-    const changed = drag.ghost.some((value, index) => Math.abs(value - Number(current[index] ?? 0)) > 1e-6);
+    if (!entity) {
+      updateViewportInteraction();
+      return;
+    }
+    const tf = entity.transform ?? {};
+    const idx = GIZMO_AXIS_INDEX[drag.axis] ?? 0;
+    let path;
+    let value;
+    let current;
+    let message;
+    if (drag.kind === 'move') {
+      path = `entities.${drag.entityId}.transform.translation`;
+      value = drag.ghost;
+      current = Array.isArray(tf.translation) ? tf.translation : [0, 0, 0];
+      const delta = drag.ghost[idx] - drag.origin[idx];
+      message = `已移动 ${drag.entityId}：${drag.axis.toUpperCase()} ${delta >= 0 ? '+' : ''}${delta.toFixed(2)} m · 0.1 m 吸附${state.gizmoSnap ? '（Ctrl 关闭）' : ''} · apply 可 undo`;
+    } else if (drag.kind === 'rotate') {
+      path = `entities.${drag.entityId}.transform.rotation_euler_deg`;
+      value = drag.ghost;
+      current = Array.isArray(tf.rotation_euler_deg) ? tf.rotation_euler_deg : [0, 0, 0];
+      const label = drag.axis === 'view' ? 'VIEW' : drag.axis.toUpperCase();
+      message = `已旋转 ${drag.entityId}：绕 ${label} ${Number(drag.deltaDeg ?? 0) >= 0 ? '+' : ''}${Number(drag.deltaDeg ?? 0).toFixed(0)}° · ${GIZMO_ANGLE_SNAP_DEG}° 吸附${state.gizmoSnap ? '（Ctrl 关闭）' : ''} · apply 可 undo`;
+    } else {
+      path = `entities.${drag.entityId}.transform.scale`;
+      value = drag.ghost;
+      current = Array.isArray(tf.scale) ? tf.scale : [1, 1, 1];
+      message = `已缩放 ${drag.entityId}：${drag.axis.toUpperCase()} ×${Number(drag.factor ?? 1).toFixed(2)} → ${Number(drag.ghost[idx]).toFixed(2)} · ${GIZMO_SCALE_SNAP}× 吸附 · apply 可 undo`;
+    }
+    let changed = false;
+    for (let i = 0; i < Math.max(value.length, current.length); i += 1) {
+      if (Math.abs(Number(value[i] ?? 0) - Number(current[i] ?? 0)) > 1e-6) {
+        changed = true;
+        break;
+      }
+    }
     if (!changed) {
       updateViewportInteraction();
       return;
     }
-    const idx = GIZMO_AXIS_INDEX[drag.axis];
-    const delta = drag.ghost[idx] - drag.origin[idx];
-    const message = `已移动 ${drag.entityId}：${drag.axis.toUpperCase()} ${delta >= 0 ? '+' : ''}${delta.toFixed(2)} m · 0.1 m 捕捉（Ctrl 关闭）· apply 可 undo`;
     updateViewportInteraction();
-    void applySceneOps(
-      [{ op: 'set', path: `entities.${drag.entityId}.transform.translation`, value: drag.ghost }],
-      { source: 'edit', selectTab: 'entities', selectEntityId: drag.entityId, successMessage: message },
-    );
+    void applySceneOps([{ op: 'set', path, value }], {
+      source: 'edit',
+      selectTab: 'entities',
+      selectEntityId: drag.entityId,
+      successMessage: message,
+    });
   }
 
   async function viewportPickAt(clientX, clientY) {
@@ -6830,6 +7219,7 @@ const SCENE_TABS = ['entities', 'materials', 'settings', 'assets'];
     bindViewportInteraction();
     bindMenus();
     bindDrawer();
+    bindGizmoToolbar();
     setInterval(() => {
       if (!document.hidden) void refreshSimQuiet();
     }, 500);
