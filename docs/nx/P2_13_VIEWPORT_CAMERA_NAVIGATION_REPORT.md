@@ -63,6 +63,7 @@
 | Node mock smoke | 332/332 |
 | Rust 12-package suite | unchanged **570 passed / 5 ignored** |
 | `nx_studio_server --lib` / `nx_mcp` | 144 / 10 |
+| GitHub Actions `nx-ci` | run `50595832221` (commit `90f239b`): **5/5 jobs success** — core Ubuntu + Windows, Bevy integration crates, wasm32 check, Studio mock smoke 332 |
 
 Camera E2E covers: orbit changes T/R and preserves pivot distance (<0.02), drag
 hint says 环绕相机 + non-live note, undo exact; Shift+middle pan changes T with
