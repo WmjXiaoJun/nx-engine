@@ -3,15 +3,15 @@
   <head>
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1" />
-    <title>NX Studio · v2 可操作控制台</title>
+    <title>NX Studio · Editor</title>
     <meta name="color-scheme" content="dark" />
     <meta
       name="description"
-      content="NX Studio v2 — 无编辑器 LLM 引擎的极薄控制台：视口 + 场景操作 / 提示控制台 / 变更审核与历史 / 状态。"
+      content="NX Studio — Talos 0.8 editor-inspired shell: menu bar, toolbar, viewport, Outliner/Details right column, bottom drawer, status bar, and AI review loop."
     />
     <link
       rel="icon"
-      href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='8' fill='%23ffb25e'/%3E%3Ccircle cx='16' cy='16' r='4.2' fill='%231d1305'/%3E%3Cg stroke='%231d1305' stroke-width='2' stroke-linecap='round'%3E%3Cpath d='M16 6.5v3M16 22.5v3M6.5 16h3M22.5 16h3M9.3 9.3l2.1 2.1M20.6 20.6l2.1 2.1M22.7 9.3l-2.1 2.1M11.4 20.6l-2.1 2.1'/%3E%3C/g%3E%3C/svg%3E"
+      href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='5' fill='%232c7fe8'/%3E%3Ccircle cx='16' cy='16' r='4.2' fill='%23061426'/%3E%3Cg stroke='%23061426' stroke-width='2' stroke-linecap='round'%3E%3Cpath d='M16 6.5v3M16 22.5v3M6.5 16h3M22.5 16h3M9.3 9.3l2.1 2.1M20.6 20.6l2.1 2.1M22.7 9.3l-2.1 2.1M11.4 20.6l-2.1 2.1'/%3E%3C/g%3E%3C/svg%3E"
     />
     <link rel="stylesheet" href="/style.css" />
     <script src="/app.js" defer></script>
@@ -19,9 +19,9 @@
   <body>
     <a class="skip-link" href="#prompt-input">跳到提示输入</a>
 
-    <div class="app" id="app" data-connected="false" data-view="before" data-playing="false">
-      <!-- ── Top bar: brand + current scene + connection ─────────────────── -->
-      <header class="topbar">
+    <div class="app" id="app" data-connected="false" data-view="before" data-playing="false" data-drawer="prompt">
+      <!-- ── Menubar (Talos editor shell: File / Edit / View / Window / Help) ─ -->
+      <header class="topbar menubar" role="banner">
         <div class="brand">
           <span class="brand-mark" aria-hidden="true">
             <svg viewBox="0 0 24 24" width="17" height="17" fill="none">
@@ -32,16 +32,22 @@
             </svg>
           </span>
           <span class="brand-name">NX Studio</span>
-          <span class="brand-ver">v2</span>
-          <span class="brand-sub">极薄控制台</span>
+          <span class="brand-ver">EDITOR</span>
         </div>
 
-        <div class="topbar-scene" aria-label="当前场景">
-          <span class="scene-name" id="scene-name">—</span>
-          <span class="scene-path mono" id="scene-path">minimal_scene.json</span>
-        </div>
+        <nav class="menubar-items" aria-label="主菜单">
+          <button type="button" class="menu-btn" data-menu="file" aria-haspopup="true" aria-expanded="false">文件</button>
+          <button type="button" class="menu-btn" data-menu="edit" aria-haspopup="true" aria-expanded="false">编辑</button>
+          <button type="button" class="menu-btn" data-menu="view" aria-haspopup="true" aria-expanded="false">视图</button>
+          <button type="button" class="menu-btn" data-menu="window" aria-haspopup="true" aria-expanded="false">窗口</button>
+          <button type="button" class="menu-btn" data-menu="help" aria-haspopup="true" aria-expanded="false">帮助</button>
+        </nav>
 
         <div class="topbar-right">
+          <span class="topbar-scene" aria-label="当前场景">
+            <span class="scene-name" id="scene-name">—</span>
+            <span class="scene-path mono" id="scene-path">minimal_scene.json</span>
+          </span>
           <span class="badge badge-model" id="model-badge" data-tone="idle" title="当前模型与状态">—</span>
           <span class="conn" id="conn-status" data-state="connecting" role="status" aria-live="polite">
             <span class="conn-dot" aria-hidden="true"></span>
@@ -57,6 +63,60 @@
         </div>
       </header>
 
+      <div class="menu-popover" id="menu-popover" role="menu" hidden></div>
+
+      <!-- ── Toolbar: one row — left file/edit, centre transport, right project ─ -->
+      <div class="editor-toolbar" role="toolbar" aria-label="编辑器工具栏">
+        <div class="toolbar-group toolbar-left">
+          <span class="toolbar-save mono" id="toolbar-save-state" title="NX 自动持久化会话状态（state-file）">AUTOSAVE</span>
+          <span class="toolbar-sep" aria-hidden="true"></span>
+          <button type="button" class="btn btn-sm btn-toolbar" id="undo-btn" disabled title="撤销上一次已应用的变更（Ctrl+Z）">
+            <svg class="icon" viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <path d="M9 14L4 9l5-5" />
+              <path d="M4 9h10a6 6 0 0 1 0 12h-3" />
+            </svg>
+            <span id="undo-label">撤销</span>
+          </button>
+          <button type="button" class="btn btn-sm btn-toolbar" id="redo-btn" disabled title="重做上一次撤销（Ctrl+Y）">
+            <svg class="icon" viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <path d="M15 14l5-5-5-5" />
+              <path d="M20 9H10a6 6 0 0 0 0 12h3" />
+            </svg>
+            <span id="redo-label">重做</span>
+          </button>
+          <span class="toolbar-sep" aria-hidden="true"></span>
+          <button type="button" class="btn btn-sm btn-ghost btn-toolbar" id="toolbar-assets-btn" title="打开右侧资产浏览器">资产…</button>
+          <button type="button" class="btn btn-sm btn-ghost btn-toolbar" id="toolbar-import-btn" title="显示资产浏览器（本地模型/贴图，只读；应用会走 apply）">导入模型…</button>
+        </div>
+
+        <div class="toolbar-group toolbar-center" role="group" aria-label="视口播放控件">
+          <button type="button" class="btn btn-sm btn-transport" id="play-btn" aria-pressed="false" title="播放 / 暂停（在 before / after 静态图对之间切换）或播放烘焙帧">
+            <span class="icon" id="play-icon" aria-hidden="true"></span>
+            <span id="play-label">播放</span>
+          </button>
+          <button type="button" class="btn btn-sm btn-transport" id="runtime-step-btn" hidden title="单步：暂停并前进一帧（运行时预览；没有预览时先生成）">
+            <svg class="icon" viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <path d="M6 5.2l9 6.8-9 6.8V5.2z" fill="currentColor" stroke="none" />
+              <path d="M18 5v14" />
+            </svg>
+            <span>单步</span>
+          </button>
+          <button type="button" class="btn btn-sm btn-transport" id="reset-view-btn" title="回到 Before 并停止播放">
+            <svg class="icon" viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <path d="M4 11a8 8 0 1 1 2.34 6.34" />
+              <path d="M4 4v7h7" />
+            </svg>
+            <span>重置</span>
+          </button>
+          <span class="toolbar-mode mono" id="toolbar-mode">AUTHORING</span>
+        </div>
+
+        <div class="toolbar-group toolbar-right">
+          <span class="toolbar-project" id="toolbar-project-name">—</span>
+          <button type="button" class="btn btn-sm btn-ghost btn-toolbar" id="toolbar-settings-btn" title="打开右侧设置页（相机/灯光/渲染/运行时）">设置 ⚙</button>
+        </div>
+      </div>
+
       <!-- P2-1: shown only when state.persistence.resumed_on_start === true -->
       <aside class="resume-banner" id="resume-banner" role="status" aria-live="polite" hidden>
         <span class="resume-banner-dot" aria-hidden="true"></span>
@@ -66,265 +126,287 @@
         </button>
       </aside>
 
-      <main class="workspace">
-        <!-- ── 01 Viewport / 运行 ─────────────────────────────────────────── -->
-        <section class="zone zone-viewport" aria-labelledby="viewport-title">
-          <header class="zone-head">
-            <div class="zone-title">
-              <span class="zone-index mono" aria-hidden="true">01</span>
-              <h1 id="viewport-title">Viewport <span class="zone-cn">视口 / 场景</span></h1>
-            </div>
-            <div class="zone-meta">
-              <span class="chip chip-soft" id="viewport-model-chip">模型 —</span>
-              <span class="chip chip-soft" id="viewport-rev-chip">rev 0</span>
-              <span class="chip chip-soft" id="viewport-media-chip">渲染资产 —</span>
-            </div>
-          </header>
-
-          <div class="viewport-body">
-            <div class="viewport-main">
-              <div class="viewport-stage" id="viewport-stage">
-                <img
-                  id="viewport-image"
-                  src="/files/before.png"
-                  alt="变更前场景渲染（Before）"
-                  draggable="false"
-                  decoding="async"
-                />
-                <div class="viewport-interact" id="viewport-interact" hidden>
-                  <svg class="viewport-gizmo-svg" id="viewport-gizmo-svg" aria-hidden="true"></svg>
-                  <span class="gizmo-hint mono" id="gizmo-hint"></span>
-                </div>
-                <div class="stage-fallback" id="viewport-fallback" hidden>
-                  <span class="stage-fallback-icon" aria-hidden="true">
-                    <svg viewBox="0 0 24 24" width="26" height="26" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round">
-                      <rect x="3.5" y="4.5" width="17" height="15" rx="2.5" />
-                      <circle cx="9" cy="10" r="1.6" />
-                      <path d="M4.5 17l4.6-4.4 3.3 3 2.6-2.2 4.5 4" />
-                    </svg>
-                  </span>
-                  <p class="stage-fallback-title" id="viewport-fallback-title">图像不可用</p>
-                  <p class="stage-fallback-text" id="viewport-fallback-text">等待服务返回渲染资产…</p>
-                </div>
-
-                <div class="stage-overlay stage-top">
-                  <span class="stage-chip stage-mode" id="viewport-mode-label">
-                    <span class="stage-mode-dot" aria-hidden="true"></span>
-                    <span id="viewport-mode-text">BEFORE</span>
-                  </span>
-                  <span class="stage-chip stage-source mono" id="viewport-source-label">—</span>
-                </div>
-                <div class="stage-overlay stage-bottom" id="playing-chip" hidden>
-                  <span class="stage-chip stage-live">
-                    <span class="live-dot" aria-hidden="true"></span>
-                    <span id="playing-chip-text">播放演示中 · 静态图对</span>
-                  </span>
-                </div>
-                <div class="stage-progress" id="stage-progress" aria-hidden="true"><span></span></div>
+      <main class="editor-main">
+        <div class="center-stack">
+          <!-- ── Viewport ─────────────────────────────────────────────────── -->
+          <section class="zone zone-viewport" aria-labelledby="viewport-title">
+            <header class="zone-head viewport-head">
+              <div class="zone-title">
+                <span class="zone-index mono" aria-hidden="true">01</span>
+                <h1 id="viewport-title">Viewport <span class="zone-cn">视口 / 场景</span></h1>
               </div>
-
-              <div class="viewport-controls">
-                <div class="segmented" role="group" aria-label="视口图像切换">
-                  <button type="button" data-view="before" aria-pressed="true">Before</button>
-                  <button type="button" data-view="after" aria-pressed="false">After</button>
-                  <button type="button" data-view="diff" aria-pressed="false">Diff</button>
-                </div>
-                <div class="transport" role="group" aria-label="视口播放控件">
-                  <button type="button" class="btn btn-sm btn-transport" id="play-btn" aria-pressed="false" title="播放 / 暂停（在 before / after 静态图对之间切换）">
-                    <span class="icon" id="play-icon" aria-hidden="true"></span>
-                    <span id="play-label">播放</span>
-                  </button>
-                  <button type="button" class="btn btn-sm btn-transport" id="runtime-step-btn" hidden title="单步：暂停并前进一帧（运行时预览；没有预览时先生成）">
-                    <svg class="icon" viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-                      <path d="M6 5.2l9 6.8-9 6.8V5.2z" fill="currentColor" stroke="none" />
-                      <path d="M18 5v14" />
-                    </svg>
-                    <span>单步</span>
-                  </button>
-                  <button type="button" class="btn btn-sm btn-transport" id="reset-view-btn" title="回到 Before 并停止播放">
-                    <svg class="icon" viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-                      <path d="M4 11a8 8 0 1 1 2.34 6.34" />
-                      <path d="M4 4v7h7" />
-                    </svg>
-                    <span>重置</span>
-                  </button>
-                </div>
-                <span class="transport-note" id="transport-note">播放演示：before / after 静态图对</span>
+              <div class="zone-meta">
+                <span class="chip chip-soft" id="viewport-model-chip">模型 —</span>
+                <span class="chip chip-soft" id="viewport-rev-chip">rev 0</span>
+                <span class="chip chip-soft" id="viewport-media-chip">渲染资产 —</span>
               </div>
+            </header>
 
-              <div class="runtime-bar" id="runtime-bar" hidden>
-                <span class="runtime-tag mono" id="runtime-tag">RUNTIME PREVIEW（烘焙帧）</span>
-                <span class="runtime-info mono" id="runtime-info">—</span>
-                <label class="runtime-scrub" for="runtime-scrub">
-                  <span class="sr-only">运行时预览帧</span>
-                  <input type="range" id="runtime-scrub" min="0" max="0" step="1" value="0" aria-label="运行时预览帧（scrub）" disabled />
-                  <span class="runtime-scrub-label mono" id="runtime-scrub-label">—</span>
-                </label>
-                <span class="runtime-msg" id="runtime-msg"></span>
-              </div>
-
-              <div class="runtime-bar sim-bar" id="sim-bar" hidden>
-                <span class="runtime-tag mono">FIXED-STEP SIM · 60 HZ</span>
-                <span class="runtime-info mono" id="sim-info">—</span>
-                <span class="transport sim-actions">
-                  <button type="button" class="btn btn-sm" id="sim-play-btn" title="启动服务端固定步长模拟时钟（不改变烘焙预览帧）">SIM 播放</button>
-                  <button type="button" class="btn btn-sm" id="sim-pause-btn" title="暂停服务端模拟时钟">SIM 暂停</button>
-                  <button type="button" class="btn btn-sm" id="sim-step-btn" title="暂停并精确前进 1 个 60 Hz tick">+1 tick</button>
-                  <button type="button" class="btn btn-sm" id="sim-reset-btn" title="tick=0 / time=0">SIM 重置</button>
-                </span>
-                <span class="runtime-msg" id="sim-msg"></span>
-              </div>
-
-              <div class="viewport-foot">
-                <span class="scene-meta" id="scene-meta">—</span>
-                <span class="media-note" id="media-note">—</span>
-              </div>
-            </div>
-
-            <aside class="scene-panel" id="scene-panel" aria-labelledby="scene-panel-title">
-              <div class="scene-panel-head">
-                <div class="scene-panel-title">
-                  <span class="eyebrow">SCENE</span>
-                  <span class="scene-panel-cn" id="scene-panel-title">场景操作</span>
-                </div>
-                <div class="scene-tabs" role="tablist" aria-label="场景操作分类">
-            <button type="button" role="tab" data-scene-tab="entities" aria-selected="true">实体</button>
-            <button type="button" role="tab" data-scene-tab="materials" aria-selected="false">材质</button>
-            <button type="button" role="tab" data-scene-tab="settings" aria-selected="false">设置</button>
-            <button type="button" role="tab" data-scene-tab="assets" aria-selected="false">资产</button>
-                </div>
-              </div>
-              <p class="scene-lock-note" id="scene-lock-note" hidden></p>
-              <p class="scene-error" id="scene-error" hidden></p>
-              <div class="scene-body" id="scene-body">
-                <p class="scene-hint">正在读取 /api/scene…</p>
-              </div>
-            </aside>
-          </div>
-        </section>
-
-        <!-- ── 02 提示 / 控制台 ───────────────────────────────────────────── -->
-        <section class="zone zone-prompt" aria-labelledby="prompt-title">
-          <header class="zone-head">
-            <div class="zone-title">
-              <span class="zone-index mono" aria-hidden="true">02</span>
-              <h1 id="prompt-title">提示 / 控制台 <span class="zone-cn">Prompt &amp; Console</span></h1>
-            </div>
-            <div class="zone-meta">
-              <div class="model-picker">
-                <label class="sr-only" for="model-select">模型</label>
-                <select id="model-select" class="model-select" title="切换模型（仅 ready 可选）" disabled>
-                  <option value="">模型 —</option>
-                </select>
-                <span class="chip" id="prompt-model-chip" data-tone="idle" title="当前模型状态">—</span>
-              </div>
-            </div>
-          </header>
-
-          <div class="console-body">
-            <div class="transcript" id="transcript" role="log" aria-live="polite" aria-label="提示与工具调用记录"></div>
-
-            <div class="composer">
-              <div class="composer-box">
-                <label class="sr-only" for="prompt-input">自然语言提示或命令</label>
-                <textarea
-                  id="prompt-input"
-                  rows="2"
-                  maxlength="2000"
-                  placeholder="描述你想改的场景，例如：把主光调暖一点，地面也跟着偏暖，红方块改名为 Ember Cube。"
-                  spellcheck="false"
-                  autocomplete="off"
-                ></textarea>
-                <div class="composer-row">
-                  <div class="composer-left">
-                    <button type="button" class="link-btn" id="example-btn" title="填入一条演示提示">示例提示</button>
-                    <span class="char-count mono" id="char-count">0 / 2000</span>
+            <div class="viewport-body">
+              <div class="viewport-main">
+                <div class="viewport-stage" id="viewport-stage">
+                  <img
+                    id="viewport-image"
+                    src="/files/before.png"
+                    alt="变更前场景渲染（Before）"
+                    draggable="false"
+                    decoding="async"
+                  />
+                  <div class="viewport-interact" id="viewport-interact" hidden>
+                    <svg class="viewport-gizmo-svg" id="viewport-gizmo-svg" aria-hidden="true"></svg>
+                    <span class="gizmo-hint mono" id="gizmo-hint"></span>
                   </div>
-                  <div class="composer-right">
-                    <span class="kbd-hint" id="input-hint">Enter 发送 · Shift+Enter 换行</span>
-                    <button type="button" class="btn btn-primary btn-send" id="send-btn" disabled>
-                      <span class="icon" id="send-icon" aria-hidden="true"></span>
-                      <span id="send-label">发送</span>
-                    </button>
+                  <div class="stage-fallback" id="viewport-fallback" hidden>
+                    <span class="stage-fallback-icon" aria-hidden="true">
+                      <svg viewBox="0 0 24 24" width="26" height="26" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round">
+                        <rect x="3.5" y="4.5" width="17" height="15" rx="2.5" />
+                        <circle cx="9" cy="10" r="1.6" />
+                        <path d="M4.5 17l4.6-4.4 3.3 3 2.6-2.2 4.5 4" />
+                      </svg>
+                    </span>
+                    <p class="stage-fallback-title" id="viewport-fallback-title">图像不可用</p>
+                    <p class="stage-fallback-text" id="viewport-fallback-text">等待服务返回渲染资产…</p>
+                  </div>
+
+                  <div class="stage-overlay stage-top vp-overlay-top">
+                    <div class="viewport-identity">
+                      <div class="viewport-identity-line">
+                        <span class="vp-scene-title" id="viewport-scene-title">—</span>
+                        <span class="stage-chip stage-mode" id="viewport-mode-label">
+                          <span class="stage-mode-dot" aria-hidden="true"></span>
+                          <span id="viewport-mode-text">BEFORE</span>
+                        </span>
+                      </div>
+                      <span class="vp-selection-label mono" id="viewport-selection-label" hidden></span>
+                    </div>
+                    <span class="stage-chip stage-source mono" id="viewport-source-label">—</span>
+                  </div>
+
+                  <aside class="start-card" id="start-card" aria-label="快速上手">
+                    <div class="start-card-head">
+                      <span class="start-card-title mono">GETTING STARTED</span>
+                      <button type="button" class="start-card-close" id="start-card-close" aria-label="关闭快速上手">×</button>
+                    </div>
+                    <p class="start-card-line">单击模型选择 · 拖动 X/Y/Z 轴移动</p>
+                    <p class="start-card-line"><kbd>0.1 m</kbd> 网格吸附 · 按住 <kbd>Ctrl</kbd> 关闭 · <kbd>Esc</kbd> 取消</p>
+                    <p class="start-card-line">提示 / 审核在底部 Drawer · 场景与详情在右侧</p>
+                  </aside>
+
+                  <div class="stage-overlay stage-bottom" id="playing-chip" hidden>
+                    <span class="stage-chip stage-live">
+                      <span class="live-dot" aria-hidden="true"></span>
+                      <span id="playing-chip-text">播放演示中 · 静态图对</span>
+                    </span>
+                  </div>
+                  <div class="stage-progress" id="stage-progress" aria-hidden="true"><span></span></div>
+                </div>
+
+                <div class="viewport-controls">
+                  <div class="segmented" role="group" aria-label="视口图像切换">
+                    <button type="button" data-view="before" aria-pressed="true">Before</button>
+                    <button type="button" data-view="after" aria-pressed="false">After</button>
+                    <button type="button" data-view="diff" aria-pressed="false">Diff</button>
+                  </div>
+                  <span class="transport-note" id="transport-note">播放演示：before / after 静态图对</span>
+                </div>
+
+                <div class="runtime-bar" id="runtime-bar" hidden>
+                  <span class="runtime-tag mono" id="runtime-tag">RUNTIME PREVIEW（烘焙帧）</span>
+                  <span class="runtime-info mono" id="runtime-info">—</span>
+                  <label class="runtime-scrub" for="runtime-scrub">
+                    <span class="sr-only">运行时预览帧</span>
+                    <input type="range" id="runtime-scrub" min="0" max="0" step="1" value="0" aria-label="运行时预览帧（scrub）" disabled />
+                    <span class="runtime-scrub-label mono" id="runtime-scrub-label">—</span>
+                  </label>
+                  <span class="runtime-msg" id="runtime-msg"></span>
+                </div>
+
+                <div class="runtime-bar sim-bar" id="sim-bar" hidden>
+                  <span class="runtime-tag mono">FIXED-STEP SIM · 60 HZ</span>
+                  <span class="runtime-info mono" id="sim-info">—</span>
+                  <span class="transport sim-actions">
+                    <button type="button" class="btn btn-sm" id="sim-play-btn" title="启动服务端固定步长模拟时钟（不改变烘焙预览帧）">SIM 播放</button>
+                    <button type="button" class="btn btn-sm" id="sim-pause-btn" title="暂停服务端模拟时钟">SIM 暂停</button>
+                    <button type="button" class="btn btn-sm" id="sim-step-btn" title="暂停并精确前进 1 个 60 Hz tick">+1 tick</button>
+                    <button type="button" class="btn btn-sm" id="sim-reset-btn" title="tick=0 / time=0">SIM 重置</button>
+                  </span>
+                  <span class="runtime-msg" id="sim-msg"></span>
+                </div>
+
+                <div class="viewport-foot">
+                  <span class="scene-meta" id="scene-meta">—</span>
+                  <span class="media-note" id="media-note">—</span>
+                </div>
+              </div>
+            </div>
+          </section>
+
+          <!-- ── Bottom Drawer: spans the viewport only, not the right column ─ -->
+          <section class="drawer" id="drawer" data-tab="prompt" aria-label="底部抽屉">
+            <div class="drawer-resizer" id="drawer-resizer" role="separator" aria-orientation="horizontal" aria-label="拖动调整 Drawer 高度"></div>
+            <div class="drawer-bar">
+              <div class="drawer-tabs" role="tablist" aria-label="底部抽屉">
+                <button type="button" role="tab" class="drawer-tab" data-drawer-tab="prompt" aria-selected="true">提示 / 控制台</button>
+                <button type="button" role="tab" class="drawer-tab" data-drawer-tab="review" aria-selected="false">变更审核</button>
+                <button type="button" role="tab" class="drawer-tab" data-drawer-tab="status" aria-selected="false">状态</button>
+              </div>
+              <span class="drawer-spacer"></span>
+              <span class="drawer-hint mono">DRAWER</span>
+              <button type="button" class="drawer-toggle" id="drawer-toggle" aria-expanded="true" title="收起 / 展开 Drawer">▾ 收起</button>
+            </div>
+
+            <div class="drawer-body">
+              <!-- 02 提示 / 控制台 -->
+              <section class="zone zone-prompt drawer-panel" data-drawer-panel="prompt" aria-labelledby="prompt-title">
+                <header class="zone-head">
+                  <div class="zone-title">
+                    <span class="zone-index mono" aria-hidden="true">02</span>
+                    <h1 id="prompt-title">提示 / 控制台 <span class="zone-cn">Prompt &amp; Console</span></h1>
+                  </div>
+                  <div class="zone-meta">
+                    <div class="model-picker">
+                      <label class="sr-only" for="model-select">模型</label>
+                      <select id="model-select" class="model-select" title="切换模型（仅 ready 可选）" disabled>
+                        <option value="">模型 —</option>
+                      </select>
+                      <span class="chip" id="prompt-model-chip" data-tone="idle" title="当前模型状态">—</span>
+                    </div>
+                  </div>
+                </header>
+
+                <div class="console-body">
+                  <div class="transcript" id="transcript" role="log" aria-live="polite" aria-label="提示与工具调用记录"></div>
+
+                  <div class="composer">
+                    <div class="composer-box">
+                      <label class="sr-only" for="prompt-input">自然语言提示或命令</label>
+                      <textarea
+                        id="prompt-input"
+                        rows="2"
+                        maxlength="2000"
+                        placeholder="描述你想改的场景，例如：把主光调暖一点，地面也跟着偏暖，红方块改名为 Ember Cube。"
+                        spellcheck="false"
+                        autocomplete="off"
+                      ></textarea>
+                      <div class="composer-row">
+                        <div class="composer-left">
+                          <button type="button" class="link-btn" id="example-btn" title="填入一条演示提示">示例提示</button>
+                          <span class="char-count mono" id="char-count">0 / 2000</span>
+                        </div>
+                        <div class="composer-right">
+                          <span class="kbd-hint" id="input-hint">Enter 发送 · Shift+Enter 换行</span>
+                          <button type="button" class="btn btn-primary btn-send" id="send-btn" disabled>
+                            <span class="icon" id="send-icon" aria-hidden="true"></span>
+                            <span id="send-label">发送</span>
+                          </button>
+                        </div>
+                      </div>
+                    </div>
                   </div>
                 </div>
+              </section>
+
+              <!-- 03 变更审核 -->
+              <section class="zone zone-review drawer-panel" data-drawer-panel="review" aria-labelledby="review-title" hidden>
+                <header class="zone-head">
+                  <div class="zone-title">
+                    <span class="zone-index mono" aria-hidden="true">03</span>
+                    <h1 id="review-title">变更审核 <span class="zone-cn">Review &amp; History</span></h1>
+                  </div>
+                  <div class="zone-meta">
+                    <span class="chip" id="review-status-chip" data-tone="idle">空闲</span>
+                  </div>
+                </header>
+
+                <div class="review-body" id="review-body" aria-live="polite">
+                  <div class="empty">
+                    <p class="empty-title">正在读取 Studio 状态…</p>
+                  </div>
+                </div>
+
+                <div class="review-actions">
+                  <button type="button" class="btn btn-primary" id="accept-btn" disabled title="将待审核批次提交到 /api/apply（revision +1）">
+                    <svg class="icon" viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                      <path d="M4.5 12.5l5 5L19.5 6.5" />
+                    </svg>
+                    <span id="accept-label">接受并应用</span>
+                  </button>
+                  <button type="button" class="btn" id="reject-btn" disabled title="丢弃待审核批次，不修改场景">
+                    <svg class="icon" viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true">
+                      <path d="M6 6l12 12M18 6L6 18" />
+                    </svg>
+                    <span>拒绝</span>
+                  </button>
+                  <span class="actions-spacer"></span>
+                  <span class="footer-hint mono">Undo / Redo 在顶部工具栏</span>
+                </div>
+              </section>
+
+              <!-- 04 状态 -->
+              <section class="zone zone-status drawer-panel" data-drawer-panel="status" aria-labelledby="status-title" hidden>
+                <header class="zone-head">
+                  <div class="zone-title">
+                    <span class="zone-index mono" aria-hidden="true">04</span>
+                    <h1 id="status-title">状态 <span class="zone-cn">Status</span></h1>
+                  </div>
+                  <div class="zone-meta">
+                    <span class="chip chip-soft" id="status-mode-chip">—</span>
+                  </div>
+                </header>
+                <div class="status-body" id="status-body" aria-live="polite">
+                  <div class="status-loading">正在读取 /api/state…</div>
+                </div>
+              </section>
+            </div>
+          </section>
+        </div>
+
+        <!-- ── Right column: Outliner over Details, toolbar → bottom ───────── -->
+        <aside class="right-column" aria-label="Outliner and Details">
+          <section class="zone scene-panel" id="scene-panel" aria-labelledby="scene-panel-title">
+            <div class="scene-panel-head">
+              <div class="scene-panel-title">
+                <span class="eyebrow">OUTLINER · DETAILS</span>
+                <span class="scene-panel-cn" id="scene-panel-title">场景 / 详情</span>
+              </div>
+              <div class="scene-tabs" role="tablist" aria-label="场景操作分类">
+                <button type="button" role="tab" data-scene-tab="entities" aria-selected="true">实体</button>
+                <button type="button" role="tab" data-scene-tab="materials" aria-selected="false">材质</button>
+                <button type="button" role="tab" data-scene-tab="settings" aria-selected="false">设置</button>
+                <button type="button" role="tab" data-scene-tab="assets" aria-selected="false">资产</button>
               </div>
             </div>
-          </div>
-        </section>
-
-        <!-- ── 03 变更审核 ────────────────────────────────────────────────── -->
-        <section class="zone zone-review" aria-labelledby="review-title">
-          <header class="zone-head">
-            <div class="zone-title">
-              <span class="zone-index mono" aria-hidden="true">03</span>
-              <h1 id="review-title">变更审核 <span class="zone-cn">Review &amp; History</span></h1>
+            <p class="scene-lock-note" id="scene-lock-note" hidden></p>
+            <p class="scene-error" id="scene-error" hidden></p>
+            <div class="scene-body" id="scene-body">
+              <p class="scene-hint">正在读取 /api/scene…</p>
             </div>
-            <div class="zone-meta">
-              <span class="chip" id="review-status-chip" data-tone="idle">空闲</span>
-            </div>
-          </header>
-
-          <div class="review-body" id="review-body" aria-live="polite">
-            <div class="empty">
-              <p class="empty-title">正在读取 Studio 状态…</p>
-            </div>
-          </div>
-
-          <div class="review-actions">
-            <button type="button" class="btn btn-primary" id="accept-btn" disabled title="将待审核批次提交到 /api/apply（revision +1）">
-              <svg class="icon" viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-                <path d="M4.5 12.5l5 5L19.5 6.5" />
-              </svg>
-              <span id="accept-label">接受并应用</span>
-            </button>
-            <button type="button" class="btn" id="reject-btn" disabled title="丢弃待审核批次，不修改场景">
-              <svg class="icon" viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true">
-                <path d="M6 6l12 12M18 6L6 18" />
-              </svg>
-              <span>拒绝</span>
-            </button>
-            <span class="actions-spacer"></span>
-            <button type="button" class="btn btn-ghost" id="undo-btn" disabled title="撤销上一次已应用的变更（POST /api/undo）">
-              <svg class="icon" viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-                <path d="M9 14L4 9l5-5" />
-                <path d="M4 9h10a6 6 0 0 1 0 12h-3" />
-              </svg>
-              <span id="undo-label">撤销上一变更</span>
-            </button>
-            <button type="button" class="btn btn-ghost" id="redo-btn" disabled title="重做上一次撤销（POST /api/redo）">
-              <svg class="icon" viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-                <path d="M15 14l5-5-5-5" />
-                <path d="M20 9H10a6 6 0 0 0 0 12h3" />
-              </svg>
-              <span id="redo-label">重做</span>
-            </button>
-          </div>
-        </section>
-
-        <!-- ── 04 状态 ────────────────────────────────────────────────────── -->
-        <section class="zone zone-status" aria-labelledby="status-title">
-          <header class="zone-head">
-            <div class="zone-title">
-              <span class="zone-index mono" aria-hidden="true">04</span>
-              <h1 id="status-title">状态 <span class="zone-cn">Status</span></h1>
-            </div>
-            <div class="zone-meta">
-              <span class="chip chip-soft" id="status-mode-chip">—</span>
-            </div>
-          </header>
-          <div class="status-body" id="status-body" aria-live="polite">
-            <div class="status-loading">正在读取 /api/state…</div>
-          </div>
-        </section>
+          </section>
+        </aside>
       </main>
 
-      <footer class="site-footer" aria-label="项目外链">
+      <!-- ── Status bar: full width, like Talos toolbar/status chrome ─────── -->
+      <footer class="statusbar" aria-label="状态栏">
+        <div class="statusbar-left">
+          <button type="button" class="statusbar-btn" data-drawer-tab="prompt" title="打开提示 / 控制台">提示</button>
+          <button type="button" class="statusbar-btn" data-drawer-tab="review" title="打开变更审核">审核</button>
+          <button type="button" class="statusbar-btn" data-drawer-tab="status" title="打开状态">状态</button>
+          <span class="statusbar-sep" aria-hidden="true"></span>
+          <span class="statusbar-line mono" id="statusbar-playline">Authoring</span>
+        </div>
+        <div class="statusbar-right">
+          <span class="statusbar-item mono" id="statusbar-rev">rev —</span>
+          <span class="statusbar-item mono" id="statusbar-build" title="NX native build">NX native</span>
+          <span class="statusbar-item" id="statusbar-service">连接中…</span>
+          <span class="statusbar-item" id="statusbar-saved">自动保存</span>
+          <span class="statusbar-sep" aria-hidden="true"></span>
+          <a class="footer-link" id="link-demos" href="https://wmjxiaojun.github.io/nx-engine/" target="_blank" rel="noopener" title="在线 Demos（新窗口打开）">Demos ↗</a>
+          <a class="footer-link" id="link-github" href="https://github.com/WmjXiaoJun/nx-engine" target="_blank" rel="noopener" title="GitHub 仓库（新窗口打开）">GitHub ↗</a>
+        </div>
+      </footer>
+
+      <footer class="site-footer" aria-label="项目外链" hidden>
         <span class="site-footer-note">NX Engine · Studio v2</span>
-        <nav class="site-footer-links" aria-label="外部链接（新窗口打开）">
-          <a class="footer-link" id="link-demos" href="https://wmjxiaojun.github.io/nx-engine/" target="_blank" rel="noopener" title="在线 Demos（新窗口打开）">在线 Demos <span class="footer-ext" aria-hidden="true">↗</span></a>
-          <a class="footer-link" id="link-github" href="https://github.com/WmjXiaoJun/nx-engine" target="_blank" rel="noopener" title="GitHub 仓库（新窗口打开）">GitHub <span class="footer-ext" aria-hidden="true">↗</span></a>
-        </nav>
       </footer>
     </div>
   </body>

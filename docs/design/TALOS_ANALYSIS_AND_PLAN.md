@@ -8,7 +8,7 @@
   NX 已有 SceneStore 事务/图像 diff/Studio/严格 schema 等很好的底座，接下来要补齐 **Agent 接口层、资产浏览器、
   交互式 viewport/sequencer、项目与工作区、质量/性能反馈**。
 
-> **实施状态（2026-12-20，P2-3 → P2-6）**：P0-A `nx-mcp` 已落地（**20 tools**，真实后端
+> **实施状态（2026-12-20，P2-3 → P2-7）**：P0-A `nx-mcp` 已落地（**20 tools**，真实后端
 > smoke 33/33）；P0-B 泵房旗舰已落地并追加 `settings.cinematic`（SSR/SSAO/程序化 IBL/
 > 体积雾/DOF/色散/暗角）、`scene.overlays` 动态 HUD 文字和 `Material.alpha_mode`；
 > P0-C 资产浏览器首版已落地（`/api/assets` + `/api/asset-file` + Studio `资产` 页签，
@@ -19,13 +19,21 @@
 > Selection/Outliner、Transform gizmos、Undo 语义）：`POST /api/pick` CPU 射线拾取、
 > 图像上 SVG 选区标记 + **世界轴 Move gizmo**（0.1 m 吸附、Ctrl 关闭、Esc 取消、一次拖动=一次
 > apply/undo）、Outliner 眼睛隐藏（`entities.<id>.hidden`，可撤销/可持久化）、MCP `nx_pick`，
-> 真实 Chrome E2E **13/13**。**仍未做**：真正的实时渲染循环/逐帧 60 fps 视口与帧流式传输
+> 真实 Chrome E2E **13/13**。**P2-7 编辑器 Shell（按 Talos 0.8 编辑器指南 The interface/
+> The shell/The theme）**：菜单栏（文件/编辑/视图/窗口/帮助，带真实菜单动作）、单行工具栏
+> （撤销/重做 + 居中播放/单步/重置）、右侧全高 OUTLINER·DETAILS 列（336px）、底部 Drawer
+> （提示/审核/状态，可缩放/折叠，待审核自动切 Review，拒绝回 Prompt，只跨视口列）、全宽
+> Statusbar、视口左上场景名+橙色选中 id、Getting started 卡片；配色按 Talos 参考
+> `#1A1A1A/#242424/#1C1C1C/#383838/#2C7FE8`、12.5px、3px 圆角；shell E2E **25/25**。
+> **仍未做**：真正的实时渲染循环/逐帧 60 fps 视口与帧流式传输
 > （当前 tick 只推进模拟/遥测，不逐帧出图；编辑器视口仍是 PNG）、Rotate/Scale gizmo、
 > 多选/框选/视口相机导航/局部轴/枢轴/子网格拾取、sequencer、workspace/projects、
-> jobs/evidence、真实外部数据源、authored HDRI 等（P1/P2）。详见
+> jobs/evidence、真实外部数据源、authored HDRI 等（P1/P2）；Talos 的 Preferences/
+> 快捷键/Jobs/Output Log/项目文件/实时视口仍是差距。详见
 > `docs/nx/P2_4_PHOTO_CINEMATIC_AND_ASSET_BROWSER_REPORT.md`、
 > `docs/nx/P2_5_RUNTIME_CLOCK_AND_PLAY_QUERY_REPORT.md`、
-> `docs/nx/P2_6_EDITOR_VIEWPORT_PICKING_AND_GIZMO_REPORT.md`、RFC 0015–0018。
+> `docs/nx/P2_6_EDITOR_VIEWPORT_PICKING_AND_GIZMO_REPORT.md`、
+> `docs/nx/P2_7_TALOS_EDITOR_SHELL_AND_THEME_REPORT.md`、RFC 0015–0019。
 
 ## 1. 资料来源与阅读范围
 

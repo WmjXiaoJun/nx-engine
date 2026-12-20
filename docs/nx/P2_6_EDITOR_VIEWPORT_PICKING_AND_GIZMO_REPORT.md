@@ -1,5 +1,11 @@
 # P2-6 Report — Editor viewport picking, world-axis Move gizmo, snapping, visibility toggle
 
+> **Follow-up:** P2-7 restyles the whole Studio shell after the Talos 0.8.3
+> editor guide (menubar/toolbar, full-height Outliner·Details right column,
+> viewport-only drawer, full-width statusbar, reference palette). Picking/gizmo
+> behaviour is unchanged and its E2E still passes 13/13. See
+> `P2_7_TALOS_EDITOR_SHELL_AND_THEME_REPORT.md` and RFC 0019.
+
 - Date: 2026-12-20
 - Baseline: P2-5 code `0826210` / docs `ca6e6f9` (562 Rust passed / 5 ignored; CI
   run `50526687740` 5/5; assets+SIM E2E 18/18; legacy 58/58; mock 332)

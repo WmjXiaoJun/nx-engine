@@ -49,6 +49,29 @@ const SCENE_TABS = ['entities', 'materials', 'settings', 'assets'];
     refreshBtn: $('#refresh-btn'),
     refreshLabel: $('#refresh-label'),
     modelBadge: $('#model-badge'),
+    menuButtons: $$('.menu-btn'),
+    menuPopover: $('#menu-popover'),
+    toolbarProjectName: $('#toolbar-project-name'),
+    toolbarSaveState: $('#toolbar-save-state'),
+    toolbarMode: $('#toolbar-mode'),
+    toolbarAssetsBtn: $('#toolbar-assets-btn'),
+    toolbarImportBtn: $('#toolbar-import-btn'),
+    toolbarSettingsBtn: $('#toolbar-settings-btn'),
+    drawer: $('#drawer'),
+    drawerToggle: $('#drawer-toggle'),
+    drawerResizer: $('#drawer-resizer'),
+    drawerTabs: $$('[data-drawer-tab]'),
+    drawerPanels: $$('[data-drawer-panel]'),
+    rightColumn: $('.right-column'),
+    statusbarPlayline: $('#statusbar-playline'),
+    statusbarRev: $('#statusbar-rev'),
+    statusbarBuild: $('#statusbar-build'),
+    statusbarService: $('#statusbar-service'),
+    statusbarSaved: $('#statusbar-saved'),
+    viewportSceneTitle: $('#viewport-scene-title'),
+    viewportSelectionLabel: $('#viewport-selection-label'),
+    startCard: $('#start-card'),
+    startCardClose: $('#start-card-close'),
     resumeBanner: $('#resume-banner'),
     resumeBannerText: $('#resume-banner-text'),
     resumeBannerDismiss: $('#resume-banner-dismiss'),
@@ -129,6 +152,10 @@ const SCENE_TABS = ['entities', 'materials', 'settings', 'assets'];
     loading: true,
     resumeBannerDismissed: false,
     resumeNoticeShown: false,
+    drawerTab: 'prompt', // 'prompt' | 'review' | 'status'
+    drawerCollapsed: false,
+    menuOpen: null,
+    startCardDismissed: false,
     busy: null, // null | 'prompt' | 'apply' | 'edit' | 'undo' | 'redo' | 'restore' | 'checkpoint' | 'model' | 'refresh'
     pending: null, // { promptText, batch, preview, receivedAt, ... }
     pendingAssistant: null, // { statusEl, toolWaitEl }
@@ -973,6 +1000,280 @@ const SCENE_TABS = ['entities', 'materials', 'settings', 'assets'];
 
   // ── rendering: top bar ─────────────────────────────────────────────────────
 
+  // ── P2-7 Talos-style editor shell: menubar, toolbar, drawer, statusbar ────
+
+  function applyDrawerState() {
+    const drawer = els.drawer;
+    if (!drawer) return;
+    drawer.classList.toggle('is-collapsed', state.drawerCollapsed);
+    drawer.dataset.tab = state.drawerTab;
+    if (els.app) els.app.dataset.drawer = state.drawerTab;
+    if (els.drawerToggle) {
+      els.drawerToggle.setAttribute('aria-expanded', String(!state.drawerCollapsed));
+      els.drawerToggle.textContent = state.drawerCollapsed ? '▸ 展开' : '▾ 收起';
+    }
+    for (const tab of els.drawerTabs) {
+      const selected = tab.dataset.drawerTab === state.drawerTab;
+      tab.setAttribute('aria-selected', String(selected));
+      tab.setAttribute('aria-pressed', String(selected));
+      tab.classList.toggle('is-active', selected);
+    }
+    for (const panel of els.drawerPanels) {
+      const visible = panel.dataset.drawerPanel === state.drawerTab && !state.drawerCollapsed;
+      panel.hidden = !visible;
+    }
+  }
+
+  function setDrawerTab(tab, { expand = true } = {}) {
+    if (!['prompt', 'review', 'status'].includes(tab)) return;
+    state.drawerTab = tab;
+    if (expand) state.drawerCollapsed = false;
+    applyDrawerState();
+  }
+
+  function toggleDrawer(force) {
+    state.drawerCollapsed = typeof force === 'boolean' ? force : !state.drawerCollapsed;
+    applyDrawerState();
+  }
+
+  function updateStartCard() {
+    if (!els.startCard) return;
+    els.startCard.hidden = state.startCardDismissed || !state.connected;
+  }
+
+  function renderEditorChrome() {
+    const summary = state.server?.scene_summary ?? {};
+    const title = summary.title || '—';
+    if (els.toolbarProjectName) els.toolbarProjectName.textContent = title;
+    if (els.viewportSceneTitle) els.viewportSceneTitle.textContent = title;
+    const persistence = persistenceInfo(state.server);
+    const savedLabel = persistence.available
+      ? persistence.enabled === false
+        ? '不持久化'
+        : persistence.saved_at
+          ? `已保存 · ${formatSavedAt(persistence.saved_at)}`
+          : '自动保存'
+      : 'AUTOSAVE';
+    if (els.toolbarSaveState) {
+      els.toolbarSaveState.textContent = savedLabel;
+      els.toolbarSaveState.title = persistence.available
+        ? `state.persistence: ${persistence.path || 'state-file'}${persistence.saved_at ? ` · saved_at ${persistence.saved_at}` : ''}`
+        : 'NX 自动持久化会话状态（state-file）';
+    }
+    if (els.statusbarSaved) {
+      els.statusbarSaved.textContent = savedLabel;
+      els.statusbarSaved.title = els.toolbarSaveState?.title ?? '';
+    }
+    if (els.statusbarService) {
+      els.statusbarService.textContent = state.connected
+        ? 'Service · 本地'
+        : state.loading
+          ? 'Starting…'
+          : 'No service';
+    }
+    if (els.statusbarRev) {
+      els.statusbarRev.textContent = state.server
+        ? `rev ${state.server.revision} · gen ${state.server.generation}`
+        : 'rev —';
+    }
+    if (els.statusbarPlayline) {
+      els.statusbarPlayline.textContent = state.busy
+        ? `处理中：${state.busy}`
+        : state.pending
+          ? '待审核变更'
+          : state.playing || state.runtimePlaying
+            ? '播放中'
+            : 'Authoring · 未运行';
+    }
+    if (els.toolbarMode) {
+      els.toolbarMode.textContent = state.runtimeView ? 'RUNTIME' : state.playing ? 'PLAYING' : 'AUTHORING';
+    }
+    if (els.viewportSelectionLabel) {
+      const selectedId = state.sceneSelection?.entityId;
+      if (selectedId && state.sceneInfo?.scene?.entities?.[selectedId]) {
+        els.viewportSelectionLabel.hidden = false;
+        els.viewportSelectionLabel.textContent = `selected · ${selectedId}`;
+      } else {
+        els.viewportSelectionLabel.hidden = true;
+        els.viewportSelectionLabel.textContent = '';
+      }
+    }
+    updateStartCard();
+    applyDrawerState();
+  }
+
+  function closeMenus() {
+    state.menuOpen = null;
+    if (els.menuPopover) {
+      els.menuPopover.hidden = true;
+      els.menuPopover.replaceChildren();
+    }
+    for (const button of els.menuButtons) button.setAttribute('aria-expanded', 'false');
+  }
+
+  function openMenu(name) {
+    if (state.menuOpen === name) {
+      closeMenus();
+      return;
+    }
+    closeMenus();
+    const popover = els.menuPopover;
+    const anchor = els.menuButtons.find((button) => button.dataset.menu === name);
+    if (!popover || !anchor) return;
+    const defs = {
+      file: [
+        { label: '刷新状态', hint: 'F5', action: 'refresh' },
+        { label: '打开资产浏览器', action: 'assets' },
+        { label: '聚焦提示输入', action: 'focusPrompt' },
+      ],
+      edit: [
+        { label: '撤销', hint: 'Ctrl+Z', action: 'undo', disabled: els.undoBtn?.disabled },
+        { label: '重做', hint: 'Ctrl+Y', action: 'redo', disabled: els.redoBtn?.disabled },
+        { label: '复制选中实体', hint: 'Ctrl+D', action: 'duplicate' },
+        { label: '删除选中实体', action: 'delete' },
+      ],
+      view: [
+        { label: 'Before', action: 'view:before' },
+        { label: 'After', action: 'view:after' },
+        { label: 'Diff', action: 'view:diff' },
+        { label: '收起 / 展开 Drawer', action: 'toggleDrawer' },
+        { label: '重置视口播放', action: 'resetView' },
+      ],
+      window: [
+        { label: '提示 / 控制台', action: 'drawer:prompt' },
+        { label: '变更审核', action: 'drawer:review' },
+        { label: '状态', action: 'drawer:status' },
+        { label: '显示快速上手卡片', action: 'startCard' },
+      ],
+      help: [
+        { label: '快速上手', action: 'startCard' },
+        { label: 'Talos 0.8 编辑器指南 ↗', href: 'https://docs.talosengine.ai/0.8/guides/editor.md' },
+        { label: 'NX GitHub ↗', href: 'https://github.com/WmjXiaoJun/nx-engine' },
+      ],
+    };
+    const items = defs[name] ?? [];
+    const list = el('div', { class: 'menu-list', role: 'none' });
+    for (const item of items) {
+      if (item.href) {
+        list.append(
+          el('a', {
+            class: 'menu-item menu-link',
+            href: item.href,
+            target: '_blank',
+            rel: 'noopener',
+            role: 'menuitem',
+            text: item.label,
+          }),
+        );
+      } else {
+        const button = el(
+          'button',
+          {
+            type: 'button',
+            class: 'menu-item',
+            role: 'menuitem',
+            disabled: Boolean(item.disabled),
+            onclick: () => {
+              closeMenus();
+              runMenuAction(item.action);
+            },
+          },
+          el('span', { text: item.label }),
+          item.hint ? el('span', { class: 'menu-hint mono', text: item.hint }) : null,
+        );
+        list.append(button);
+      }
+    }
+    popover.replaceChildren(list);
+    popover.hidden = false;
+    const rect = anchor.getBoundingClientRect();
+    popover.style.left = `${Math.max(4, rect.left)}px`;
+    popover.style.top = `${rect.bottom + 2}px`;
+    state.menuOpen = name;
+    anchor.setAttribute('aria-expanded', 'true');
+  }
+
+  function runMenuAction(action) {
+    if (!action) return;
+    if (action === 'refresh') els.refreshBtn?.click();
+    else if (action === 'undo') els.undoBtn?.click();
+    else if (action === 'redo') els.redoBtn?.click();
+    else if (action === 'assets') setSceneTab('assets');
+    else if (action === 'focusPrompt') {
+      setDrawerTab('prompt');
+      els.promptInput?.focus();
+    } else if (action === 'duplicate') {
+      const id = state.sceneSelection.entityId;
+      if (id && sceneData()?.entities?.[id]) duplicateEntity(id);
+    } else if (action === 'delete') {
+      const id = state.sceneSelection.entityId;
+      const target = document.querySelector('#entity-delete-btn');
+      if (id && target) requestDeleteEntity(id, target);
+    } else if (action.startsWith('view:')) setViewMode(action.slice(5));
+    else if (action === 'toggleDrawer') toggleDrawer();
+    else if (action === 'resetView') els.resetViewBtn?.click();
+    else if (action.startsWith('drawer:')) setDrawerTab(action.slice(7));
+    else if (action === 'startCard') {
+      state.startCardDismissed = false;
+      updateStartCard();
+    }
+  }
+
+  function bindMenus() {
+    for (const button of els.menuButtons) {
+      button.addEventListener('click', (event) => {
+        event.stopPropagation();
+        openMenu(button.dataset.menu);
+      });
+    }
+    document.addEventListener('click', (event) => {
+      if (!state.menuOpen) return;
+      if (els.menuPopover?.contains(event.target)) return;
+      if (event.target.closest?.('.menu-btn')) return;
+      closeMenus();
+    });
+    window.addEventListener('keydown', (event) => {
+      if (event.key === 'Escape' && state.menuOpen) closeMenus();
+    });
+  }
+
+  function bindDrawer() {
+    for (const tab of els.drawerTabs) {
+      tab.addEventListener('click', () => setDrawerTab(tab.dataset.drawerTab));
+    }
+    els.drawerToggle?.addEventListener('click', () => toggleDrawer());
+    let drag = null;
+    els.drawerResizer?.addEventListener('pointerdown', (event) => {
+      if (event.button !== 0) return;
+      const rect = els.drawer.getBoundingClientRect();
+      drag = { startY: event.clientY, startHeight: rect.height, pointerId: event.pointerId };
+      try { els.drawerResizer.setPointerCapture(event.pointerId); } catch {}
+      els.drawer.classList.add('is-resizing');
+      event.preventDefault();
+    });
+    els.drawerResizer?.addEventListener('pointermove', (event) => {
+      if (!drag) return;
+      const height = Math.max(120, Math.min(window.innerHeight * 0.62, drag.startHeight + (drag.startY - event.clientY)));
+      els.drawer.style.height = `${Math.round(height)}px`;
+      els.drawer.style.flex = '0 0 auto';
+    });
+    const endDrag = () => {
+      if (!drag) return;
+      try { els.drawerResizer?.releasePointerCapture(drag.pointerId); } catch {}
+      drag = null;
+      els.drawer.classList.remove('is-resizing');
+    };
+    els.drawerResizer?.addEventListener('pointerup', endDrag);
+    els.drawerResizer?.addEventListener('pointercancel', endDrag);
+    els.startCardClose?.addEventListener('click', () => {
+      state.startCardDismissed = true;
+      updateStartCard();
+    });
+    els.toolbarAssetsBtn?.addEventListener('click', () => setSceneTab('assets'));
+    els.toolbarImportBtn?.addEventListener('click', () => setSceneTab('assets'));
+    els.toolbarSettingsBtn?.addEventListener('click', () => setSceneTab('settings'));
+  }
+
   function renderTopbar() {
     const summary = state.server?.scene_summary ?? {};
     els.sceneName.textContent = summary.title || '—';
@@ -1017,6 +1318,7 @@ const SCENE_TABS = ['entities', 'materials', 'settings', 'assets'];
       els.resumeBanner.hidden = !showResume;
     }
     els.app.dataset.resumed = String(showResume);
+    renderEditorChrome();
   }
 
   function renderModelSelector() {
@@ -2452,7 +2754,7 @@ const SCENE_TABS = ['entities', 'materials', 'settings', 'assets'];
     const canUndo = connected && !!history.can_undo && !pending && !busy;
     els.undoBtn.disabled = !canUndo;
     els.undoBtn.dataset.busy = state.busy === 'undo' ? 'true' : 'false';
-    els.undoLabel.textContent = state.busy === 'undo' ? '撤销中…' : '撤销上一变更';
+    els.undoLabel.textContent = state.busy === 'undo' ? '撤销中…' : '撤销';
     els.undoBtn.title = pending
       ? '有待审核变更时不可撤销；请先接受或拒绝'
       : !connected
@@ -3581,6 +3883,7 @@ const SCENE_TABS = ['entities', 'materials', 'settings', 'assets'];
     state.lastError = null;
     state.replayToken += 1;
     const token = state.replayToken;
+    setDrawerTab('prompt');
     // The onboarding card has done its job once the user starts a conversation.
     els.transcript.querySelector('.intro-card')?.remove();
     appendUserMessage(text);
@@ -3610,6 +3913,8 @@ const SCENE_TABS = ['entities', 'materials', 'settings', 'assets'];
       };
       state.pendingAssistant = { statusEl: message.statusEl, toolWaitEl: message.toolWaitEl };
       state.lastResolution = null;
+      // Talos-style drawer: when a plan enters review, bring the Review tab up.
+      setDrawerTab('review');
       const opsCount = response.batch.ops.length;
       appendSystem(
         'info',
@@ -3720,13 +4025,14 @@ const SCENE_TABS = ['entities', 'materials', 'settings', 'assets'];
       meta: `${pending.batch.ops.length} 个操作已丢弃 · 未修改场景`,
     };
     markAssistantStatus('rejected');
-    appendSystem(
-      'info',
-      `已拒绝待审核变更：${pending.batch.ops.length} 个操作已丢弃，revision 保持 ${state.server?.revision ?? '—'}。`,
-    );
-    renderAll();
-    focusComposer();
-  }
+  appendSystem(
+    'info',
+    `已拒绝待审核变更：${pending.batch.ops.length} 个操作已丢弃，revision 保持 ${state.server?.revision ?? '—'}。`,
+  );
+  setDrawerTab('prompt');
+  renderAll();
+  focusComposer();
+}
 
   // ── history: undo / redo / checkpoint / restore ────────────────────────────
 
@@ -5017,6 +5323,8 @@ const SCENE_TABS = ['entities', 'materials', 'settings', 'assets'];
   }
 
   function buildSceneEntitiesTab() {
+    const scene = sceneData();
+    const entityCount = Object.keys(scene?.entities ?? {}).length;
     const searchInput = inputNode(
       {
         type: 'search',
@@ -5065,9 +5373,21 @@ const SCENE_TABS = ['entities', 'materials', 'settings', 'assets'];
     return el(
       'div',
       { class: 'scene-tab-panel', id: 'scene-tab-entities' },
+      el(
+        'div',
+        { class: 'outliner-strip' },
+        el('span', { class: 'panel-strip-title', text: 'OUTLINER' }),
+        el('span', { class: 'panel-strip-meta mono', text: `${entityCount} entities` }),
+      ),
       el('div', { class: 'scene-toolbar' }, searchInput, typeSelect),
       el('div', { class: 'add-grid' }, addButtons),
-      el('div', { id: 'entity-list-container' }, buildEntityRows()),
+      el('div', { class: 'outliner-list', id: 'entity-list-container' }, buildEntityRows()),
+      el(
+        'div',
+        { class: 'details-strip' },
+        el('span', { class: 'panel-strip-title', text: 'DETAILS' }),
+        el('span', { class: 'panel-strip-meta mono', text: state.sceneSelection.entityId || 'no selection' }),
+      ),
       buildEntityEditor(state.sceneSelection.entityId),
     );
   }
@@ -5950,6 +6270,7 @@ const SCENE_TABS = ['entities', 'materials', 'settings', 'assets'];
     state.sceneFormDirty = false;
     renderScenePanel(true);
     updateViewportInteraction();
+    renderEditorChrome();
   }
 
   function toggleEntityVisibility(id, entity) {
@@ -6507,6 +6828,8 @@ const SCENE_TABS = ['entities', 'materials', 'settings', 'assets'];
     if (els.simStepBtn) els.simStepBtn.addEventListener('click', () => void simControl({ action: 'step', ticks: 1 }));
     if (els.simResetBtn) els.simResetBtn.addEventListener('click', () => void simControl({ action: 'reset' }));
     bindViewportInteraction();
+    bindMenus();
+    bindDrawer();
     setInterval(() => {
       if (!document.hidden) void refreshSimQuiet();
     }, 500);
