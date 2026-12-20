@@ -55,6 +55,7 @@
 | Node mock smoke | 332/332 |
 | Rust 12-package suite | unchanged **573 passed / 0 failed / 5 ignored** |
 | `nx_studio_server --lib` / `nx_mcp` | 147 / 10 |
+| GitHub Actions `nx-ci` | run `50620030964` (commit `3495cce`): **5/5 jobs success** — core Ubuntu + Windows, Bevy integration crates, wasm32 check, Studio mock smoke 332 |
 
 Artifacts: `out/studio/verify/alt-click-duplicate-e2e/` (result JSON +
 `alt-click-copied.png`).
