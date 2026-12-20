@@ -235,6 +235,7 @@ const SCENE_TABS = ['entities', 'materials', 'settings', 'assets'];
     sceneFormDirty: false,
     sceneError: null, // { message, code, hint } | null
     sceneConfirmDelete: null,
+    sceneConfirmGroupDelete: null,
     // P2-4 asset browser: lazy GET /api/assets; filters are client-side.
     assetsData: null,
     assetsAux: 'pending', // pending | ready | unavailable
@@ -1350,12 +1351,9 @@ const SCENE_TABS = ['entities', 'materials', 'settings', 'assets'];
       setDrawerTab('prompt');
       els.promptInput?.focus();
     } else if (action === 'duplicate') {
-      const id = state.sceneSelection.entityId;
-      if (id && sceneData()?.entities?.[id]) duplicateEntity(id);
+      duplicateSelectedEntities();
     } else if (action === 'delete') {
-      const id = state.sceneSelection.entityId;
-      const target = document.querySelector('#entity-delete-btn');
-      if (id && target) requestDeleteEntity(id, target);
+      triggerDeleteSelection();
     } else if (action.startsWith('view:')) setViewMode(action.slice(5));
     else if (action === 'toggleDrawer') toggleDrawer();
     else if (action === 'resetView') els.resetViewBtn?.click();
@@ -1517,6 +1515,18 @@ const SCENE_TABS = ['entities', 'materials', 'settings', 'assets'];
         if (tag !== 'input' && tag !== 'textarea' && tag !== 'select' && !target?.isContentEditable) {
           event.preventDefault();
           selectAllEntities();
+        }
+      }
+      {
+        const target = event.target;
+        const tag = target?.tagName?.toLowerCase?.() ?? '';
+        const typing = tag === 'input' || tag === 'textarea' || tag === 'select' || target?.isContentEditable;
+        if (!typing && (event.ctrlKey || event.metaKey) && !event.altKey && String(event.key || '').toLowerCase() === 'd') {
+          event.preventDefault();
+          duplicateSelectedEntities();
+        } else if (!typing && event.key === 'Delete') {
+          event.preventDefault();
+          triggerDeleteSelection();
         }
       }
     });
@@ -1859,6 +1869,7 @@ const SCENE_TABS = ['entities', 'materials', 'settings', 'assets'];
     if (handle.kind === 'ring') return `ring:${handle.axis}`;
     if (handle.kind === 'plane') return `plane:${handle.plane}`;
     if (handle.kind === 'uniform') return 'uniform';
+    if (handle.kind === 'move-ring') return 'move-ring';
     return null;
   }
 
@@ -1992,7 +2003,7 @@ const SCENE_TABS = ['entities', 'materials', 'settings', 'assets'];
       while (displayScale.length < 3) displayScale.push(1);
     }
     if (vg.dragging && entity) {
-      if (vg.dragging.kind === 'move' || vg.dragging.kind === 'move-plane') originWorld = vg.dragging.ghost.slice();
+      if (vg.dragging.kind === 'move' || vg.dragging.kind === 'move-plane' || vg.dragging.kind === 'move-view') originWorld = vg.dragging.ghost.slice();
       else if (vg.dragging.kind === 'rotate') displayRotation = vg.dragging.ghost.slice();
       else if (vg.dragging.kind === 'scale' || vg.dragging.kind === 'scale-uniform') displayScale = vg.dragging.ghost.slice();
     }
@@ -2159,6 +2170,39 @@ const SCENE_TABS = ['entities', 'materials', 'settings', 'assets'];
                 sizeHalf: 9,
               });
             }
+            // P2-14: screen-facing move ring (drag in the camera plane, free move).
+            const moveRingDragging = vg.dragging?.kind === 'move-view';
+            const moveRingHover = vg.hoverKey === 'move-ring';
+            const moveRingColor = moveRingDragging || moveRingHover ? '#ffe066' : '#c9c9c9';
+            const moveRingRadius = 60;
+            const moveRingPoints = [];
+            for (let i = 0; i < 48; i += 1) {
+              const theta = (Math.PI * 2 * i) / 48;
+              moveRingPoints.push({ x: cx + Math.cos(theta) * moveRingRadius, y: cy + Math.sin(theta) * moveRingRadius });
+            }
+            const moveRingD = moveRingPoints.map((p, index) => `${index === 0 ? 'M' : 'L'}${p.x.toFixed(2)},${p.y.toFixed(2)}`).join(' ') + ' Z';
+            svg.append(svgNode('path', {
+              id: 'gizmo-move-view-ring',
+              'data-axis': 'view',
+              'data-hit-x': (cx + moveRingRadius).toFixed(2),
+              'data-hit-y': cy.toFixed(2),
+              class: 'gizmo-move-view-ring',
+              d: moveRingD,
+              fill: 'none',
+              stroke: moveRingColor,
+              'stroke-width': moveRingDragging ? 2.4 : 1.7,
+              'stroke-dasharray': '3 3',
+              'pointer-events': 'none',
+            }));
+            vg.handles.push({
+              kind: 'move-ring',
+              axis: 'view',
+              x: cx,
+              y: cy,
+              radius: moveRingRadius,
+              normal: qRotate(cam.rotation, [0, 0, -1]),
+              axisVecs: [qRotate(cam.rotation, [1, 0, 0]), qRotate(cam.rotation, [0, 1, 0])],
+            });
           } else if (tool === 'scale') {
             // P2-11: uniform scale centre box.
             const dragging = vg.dragging?.kind === 'scale-uniform';
@@ -2265,7 +2309,7 @@ const SCENE_TABS = ['entities', 'materials', 'settings', 'assets'];
         if (!markerEntity || markerEntity.hidden === true) continue;
         let tr = Array.isArray(markerEntity.transform?.translation) ? markerEntity.transform.translation : [0, 0, 0];
         if (vg.dragging?.targets) {
-          const target = vg.dragging.targets.find((item) => item.id === sid);
+          const target = vg.dragging.targets.find((item) => item.id === sid || item.sourceId === sid);
           if (target) tr = target.ghostT;
         }
         const projected = projectWorld(cam, tr);
@@ -2287,6 +2331,9 @@ const SCENE_TABS = ['entities', 'materials', 'settings', 'assets'];
       if (drag.kind === 'move') {
         const delta = drag.ghost[idx] - drag.origin[idx];
         hint.textContent = `移动 ${drag.axis.toUpperCase()} · Δ${drag.axis.toUpperCase()} ${delta >= 0 ? '+' : ''}${delta.toFixed(2)} m · 0.1 m 吸附${snapState ? `（${snapState}）` : '（Ctrl 关闭）'} · Esc 取消`;
+      } else if (drag.kind === 'move-view') {
+        const delta = v3sub(drag.ghost, drag.origin);
+        hint.textContent = `移动 视图平面 · ΔX ${delta[0] >= 0 ? '+' : ''}${delta[0].toFixed(2)} / ΔY ${delta[1] >= 0 ? '+' : ''}${delta[1].toFixed(2)} / ΔZ ${delta[2] >= 0 ? '+' : ''}${delta[2].toFixed(2)} m · 自由移动（不吸附） · Esc 取消`;
       } else if (drag.kind === 'move-plane') {
         const aIdx = GIZMO_AXIS_INDEX[drag.axes[0]];
         const bIdx = GIZMO_AXIS_INDEX[drag.axes[1]];
@@ -2342,6 +2389,13 @@ const SCENE_TABS = ['entities', 'materials', 'settings', 'assets'];
         if (dist <= (handle.sizeHalf ?? 9)) return { ...handle, dist };
       }
     }
+    // P2-14: the Move view-plane ring wins over the axis lines that cross it.
+    for (const handle of state.viewportGizmo.handles) {
+      if (handle.kind === 'move-ring') {
+        const ringDist = Math.hypot(px - handle.x, py - handle.y);
+        if (Math.abs(ringDist - handle.radius) <= 8) return { ...handle, dist: Math.abs(ringDist - handle.radius) };
+      }
+    }
     let best = null;
     for (const handle of state.viewportGizmo.handles) {
       let dist = Infinity;
@@ -2384,13 +2438,27 @@ const SCENE_TABS = ['entities', 'materials', 'settings', 'assets'];
       while (arr.length < 3) arr.push(fallback[arr.length]);
       return arr.map(Number);
     };
+    // P2-14: Alt + handle drag duplicates the selected (unlocked) entities and
+    // drags the copies; the originals stay put. Copies are spawned only on drop.
+    const altDuplicate = Boolean(event.altKey);
+    const reservedIds = new Set();
     const targets = ordered.map((id) => {
       const tf = scene.entities[id]?.transform ?? {};
       const originT = toArr3(tf.translation, [0, 0, 0]);
       const originR = toArr3(tf.rotation_euler_deg, [0, 0, 0]);
       const originS = toArr3(tf.scale, [1, 1, 1]);
+      let targetId = id;
+      let dupEntity = null;
+      if (altDuplicate) {
+        const made = makeEntityCopy(id, reservedIds);
+        if (!made) return null;
+        targetId = made.id;
+        dupEntity = made.entity;
+      }
       return {
-        id,
+        id: targetId,
+        sourceId: id,
+        ...(dupEntity ? { dupEntity } : {}),
         originT,
         originR,
         originS,
@@ -2398,7 +2466,7 @@ const SCENE_TABS = ['entities', 'materials', 'settings', 'assets'];
         ghostR: originR.slice(),
         ghostS: originS.slice(),
       };
-    });
+    }).filter(Boolean);
     const primary = targets[targets.length - 1];
     const origin = primary.originT;
     const originRotation = primary.originR;
@@ -2415,9 +2483,27 @@ const SCENE_TABS = ['entities', 'materials', 'settings', 'assets'];
       pointerId: event.pointerId,
       targets,
       pivot: origin.slice(),
+      altDuplicate,
+      sourcePrimaryId: primaryId,
     };
     let drag;
-    if (tool === 'move' && handle.kind === 'plane') {
+    if (tool === 'move' && handle.kind === 'move-ring') {
+      const [u, v] = handle.axisVecs;
+      const normal = handle.normal;
+      const denom = v3dot(normal, ray.dir);
+      if (Math.abs(denom) < 1e-5) return;
+      const t = v3dot(normal, v3sub(origin, ray.origin)) / denom;
+      const hit = v3add(ray.origin, v3scale(ray.dir, t));
+      drag = {
+        ...base,
+        kind: 'move-view',
+        axisVecs: [u, v],
+        normal,
+        startU: v3dot(v3sub(hit, origin), u),
+        startV: v3dot(v3sub(hit, origin), v),
+        ghost: origin.slice(),
+      };
+    } else if (tool === 'move' && handle.kind === 'plane') {
       const [u, v] = handle.axisVecs;
       const normal = handle.normal;
       const denom = v3dot(normal, ray.dir);
@@ -2557,6 +2643,21 @@ const SCENE_TABS = ['entities', 'materials', 'settings', 'assets'];
         next[idx] = Number((target.originT[idx] + applied).toFixed(4));
         target.ghostT = next;
       }
+    } else if (drag.kind === 'move-view') {
+      const denom = v3dot(drag.normal, ray.dir);
+      if (Math.abs(denom) < 1e-5) return;
+      const t = v3dot(drag.normal, v3sub(drag.origin, ray.origin)) / denom;
+      const hit = v3add(ray.origin, v3scale(ray.dir, t));
+      const du = v3dot(v3sub(hit, drag.origin), drag.axisVecs[0]) - drag.startU;
+      const dv = v3dot(v3sub(hit, drag.origin), drag.axisVecs[1]) - drag.startV;
+      if (!Number.isFinite(du) || !Number.isFinite(dv)) return;
+      const delta = v3add(v3scale(drag.axisVecs[0], du), v3scale(drag.axisVecs[1], dv));
+      drag.ghost = v3add(drag.origin, delta).map((n) => Number(n.toFixed(4)));
+      drag.deltaU = du;
+      drag.deltaV = dv;
+      for (const target of drag.targets) {
+        target.ghostT = v3add(target.originT, delta).map((n) => Number(n.toFixed(4)));
+      }
     } else if (drag.kind === 'move-plane') {
       const snap = gizmoSnapActive(event, 'grid');
       const denom = v3dot(drag.normal, ray.dir);
@@ -2680,6 +2781,36 @@ const SCENE_TABS = ['entities', 'materials', 'settings', 'assets'];
       }
       return false;
     };
+    if (drag.altDuplicate) {
+      // Alt-drag: spawn the drag targets (copies) at their ghost transforms in
+      // one apply; originals are untouched. No movement = no duplicate.
+      const moved = drag.targets.some((target) => (
+        changed(target.originT, target.ghostT) || changed(target.originR, target.ghostR) || changed(target.originS, target.ghostS)
+      ));
+      if (!moved) {
+        updateViewportInteraction();
+        return;
+      }
+      const spawnOps = drag.targets.map((target) => {
+        const copy = deepClone(target.dupEntity);
+        copy.transform = {
+          ...(copy.transform ?? {}),
+          translation: target.ghostT,
+          rotation_euler_deg: target.ghostR,
+          scale: target.ghostS,
+        };
+        return { op: 'spawn', id: target.id, entity: copy };
+      });
+      const copyIds = drag.targets.map((target) => target.id);
+      updateViewportInteraction();
+      void applySceneOps(spawnOps, {
+        source: 'edit',
+        selectTab: 'entities',
+        selectEntityIds: copyIds,
+        successMessage: `已 Alt 拖拽复制 ${copyIds.length} 个实体（源 ${drag.sourcePrimaryId}）· spawn + 位移 · apply 可 undo`,
+      });
+      return;
+    }
     const ops = [];
     let changedCount = 0;
     for (const target of drag.targets) {
@@ -2689,7 +2820,7 @@ const SCENE_TABS = ['entities', 'materials', 'settings', 'assets'];
       const tChanged = changed(tf.translation, target.ghostT);
       const rChanged = changed(tf.rotation_euler_deg, target.ghostR);
       const sChanged = changed(tf.scale, target.ghostS);
-      if (drag.kind === 'move' || drag.kind === 'move-plane') {
+      if (drag.kind === 'move' || drag.kind === 'move-plane' || drag.kind === 'move-view') {
         if (tChanged) ops.push({ op: 'set', path: `entities.${target.id}.transform.translation`, value: target.ghostT });
       } else if (drag.kind === 'rotate') {
         if (tChanged) ops.push({ op: 'set', path: `entities.${target.id}.transform.translation`, value: target.ghostT });
@@ -2712,6 +2843,12 @@ const SCENE_TABS = ['entities', 'materials', 'settings', 'assets'];
       message = n === 1
         ? `已移动 ${drag.entityId}：${drag.axis.toUpperCase()} ${delta >= 0 ? '+' : ''}${delta.toFixed(2)} m · 0.1 m 吸附${state.gizmoSnap ? '（Ctrl 关闭）' : ''} · apply 可 undo`
         : `已移动 ${n} 个实体（枢轴 ${drag.entityId}）：${drag.axis.toUpperCase()} ${delta >= 0 ? '+' : ''}${delta.toFixed(2)} m · 0.1 m 吸附 · apply 可 undo`;
+    } else if (drag.kind === 'move-view') {
+      const delta = v3sub(drag.ghost, drag.origin);
+      const deltaText = `ΔX ${delta[0] >= 0 ? '+' : ''}${delta[0].toFixed(2)} / ΔY ${delta[1] >= 0 ? '+' : ''}${delta[1].toFixed(2)} / ΔZ ${delta[2] >= 0 ? '+' : ''}${delta[2].toFixed(2)} m`;
+      message = n === 1
+        ? `已移动 ${drag.entityId}：视图平面 ${deltaText} · 自由移动（不吸附）· apply 可 undo`
+        : `已移动 ${n} 个实体（枢轴 ${drag.entityId}）：视图平面 ${deltaText} · 自由移动（不吸附）· apply 可 undo`;
     } else if (drag.kind === 'move-plane') {
       const aIdx = GIZMO_AXIS_INDEX[drag.axes[0]];
       const bIdx = GIZMO_AXIS_INDEX[drag.axes[1]];
@@ -5740,9 +5877,10 @@ const SCENE_TABS = ['entities', 'materials', 'settings', 'assets'];
     return out;
   }
 
-  function uniqueEntityId(base) {
+  function uniqueEntityId(base, reserved = null) {
     const scene = sceneData() ?? {};
     const existing = new Set(Object.keys(scene.entities ?? {}));
+    if (reserved) for (const id of reserved) existing.add(id);
     const cleaned = String(base).replace(/[^A-Za-z0-9_-]/g, '_').replace(/^[^A-Za-z_]+/, '') || 'entity';
     const stem = cleaned.slice(0, 56);
     if (ID_RE.test(stem) && !existing.has(stem)) return stem;
@@ -7829,28 +7967,54 @@ const SCENE_TABS = ['entities', 'materials', 'settings', 'assets'];
     });
   }
 
-  function duplicateEntity(id) {
-    if (state.busy || state.pending || !sceneReady()) return;
+  function makeEntityCopy(id, reserved = null) {
     const scene = sceneData();
     const entity = scene?.entities?.[id];
-    if (!entity) return;
-    const newId = uniqueEntityId(`${id}_copy`);
+    if (!entity) return null;
+    const newId = uniqueEntityId(`${id}_copy`, reserved);
     const copy = deepClone(entity);
     const tags = (Array.isArray(copy.tags) ? copy.tags : []).filter((tag) => tag !== 'hero');
     copy.tags = [...new Set([...tags, 'copy'])];
     if (typeof copy.name === 'string' && copy.name.trim().length > 0) copy.name = `${copy.name} Copy`;
     if (isPlainObject(copy.camera)) copy.camera = { ...copy.camera, active: false };
-    const ops = [{ op: 'spawn', id: newId, entity: copy }];
+    if (reserved) reserved.add(newId);
+    return { id: newId, entity: copy };
+  }
+
+  function duplicateEntity(id) {
+    if (state.busy || state.pending || !sceneReady()) return;
+    if (!sceneData()?.entities?.[id]) return;
+    const made = makeEntityCopy(id);
+    if (!made) return;
     state.sceneError = null;
-    applySceneOps(ops, {
+    void applySceneOps([{ op: 'spawn', id: made.id, entity: made.entity }], {
       source: 'edit',
       outcomeKind: 'edited',
       selectTab: 'entities',
-      selectEntityId: newId,
-      successMessage: `已复制实体：${id} → ${newId}（spawn）。`,
-    }).then((ok) => {
-      if (ok) renderScenePanel(true);
-    });
+      selectEntityId: made.id,
+      successMessage: `已复制实体：${id} → ${made.id}（spawn）。`,
+    }).then((ok) => { if (ok) renderScenePanel(true); });
+  }
+
+  function duplicateSelectedEntities() {
+    if (state.busy || state.pending || !sceneReady()) return;
+    const ids = selectedEntityIds();
+    if (ids.length === 0) return;
+    const reserved = new Set();
+    const copies = [];
+    for (const id of ids) {
+      const made = makeEntityCopy(id, reserved);
+      if (made) copies.push(made);
+    }
+    if (copies.length === 0) return;
+    state.sceneError = null;
+    void applySceneOps(copies.map((made) => ({ op: 'spawn', id: made.id, entity: made.entity })), {
+      source: 'edit',
+      outcomeKind: 'edited',
+      selectTab: 'entities',
+      selectEntityIds: copies.map((made) => made.id),
+      successMessage: `已复制 ${copies.length} 个选中实体（spawn）：${copies.map((made) => made.id).join(', ')} · apply 可 undo`,
+    }).then((ok) => { if (ok) renderScenePanel(true); });
   }
 
   function requestDeleteEntity(id, btn) {
@@ -7907,6 +8071,77 @@ const SCENE_TABS = ['entities', 'materials', 'settings', 'assets'];
     }).then((ok) => {
       if (ok) renderScenePanel(true);
     });
+  }
+
+  function triggerDeleteSelection() {
+    if (state.busy || state.pending || !sceneReady()) return;
+    const ids = selectedEntityIds();
+    if (ids.length === 0) return;
+    if (ids.length === 1) {
+      const target = document.querySelector('#entity-delete-btn');
+      requestDeleteEntity(ids[0], target);
+      return;
+    }
+    requestDeleteSelectedEntities();
+  }
+
+  function requestDeleteSelectedEntities() {
+    if (state.busy || state.pending || !sceneReady()) return;
+    const ids = selectedEntityIds().filter((id) => !isEntityLocked(id));
+    if (ids.length === 0) {
+      appendSystem('info', '删除：选中的实体都已锁定，请先解锁');
+      return;
+    }
+    if (ids.length === 1) {
+      requestDeleteEntity(ids[0], null);
+      return;
+    }
+    const key = ids.join('|');
+    if (state.sceneConfirmGroupDelete === key) {
+      deleteSelectedEntities();
+      return;
+    }
+    state.sceneConfirmGroupDelete = key;
+    appendSystem('warn', `删除 ${ids.length} 个选中实体？4 秒内再次执行 编辑→删除选中实体 或按 Delete 确认 · 锁定的实体将跳过`);
+    setTimeout(() => {
+      if (state.sceneConfirmGroupDelete === key) state.sceneConfirmGroupDelete = null;
+    }, 4000);
+  }
+
+  function deleteSelectedEntities() {
+    if (state.busy || state.pending || !sceneReady()) return;
+    const scene = sceneData();
+    if (!scene) return;
+    const ids = selectedEntityIds().filter((id) => !isEntityLocked(id));
+    if (ids.length === 0) {
+      state.sceneConfirmGroupDelete = null;
+      return;
+    }
+    if (ids.length === 1) {
+      deleteEntity(ids[0]);
+      return;
+    }
+    const deleting = new Set(ids);
+    const ops = ids.map((id) => ({ op: 'delete', id }));
+    const wasActiveCamera = deleting.has(scene.settings?.active_camera);
+    if (wasActiveCamera) {
+      const other = Object.keys(scene.entities ?? {})
+        .filter((eid) => !deleting.has(eid) && isPlainObject(scene.entities[eid]?.camera))
+        .sort()[0] ?? null;
+      ops.push(...activeCameraOp(scene, other));
+    }
+    const remaining = Object.keys(scene.entities ?? {}).filter((eid) => !deleting.has(eid)).sort();
+    const nextId = remaining.includes('hero_cube') ? 'hero_cube' : (remaining[0] ?? null);
+    state.sceneError = null;
+    state.sceneConfirmDelete = null;
+    state.sceneConfirmGroupDelete = null;
+    void applySceneOps(ops, {
+      source: 'edit',
+      outcomeKind: 'edited',
+      selectTab: 'entities',
+      selectEntityId: nextId,
+      successMessage: `已删除 ${ids.length} 个选中实体：${ids.join(', ')}${wasActiveCamera ? '（同时更新 settings.active_camera）' : ''} · apply 可 undo`,
+    }).then((ok) => { if (ok) renderScenePanel(true); });
   }
 
   function applyEntityEdit(id) {

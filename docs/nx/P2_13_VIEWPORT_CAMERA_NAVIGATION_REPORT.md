@@ -1,5 +1,10 @@
 # P2-13 Report — Viewport camera navigation (middle-drag orbit, Shift+middle pan, drag/wheel dolly) and Frame Selected (F)
 
+> **Follow-up:** P2-14 adds Alt+drag duplicate, Ctrl+D group duplicate, two-step
+> Delete group delete and the Move view-plane ring. Camera navigation is
+> unchanged and regressions still pass. See
+> `P2_14_ALT_DUPLICATE_GROUP_OPS_MOVE_VIEW_RING_REPORT.md` and RFC 0026.
+
 - Date: 2026-12-20
 - Baseline: P2-12 code `491bbfc` / docs `397975c` (Rust 570 / 5 ignored; server
   144; MCP 10; ergonomics E2E 15/15; box/handles 11/11; multi-select 17/17;
