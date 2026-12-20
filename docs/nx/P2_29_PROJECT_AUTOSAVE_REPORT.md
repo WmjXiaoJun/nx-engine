@@ -58,6 +58,7 @@
 | Node mock smoke | 332/332 |
 | Rust 12-package suite | unchanged **573 passed / 0 failed / 5 ignored** |
 | `nx_studio_server --lib` / `nx_mcp` | 147 / 10 |
+| GitHub Actions `nx-ci` | run `50649850903` (commit `d870692`): **5/5 jobs success** — core Ubuntu + Windows, Bevy integration crates, wasm32 check, Studio mock smoke 332 |
 
 Artifacts: `out/studio/verify/project-autosave-e2e/` (result JSON + modal/
 after-edit/off-dirty screenshots).
