@@ -1,5 +1,9 @@
 # P2-29 Report — Project autosave toggle: debounced write after apply/undo/redo, persisted preference
 
+> **Follow-up:** P2-30 adds local draft/crash recovery (`nx.studio.draft.v1`,
+> 恢复草稿/丢弃草稿 banner); all 27 E2Es pass. See
+> `P2_30_DRAFT_CRASH_RECOVERY_REPORT.md` and RFC 0042.
+
 - Date: 2026-12-21
 - Baseline: P2-28 code `9cbfe80` / docs `5d828ba` (Rust 573 / 5 ignored; server
   147; MCP 10; 25 Studio E2Es 395 checks; mock 332; CI run `50647742768` 5/5)

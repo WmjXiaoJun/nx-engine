@@ -8,7 +8,7 @@
   NX 已有 SceneStore 事务/图像 diff/Studio/严格 schema 等很好的底座，接下来要补齐 **Agent 接口层、资产浏览器、
   交互式 viewport/sequencer、项目与工作区、质量/性能反馈**。
 
-> **实施状态（2026-12-21，P2-3 → P2-29）**：P0-A `nx-mcp` 已落地（**20 tools**，真实后端
+> **实施状态（2026-12-21，P2-3 → P2-30）**：P0-A `nx-mcp` 已落地（**20 tools**，真实后端
 > smoke 33/33）；P0-B 泵房旗舰已落地并追加 `settings.cinematic`（SSR/SSAO/程序化 IBL/
 > 体积雾/DOF/色散/暗角）、`scene.overlays` 动态 HUD 文字和 `Material.alpha_mode`；
 > P0-C 资产浏览器首版已落地（`/api/assets` + `/api/asset-file` + Studio `资产` 页签，
@@ -115,13 +115,17 @@
 > 开启后 apply/undo/redo 后 300ms 防抖 `save-project` 写当前 `projects/<name>.json`、清 `项目未保存`、日志
 > `自动保存当前项目 …`；undo 回退也自动写；内置场景不自动保存；Ctrl+S 仍可用；开关跨刷新记忆。autosave E2E **10/10**。
 > **仅防抖保存：非崩溃/草稿恢复（300ms 内或 busy 时关闭/崩溃可能丢失）；仅当前项目；覆盖写无版本。**
+> **P2-30 本地草稿/崩溃恢复**：`nx.studio.draft.v1` 在每次 revision 变更时同步写完整场景；载入时同场景草稿不同 →
+> `#draft-banner`「恢复草稿」（整场景一次 apply：settings/runtime/animations/telemetry/bindings/shots/entities/materials；
+> overlays 不支持）/「丢弃草稿」；草稿与当前一致则静默清除。draft-recovery E2E **12/12**。**单槽/按浏览器 localStorage；
+> 非自动恢复、无草稿历史/WAL/合并；恢复后仍需保存项目；交互式 reload 仍弹未保存确认。**
 > **仍未做**：真正的实时渲染循环/逐帧 60 fps 视口与帧流式传输
 > （当前 tick 只推进模拟/遥测，不逐帧出图；编辑器视口仍是 PNG）、套索/替换式框选、层级/父子、
 > 移动中心环、vertex/edge 吸附与法线对齐（当前 SURFACE 为 AABB 命中、枢轴贴点无 resting offset）、
 > 环的真实几何遮挡（当前仅深度淡化，暗半仍可拖）、实例化/层级复制（Alt 点击复制已有独立副本）、
 > 实时相机预览/滚轮逐事件重渲染延迟、光标枢轴/碰撞/俯仰限制/正交相机/聚焦全部、
 > 圆环远半遮挡、分项吸附值菜单（当前 Shift+点击循环）、
-> 锁定持久化/删除保护、子网格拾取、项目崩溃恢复/草稿恢复/项目资产、
+> 锁定持久化/删除保护、子网格拾取、多槽/跨设备草稿恢复与合并/项目资产、
 > 相机镜头自动同步/跨淡/缓动/剪辑/循环/暂停/seek、镜头管理 undo/多选/拖拽排序、Jobs 持久队列/日志导出/清空/流式、片段管理/F 曲线/拖拽关键帧/实时动画求值、
 > jobs/evidence、真实外部数据源、authored HDRI 等（P1/P2）；Talos 的 Preferences/
 > 快捷键（仅 6 个可映射，固定 Ctrl 键不可改）/Jobs 持久队列/实时视口仍是差距；项目系统已有另存为/列表/打开/重命名/两步删除/
@@ -151,7 +155,8 @@
 > `docs/nx/P2_26_TRASH_PURGE_AND_EMPTY_REPORT.md`、
 > `docs/nx/P2_27_CAMERA_SHOT_MANAGEMENT_REPORT.md`、
 > `docs/nx/P2_28_CAMERA_SHOTS_IN_SCENE_SCHEMA_REPORT.md`、
-> `docs/nx/P2_29_PROJECT_AUTOSAVE_REPORT.md`、RFC 0015–0041。
+> `docs/nx/P2_29_PROJECT_AUTOSAVE_REPORT.md`、
+> `docs/nx/P2_30_DRAFT_CRASH_RECOVERY_REPORT.md`、RFC 0015–0042。
 
 ## 1. 资料来源与阅读范围
 

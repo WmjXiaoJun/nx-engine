@@ -80,6 +80,10 @@ const SCENE_TABS = ['entities', 'materials', 'settings', 'assets'];
     trashList: $('#trash-list'),
     trashEmptyBtn: $('#trash-empty-btn'),
     projectAutosaveToggle: $('#project-autosave-toggle'),
+    draftBanner: $('#draft-banner'),
+    draftBannerText: $('#draft-banner-text'),
+    draftRestoreBtn: $('#draft-restore-btn'),
+    draftDiscardBtn: $('#draft-discard-btn'),
     prefsModal: $('#prefs-modal'),
     prefsModalClose: $('#prefs-modal-close'),
     prefsError: $('#prefs-error'),
@@ -212,6 +216,10 @@ const SCENE_TABS = ['entities', 'materials', 'settings', 'assets'];
     autoSaveProject: false,
     autoSaveTimer: null,
     autoSaveInFlight: false,
+    draftChecked: false,
+    draftNotice: null,
+    draftSavedRevision: null,
+    draftSavedSceneId: null,
     keymap: { move: 'w', rotate: 'e', scale: 'r', select: 'q', space: 'x', frame: 'f' },
     sequencer: { clipId: null, trackIndex: 0, keyIndex: null },
     shotPlayback: null,
@@ -1962,6 +1970,140 @@ const SCENE_TABS = ['entities', 'materials', 'settings', 'assets'];
     }
   }
 
+  // P2-30 draft/crash recovery: keep a localStorage snapshot of the latest
+  // scene revision (authoritative after each renderAll revision change). On
+  // load, a differing draft for the same scene is offered via the banner.
+  function readDraft() {
+    try {
+      const draft = JSON.parse(window.localStorage?.getItem(DRAFT_STORAGE_KEY) || 'null');
+      if (!draft || draft.version !== 1 || typeof draft.sceneId !== 'string' || typeof draft.revision !== 'number' || !draft.scene || typeof draft.scene !== 'object') return null;
+      return draft;
+    } catch {
+      return null;
+    }
+  }
+
+  function clearDraftStorage() {
+    try { window.localStorage?.removeItem(DRAFT_STORAGE_KEY); } catch {}
+  }
+
+  function writeDraftNow() {
+    if (!state.draftChecked || state.draftNotice) return false;
+    const scene = state.sceneInfo?.scene;
+    if (!scene) return false;
+    const key = sceneShotKey();
+    const revision = Number(state.sceneInfo?.revision ?? state.server?.revision ?? 0);
+    if (state.draftSavedRevision === revision && state.draftSavedSceneId === key) return false;
+    try {
+      window.localStorage?.setItem(DRAFT_STORAGE_KEY, JSON.stringify({
+        version: 1,
+        sceneId: key,
+        title: state.server?.scene_summary?.title ?? '',
+        revision,
+        savedAt: new Date().toISOString(),
+        scene,
+      }));
+      state.draftSavedRevision = revision;
+      state.draftSavedSceneId = key;
+      return true;
+    } catch {
+      return false;
+    }
+  }
+
+  function renderDraftBanner() {
+    if (!els.draftBanner) return;
+    const notice = state.draftNotice;
+    els.draftBanner.hidden = !notice;
+    if (!notice) return;
+    if (els.draftBannerText) {
+      els.draftBannerText.textContent = `发现未保存的编辑草稿：${notice.title || '当前场景'} · 草稿 revision ${notice.revision} · 当前 revision ${notice.currentRevision} · 保存于 ${notice.savedAt || '—'}。恢复会用草稿覆盖当前场景（整场景一次 apply，可 undo）；丢弃则保留当前场景。`;
+    }
+  }
+
+  function checkDraftForRecovery() {
+    if (state.draftChecked) return;
+    state.draftChecked = true;
+    const scene = state.sceneInfo?.scene;
+    if (!scene) return;
+    const key = sceneShotKey();
+    const revision = Number(state.sceneInfo?.revision ?? state.server?.revision ?? 0);
+    state.draftSavedSceneId = key;
+    state.draftSavedRevision = revision;
+    const draft = readDraft();
+    if (!draft) return;
+    if (draft.sceneId !== key || JSON.stringify(draft.scene) === JSON.stringify(scene)) {
+      clearDraftStorage();
+      return;
+    }
+    state.draftNotice = {
+      sceneId: draft.sceneId,
+      title: draft.title || state.server?.scene_summary?.title || '',
+      revision: draft.revision,
+      currentRevision: revision,
+      savedAt: draft.savedAt || '',
+      scene: draft.scene,
+    };
+    renderDraftBanner();
+    appendSystem('info', `发现未保存草稿：revision ${draft.revision}（当前 revision ${revision}）；可点「恢复草稿」或「丢弃草稿」。`);
+  }
+
+  function draftRestoreOps(scene) {
+    const ops = [
+      { op: 'set', path: 'settings', value: scene.settings ?? {} },
+      { op: 'set', path: 'runtime', value: scene.runtime ?? null },
+      { op: 'set', path: 'animations', value: scene.animations ?? {} },
+      { op: 'set', path: 'telemetry', value: scene.telemetry ?? {} },
+      { op: 'set', path: 'bindings', value: scene.bindings ?? {} },
+      { op: 'set', path: 'shots', value: scene.shots ?? [] },
+      { op: 'set', path: 'entities', value: scene.entities ?? {} },
+      { op: 'set', path: 'materials', value: scene.materials ?? {} },
+    ];
+    return ops;
+  }
+
+  async function restoreDraft() {
+    const notice = state.draftNotice;
+    if (!notice) return;
+    if (state.busy) return;
+    const draft = readDraft();
+    if (!draft || draft.sceneId !== sceneShotKey()) {
+      state.draftNotice = null;
+      renderDraftBanner();
+      appendSystem('error', '恢复草稿失败：草稿不存在或不属于当前场景。');
+      return;
+    }
+    const overlaysDiffer = JSON.stringify(state.sceneInfo?.scene?.overlays ?? {}) !== JSON.stringify(draft.scene.overlays ?? {});
+    const ok = await applySceneOps(draftRestoreOps(draft.scene), {
+      source: 'edit',
+      successMessage: `已恢复未保存草稿：revision ${draft.revision} 的快照已覆盖当前场景（整场景一次 apply，可 undo；apply schema 不含 overlays）`,
+      viewAfter: true,
+    });
+    if (!ok) {
+      appendSystem('error', '恢复草稿失败：草稿仍保留，可重试或丢弃。');
+      return;
+    }
+    clearDraftStorage();
+    state.draftNotice = null;
+    state.draftSavedRevision = Number(state.sceneInfo?.revision ?? state.server?.revision ?? 0);
+    state.draftSavedSceneId = sceneShotKey();
+    renderDraftBanner();
+    appendSystem('success', `已恢复未保存草稿（草稿 revision ${draft.revision} → 当前 revision ${state.draftSavedRevision}）；草稿已清除，记得保存项目${overlaysDiffer ? '。注意：overlays 不在 apply schema 中，未随草稿恢复' : ''}。`);
+    renderAll();
+  }
+
+  function discardDraft() {
+    if (!state.draftNotice) return;
+    const revision = state.draftNotice.revision;
+    clearDraftStorage();
+    state.draftNotice = null;
+    state.draftSavedRevision = Number(state.sceneInfo?.revision ?? state.server?.revision ?? 0);
+    state.draftSavedSceneId = sceneShotKey();
+    renderDraftBanner();
+    appendSystem('info', `已丢弃未保存草稿（revision ${revision}），保留当前场景。`);
+    renderAll();
+  }
+
   async function saveCurrentProjectFile() {
     const name = currentProjectName();
     if (!name) {
@@ -2101,6 +2243,11 @@ const SCENE_TABS = ['entities', 'materials', 'settings', 'assets'];
     els.projectNewBtn?.addEventListener('click', () => void createBlankProject());
     els.trashEmptyBtn?.addEventListener('click', requestEmptyTrash);
     els.projectAutosaveToggle?.addEventListener('change', (event) => setAutoSaveProject(Boolean(event.currentTarget.checked)));
+    els.draftRestoreBtn?.addEventListener('click', () => void restoreDraft());
+    els.draftDiscardBtn?.addEventListener('click', discardDraft);
+    // Drafts are written synchronously on every revision change in renderAll;
+    // no beforeunload/pagehide listener (avoids blocking reload dialogs in
+    // browsers that treat any unload listener as a prompt candidate).
     els.projectNameInput?.addEventListener('input', () => {
       projectSaveStatus('');
       projectModalError('');
@@ -3827,6 +3974,7 @@ const SCENE_TABS = ['entities', 'materials', 'settings', 'assets'];
   const CAMERA_SHOT_MIN_DURATION = 0.2;
   const CAMERA_SHOT_MAX_DURATION = 20;
   const AUTOSAVE_STORAGE_KEY = 'nx.studio.autosave.v1';
+  const DRAFT_STORAGE_KEY = 'nx.studio.draft.v1';
   const DEFAULT_KEYMAP = Object.freeze({ move: 'w', rotate: 'e', scale: 'r', select: 'q', space: 'x', frame: 'f' });
   const KEYMAP_ACTIONS = [
     { key: 'move', label: '移动工具' },
@@ -6798,6 +6946,8 @@ const SCENE_TABS = ['entities', 'materials', 'settings', 'assets'];
     renderScenePanel(false);
     syncSceneControls();
     maybeScheduleAutoSave();
+    renderDraftBanner();
+    writeDraftNow();
   }
 
   // ── actions ────────────────────────────────────────────────────────────────
@@ -7435,6 +7585,7 @@ const SCENE_TABS = ['entities', 'materials', 'settings', 'assets'];
     } finally {
       state.busy = null;
       renderAll();
+      checkDraftForRecovery();
       focusComposer();
     }
   }

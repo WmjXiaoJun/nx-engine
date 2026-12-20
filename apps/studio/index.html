@@ -128,6 +128,14 @@
         </button>
       </aside>
 
+      <!-- P2-30: unsaved draft snapshot found on load (crash / reopen recovery) -->
+      <aside class="draft-banner" id="draft-banner" role="status" aria-live="polite" hidden>
+        <span class="draft-banner-dot" aria-hidden="true"></span>
+        <span class="draft-banner-text" id="draft-banner-text"></span>
+        <button type="button" class="btn btn-sm btn-primary" id="draft-restore-btn" title="用草稿快照覆盖当前场景（一次 apply，可 undo；草稿随后清除）">恢复草稿</button>
+        <button type="button" class="btn btn-sm btn-ghost" id="draft-discard-btn" title="丢弃草稿快照，保留当前场景（草稿随后清除）">丢弃草稿</button>
+      </aside>
+
       <main class="editor-main">
         <div class="center-stack">
           <!-- ── Viewport ─────────────────────────────────────────────────── -->
