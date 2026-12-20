@@ -258,6 +258,118 @@ pub fn pick_scene(scene: &Scene, x: f32, y: f32, time_s: f32, engine_root: &Path
     }
 }
 
+/// Screen-rectangle selection (`POST /api/pick-box`): projects each drawn
+/// entity's world-space AABB (primitive bounds or glTF asset bounds transformed
+/// by the entity) through the active camera. An entity matches when its projected
+/// AABB **centre** is inside the normalized image rectangle and its projected box
+/// does not cover more than 55% of the view — the latter keeps huge ground planes
+/// from being caught by every marquee. Bounds-based like `pick_scene` (occluded
+/// entities whose bounds centre is inside the box are included).
+pub fn pick_box_scene(
+    scene: &Scene,
+    x0: f32,
+    y0: f32,
+    x1: f32,
+    y1: f32,
+    time_s: f32,
+    engine_root: &Path,
+) -> serde_json::Value {
+    let (min_x, max_x) = if x0 <= x1 { (x0, x1) } else { (x1, x0) };
+    let (min_y, max_y) = if y0 <= y1 { (y0, y1) } else { (y1, y0) };
+    let Some((camera_id, camera_entity)) = scene.active_camera() else {
+        return serde_json::json!({"hits": [], "reason": "scene has no active camera", "tested": 0});
+    };
+    let Some(camera) = camera_entity.camera.as_ref() else {
+        return serde_json::json!({"hits": [], "reason": "active camera has no camera component", "tested": 0});
+    };
+    let Some(camera_transform) = scene.entity_transform_at(camera_id, time_s) else {
+        return serde_json::json!({"hits": [], "reason": "active camera has no transform", "tested": 0});
+    };
+    let camera_position = Vec3::from_array(camera_transform.translation);
+    let camera_rotation = quat_from_euler_deg(camera_transform.rotation_euler_deg);
+    let inv_camera_rotation = camera_rotation.inverse();
+    let aspect = camera
+        .aspect
+        .unwrap_or(scene.settings.width as f32 / scene.settings.height.max(1) as f32)
+        .max(0.01);
+    let tan_half = (camera.fov_deg.to_radians() * 0.5).tan();
+    let mut hits = Vec::new();
+    let mut tested = 0usize;
+    for (id, entity) in &scene.entities {
+        if entity.hidden {
+            continue;
+        }
+        let local_bounds = if let Some(mesh) = &entity.mesh {
+            Some(primitive_bounds(mesh.primitive))
+        } else if let Some(model) = &entity.model {
+            model_bounds(&model.path, engine_root)
+        } else {
+            None
+        };
+        let Some((local_min, local_max)) = local_bounds else {
+            continue;
+        };
+        let Some(transform) = scene.entity_transform_at(id, time_s) else {
+            continue;
+        };
+        let translation = Vec3::from_array(transform.translation);
+        let rotation = quat_from_euler_deg(transform.rotation_euler_deg);
+        let scale = Vec3::from_array(transform.scale);
+        tested += 1;
+        let mut box_min_x = f32::INFINITY;
+        let mut box_max_x = f32::NEG_INFINITY;
+        let mut box_min_y = f32::INFINITY;
+        let mut box_max_y = f32::NEG_INFINITY;
+        let mut behind = false;
+        for corner in [
+            Vec3::new(local_min.x, local_min.y, local_min.z),
+            Vec3::new(local_min.x, local_min.y, local_max.z),
+            Vec3::new(local_min.x, local_max.y, local_min.z),
+            Vec3::new(local_min.x, local_max.y, local_max.z),
+            Vec3::new(local_max.x, local_min.y, local_min.z),
+            Vec3::new(local_max.x, local_min.y, local_max.z),
+            Vec3::new(local_max.x, local_max.y, local_min.z),
+            Vec3::new(local_max.x, local_max.y, local_max.z),
+        ] {
+            let world = translation + rotation * (scale * corner);
+            let view = inv_camera_rotation * (world - camera_position);
+            if view.z >= -0.05 {
+                behind = true;
+                break;
+            }
+            let ndc_x = view.x / (-view.z) / (tan_half * aspect);
+            let ndc_y = view.y / (-view.z) / tan_half;
+            let sx = ndc_x * 0.5 + 0.5;
+            let sy = 0.5 - ndc_y * 0.5;
+            box_min_x = box_min_x.min(sx);
+            box_max_x = box_max_x.max(sx);
+            box_min_y = box_min_y.min(sy);
+            box_max_y = box_max_y.max(sy);
+        }
+        if behind {
+            continue;
+        }
+        let center_x = (box_min_x + box_max_x) * 0.5;
+        let center_y = (box_min_y + box_max_y) * 0.5;
+        let area = (box_max_x - box_min_x) * (box_max_y - box_min_y);
+        let center_inside =
+            center_x >= min_x && center_x <= max_x && center_y >= min_y && center_y <= max_y;
+        if center_inside && area <= 0.55 {
+            hits.push(id.clone());
+        }
+    }
+    hits.sort();
+    serde_json::json!({
+        "hits": hits,
+        "tested": tested,
+        "x0": min_x,
+        "y0": min_y,
+        "x1": max_x,
+        "y1": max_y,
+        "time_s": time_s,
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -313,6 +425,34 @@ mod tests {
         // x=1.5 at z=0 from camera z=5; ndc x = 1.5 / (5*tan30*aspect) ≈ 0.292 → x≈0.646
         let right = pick_scene(&scene, 0.65, 0.5, 0.0, root);
         assert_eq!(right["hit"], "target", "{right}");
+    }
+
+    #[test]
+    fn box_selection_returns_overlapping_drawn_entities_and_skips_hidden() {
+        let mut scene = scene_with_two_cubes();
+        let root = Path::new(".");
+        let center = pick_box_scene(&scene, 0.45, 0.45, 0.55, 0.55, 0.0, root);
+        let hits: Vec<&str> = center["hits"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter_map(|value| value.as_str())
+            .collect();
+        assert_eq!(hits, vec!["back_cube", "hero"], "{center}");
+        assert_eq!(center["tested"], 2);
+        let empty = pick_box_scene(&scene, 0.0, 0.0, 0.08, 0.08, 0.0, root);
+        assert_eq!(empty["hits"].as_array().unwrap().len(), 0, "{empty}");
+        // Hidden entities are never box-selected.
+        scene.entities.get_mut("hero").unwrap().hidden = true;
+        let hidden = pick_box_scene(&scene, 0.45, 0.45, 0.55, 0.55, 0.0, root);
+        let hits: Vec<&str> = hidden["hits"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter_map(|value| value.as_str())
+            .collect();
+        assert_eq!(hits, vec!["back_cube"], "{hidden}");
+        assert_eq!(hidden["tested"], 1);
     }
 
     #[test]

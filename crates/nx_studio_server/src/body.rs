@@ -390,6 +390,73 @@ pub fn parse_open_scene_body(value: Option<&Value>) -> Result<String, StudioErro
     Ok(path.to_string())
 }
 
+/// P2-11 box-selection request: normalized image rectangle corners + optional time.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct PickBoxRequest {
+    pub x0: f32,
+    pub y0: f32,
+    pub x1: f32,
+    pub y1: f32,
+    pub time_s: f32,
+}
+
+/// Strict parser for `POST /api/pick-box`: `{x0,y0,x1,y1,time_s?}` only.
+pub fn parse_pick_box_body(value: Option<&Value>) -> Result<PickBoxRequest, StudioError> {
+    let Some(value) = value else {
+        return Err(StudioError::bad_request("缺少请求体；期望 {\"x0\":0.2,\"y0\":0.2,\"x1\":0.8,\"y1\":0.8}")
+            .hint("x/y 是渲染图像内的归一化坐标（左上 0,0 右下 1,1）"));
+    };
+    let object = value.as_object().ok_or_else(|| {
+        StudioError::bad_request("pick-box 请求体必须是 JSON 对象")
+            .hint("{\"x0\":0.2,\"y0\":0.2,\"x1\":0.8,\"y1\":0.8}")
+    })?;
+    if let Some(key) = object
+        .keys()
+        .find(|key| !matches!(key.as_str(), "x0" | "y0" | "x1" | "y1" | "time_s"))
+    {
+        return Err(StudioError::bad_request(format!(
+            "pick-box 不接受字段 '{key}'"
+        ))
+        .hint("只接受 x0, y0, x1, y1, time_s"));
+    }
+    let number = |name: &str| -> Result<f32, StudioError> {
+        let raw = object.get(name).ok_or_else(|| {
+            StudioError::bad_request(format!("缺少必填字段 {name}"))
+        })?;
+        let value = raw
+            .as_f64()
+            .ok_or_else(|| StudioError::bad_request(format!("{name} 必须是数字")))?;
+        if !value.is_finite() || !(0.0..=1.0).contains(&value) {
+            return Err(StudioError::bad_request(format!(
+                "{name} 必须是 0..=1 的有限数"
+            )));
+        }
+        Ok(value as f32)
+    };
+    let x0 = number("x0")?;
+    let y0 = number("y0")?;
+    let x1 = number("x1")?;
+    let y1 = number("y1")?;
+    let time_s = match object.get("time_s") {
+        None | Some(Value::Null) => 0.0,
+        Some(Value::Number(number)) => {
+            let value = number
+                .as_f64()
+                .filter(|value| value.is_finite() && (0.0..=86400.0).contains(value))
+                .ok_or_else(|| StudioError::bad_request("time_s 必须是 0..=86400 的有限秒数"))?;
+            value as f32
+        }
+        Some(_) => return Err(StudioError::bad_request("time_s 必须是数字")),
+    };
+    Ok(PickBoxRequest {
+        x0,
+        y0,
+        x1,
+        y1,
+        time_s,
+    })
+}
+
 /// P2-6 viewport pick request: normalized image coordinates (`x` right, `y`
 /// down, both 0..=1 across the rendered image) and an optional sample time.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -835,6 +902,26 @@ mod tests {
             assert_eq!(error.status, 400, "value: {bad}");
         }
         assert!(parse_open_scene_body(None).is_err());
+    }
+
+    #[test]
+    fn pick_box_body_requires_four_normalized_corners() {
+        let parsed = parse_pick_box_body(Some(&json!({"x0":0.2,"y0":0.3,"x1":0.7,"y1":0.8,"time_s":0.5}))).unwrap();
+        assert_eq!(parsed, PickBoxRequest { x0: 0.2, y0: 0.3, x1: 0.7, y1: 0.8, time_s: 0.5 });
+        for bad in [
+            json!({"x0":0.2,"y0":0.3,"x1":0.7}),
+            json!({"x0":1.2,"y0":0.3,"x1":0.7,"y1":0.8}),
+            json!({"x0":0.2,"y0":-0.1,"x1":0.7,"y1":0.8}),
+            json!({"x0":0.2,"y0":0.3,"x1":"0.7","y1":0.8}),
+            json!({"x0":0.2,"y0":0.3,"x1":0.7,"y1":0.8,"extra":1}),
+            json!({"x0":0.2,"y0":0.3,"x1":0.7,"y1":0.8,"time_s":-1}),
+            json!(null),
+            json!([]),
+        ] {
+            let error = parse_pick_box_body(Some(&bad)).unwrap_err();
+            assert_eq!(error.status, 400, "value: {bad}");
+        }
+        assert!(parse_pick_box_body(None).is_err());
     }
 
     #[test]

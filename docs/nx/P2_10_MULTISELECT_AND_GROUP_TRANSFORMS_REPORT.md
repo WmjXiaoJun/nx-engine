@@ -1,5 +1,10 @@
 # P2-10 Report — Multi-selection, group Move/Rotate/Scale around the primary pivot, Shift/Ctrl click, Ctrl+A
 
+> **Follow-up:** P2-11 adds Shift+drag box selection (`/api/pick-box`), Move
+> XY/XZ/YZ plane handles and a uniform scale centre handle, all group-aware.
+> Regressions still pass. See `P2_11_BOX_SELECT_MOVE_PLANES_UNIFORM_SCALE_REPORT.md`
+> and RFC 0023.
+
 - Date: 2026-12-20
 - Baseline: P2-9 code `4e7d856` / docs `c0083cc` (568 Rust passed / 5 ignored;
   server 142; MCP 10; scene-picker E2E 11/11; gallery 42/42; shell 25/25;

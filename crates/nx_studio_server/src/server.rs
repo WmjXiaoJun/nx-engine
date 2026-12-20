@@ -28,7 +28,7 @@ use nx_scene::Scene;
 use serde_json::{json, Value};
 
 use crate::body::{
-    parse_apply_body, parse_checkpoint_body, parse_model_body, parse_pick_body,
+    parse_apply_body, parse_checkpoint_body, parse_model_body, parse_pick_body, parse_pick_box_body,
     parse_open_scene_body, parse_prompt_body, parse_restore_body, parse_runtime_control_body,
     parse_runtime_preview_body,
 };
@@ -472,6 +472,10 @@ fn route_api(req: &HttpRequest, shared: &Shared) -> Result<HttpResponse, StudioE
             require_method(method, "POST")?;
             handle_pick(req, shared)
         }
+        "/api/pick-box" => {
+            require_method(method, "POST")?;
+            handle_pick_box(req, shared)
+        }
         "/api/scenes" => {
             require_method(method, "GET")?;
             handle_scenes(shared)
@@ -774,6 +778,30 @@ fn handle_pick(req: &HttpRequest, shared: &Shared) -> Result<HttpResponse, Studi
 /// `GET /api/scenes`: the built-in demo scenes directly under `demos/scenes/`.
 /// Featured digital-twin / showcase scenes sort first; each entry carries its
 /// file name, title, entity/material counts and size. Read-only.
+/// `POST /api/pick-box`: screen-rectangle selection over projected entity AABBs
+/// (P2-11). Read-only; returns `{hits:[ids], tested, x0, y0, x1, y1, time_s}`.
+fn handle_pick_box(req: &HttpRequest, shared: &Shared) -> Result<HttpResponse, StudioError> {
+    let value = parse_json_body(&req.body)?;
+    let request = parse_pick_box_body(value.as_ref())?;
+    let (scene, engine_root) = {
+        let guard = lock_state(&shared.state);
+        (
+            guard.store.scene().clone(),
+            guard.config.engine_root.clone(),
+        )
+    };
+    let payload = crate::pick::pick_box_scene(
+        &scene,
+        request.x0,
+        request.y0,
+        request.x1,
+        request.y1,
+        request.time_s,
+        &engine_root,
+    );
+    Ok(HttpResponse::json(200, &payload))
+}
+
 fn handle_scenes(shared: &Shared) -> Result<HttpResponse, StudioError> {
     let root = shared.config.engine_root.join("demos").join("scenes");
     let mut items: Vec<Value> = Vec::new();

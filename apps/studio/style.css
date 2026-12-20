@@ -5768,3 +5768,16 @@ body.modal-open {
 .multi-selection-marker {
   pointer-events: none;
 }
+
+/* P2-11 box selection rectangle (Shift+drag over the rendered image) */
+.gizmo-box {
+  position: absolute;
+  z-index: 4;
+  border: 1px dashed #f0a030;
+  background: rgba(240, 160, 48, 0.12);
+  box-shadow: 0 0 0 1px rgba(0, 0, 0, 0.35) inset;
+  pointer-events: none;
+}
+.gizmo-box[hidden] {
+  display: none !important;
+}
