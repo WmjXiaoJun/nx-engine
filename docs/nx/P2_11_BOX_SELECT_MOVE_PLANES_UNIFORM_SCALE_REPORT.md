@@ -1,5 +1,10 @@
 # P2-11 Report — Shift+drag box selection, Move XY/XZ/YZ plane handles, uniform scale centre handle
 
+> **Follow-up:** P2-12 adds per-type GRID/ANGLE/SCALE snap chips (Shift+click
+> cycles values), handle hover highlight, right-click drag cancel and session
+> entity locks. Regressions still pass. See
+> `P2_12_EDITOR_ERGONOMICS_REPORT.md` and RFC 0024.
+
 - Date: 2026-12-20
 - Baseline: P2-10 code `88cdfcc` / docs `2a941da` (Rust 568 / 5 ignored;
   server 142; MCP 10; multi-select E2E 17/17; shell 25/25;

@@ -5781,3 +5781,37 @@ body.modal-open {
 .gizmo-box[hidden] {
   display: none !important;
 }
+
+/* P2-12: per-type snap chips + session-only entity locks */
+.gizmo-snap-chip {
+  padding: 4px 6px;
+  font-size: 10px;
+  letter-spacing: 0.02em;
+}
+.entity-lock-btn {
+  flex: none;
+  width: 22px;
+  height: 24px;
+  display: inline-grid;
+  place-items: center;
+  border: 1px solid transparent;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--muted);
+  font-size: 11px;
+  line-height: 1;
+  cursor: pointer;
+}
+.entity-lock-btn:hover {
+  color: var(--accent);
+  border-color: var(--line-soft);
+  background: #141a20;
+}
+.entity-lock-btn.is-locked {
+  color: #f0a030;
+  border-color: rgba(240, 160, 48, 0.4);
+  background: rgba(240, 160, 48, 0.1);
+}
+.entity-row.is-locked .entity-id {
+  color: #c79a57;
+}

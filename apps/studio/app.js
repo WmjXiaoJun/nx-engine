@@ -103,6 +103,7 @@ const SCENE_TABS = ['entities', 'materials', 'settings', 'assets'];
     gizmoSpaceBtn: $('#gizmo-space-btn'),
     gizmoSnapToggle: $('#gizmo-snap-toggle'),
     gizmoSnapLabel: $('#gizmo-snap-label'),
+    gizmoSnapChips: $$('[data-snap-type]'),
     playBtn: $('#play-btn'),
     playIcon: $('#play-icon'),
     playLabel: $('#play-label'),
@@ -216,11 +217,14 @@ const SCENE_TABS = ['entities', 'materials', 'settings', 'assets'];
       lastPickError: null,
       lastHint: '',
       boxDrag: null,
+      hoverKey: null,
     },
     // P2-8 transform tools (W move, E rotate, R scale, Q select/none) + space/snap
     gizmoTool: 'move',
     gizmoSpace: 'world',
     gizmoSnap: true,
+    gizmoSnapModes: { grid: true, angle: true, scale: true },
+    lockedEntities: new Set(),
     sceneTab: 'entities',
     sceneSelection: { entityId: null, materialId: null },
     // P2-10 multi-selection (ordered ids; the last one is the primary / pivot
@@ -1081,15 +1085,24 @@ const SCENE_TABS = ['entities', 'materials', 'settings', 'assets'];
         ? '当前：世界空间；点击切到局部（X）；缩放始终用局部轴'
         : '当前：局部空间；点击切到世界（X）；缩放始终用局部轴';
     }
-    if (els.gizmoSnapToggle) {
-      els.gizmoSnapToggle.textContent = state.gizmoSnap ? '吸附 ON' : '吸附 OFF';
-      els.gizmoSnapToggle.setAttribute('aria-pressed', String(state.gizmoSnap));
-      els.gizmoSnapToggle.classList.toggle('is-on', state.gizmoSnap);
-    }
-    if (els.gizmoSnapLabel) {
-      els.gizmoSnapLabel.textContent = `${GIZMO_SNAP_M} m · ${GIZMO_ANGLE_SNAP_DEG}° · ${GIZMO_SCALE_SNAP}×`;
-    }
+  if (els.gizmoSnapToggle) {
+    els.gizmoSnapToggle.textContent = state.gizmoSnap ? '吸附 ON' : '吸附 OFF';
+    els.gizmoSnapToggle.setAttribute('aria-pressed', String(state.gizmoSnap));
+    els.gizmoSnapToggle.classList.toggle('is-on', state.gizmoSnap);
   }
+  for (const chip of els.gizmoSnapChips ?? []) {
+    const type = chip.dataset.snapType;
+    const on = state.gizmoSnap !== false && state.gizmoSnapModes?.[type] !== false;
+    chip.classList.toggle('is-on', on);
+    chip.setAttribute('aria-pressed', String(on));
+    if (type === 'grid') chip.textContent = `GRID ${GIZMO_SNAP_M}m`;
+    else if (type === 'angle') chip.textContent = `ANGLE ${GIZMO_ANGLE_SNAP_DEG}°`;
+    else if (type === 'scale') chip.textContent = `SCALE ${GIZMO_SCALE_SNAP}×`;
+  }
+  if (els.gizmoSnapLabel) {
+    els.gizmoSnapLabel.textContent = `${GIZMO_SNAP_M} m · ${GIZMO_ANGLE_SNAP_DEG}° · ${GIZMO_SCALE_SNAP}×`;
+  }
+}
 
   function setGizmoTool(tool) {
     if (!['select', 'move', 'rotate', 'scale'].includes(tool)) return;
@@ -1111,12 +1124,41 @@ const SCENE_TABS = ['entities', 'materials', 'settings', 'assets'];
     updateViewportInteraction();
   }
 
+  function toggleSnapMode(type) {
+    if (!['grid', 'angle', 'scale'].includes(type)) return;
+    state.gizmoSnapModes[type] = state.gizmoSnapModes?.[type] === false;
+    syncGizmoToolbar();
+    updateViewportInteraction();
+  }
+
+  function cycleSnapValue(type) {
+    if (type === 'grid') {
+      const index = GIZMO_SNAP_GRID_STEPS.indexOf(GIZMO_SNAP_M);
+      GIZMO_SNAP_M = GIZMO_SNAP_GRID_STEPS[(index + 1) % GIZMO_SNAP_GRID_STEPS.length] ?? 0.1;
+    } else if (type === 'angle') {
+      const index = GIZMO_SNAP_ANGLE_STEPS.indexOf(GIZMO_ANGLE_SNAP_DEG);
+      GIZMO_ANGLE_SNAP_DEG = GIZMO_SNAP_ANGLE_STEPS[(index + 1) % GIZMO_SNAP_ANGLE_STEPS.length] ?? 10;
+    } else if (type === 'scale') {
+      const index = GIZMO_SNAP_SCALE_STEPS.indexOf(GIZMO_SCALE_SNAP);
+      GIZMO_SCALE_SNAP = GIZMO_SNAP_SCALE_STEPS[(index + 1) % GIZMO_SNAP_SCALE_STEPS.length] ?? 0.25;
+    }
+    syncGizmoToolbar();
+    updateViewportInteraction();
+  }
+
   function bindGizmoToolbar() {
     for (const button of els.gizmoToolButtons) {
       button.addEventListener('click', () => setGizmoTool(button.dataset.gizmoTool));
     }
     els.gizmoSpaceBtn?.addEventListener('click', toggleGizmoSpace);
     els.gizmoSnapToggle?.addEventListener('click', toggleGizmoSnap);
+    for (const chip of els.gizmoSnapChips ?? []) {
+      chip.addEventListener('click', (event) => {
+        const type = chip.dataset.snapType;
+        if (event.shiftKey) cycleSnapValue(type);
+        else toggleSnapMode(type);
+      });
+    }
     window.addEventListener('keydown', (event) => {
       if (event.defaultPrevented || event.ctrlKey || event.metaKey || event.altKey) return;
       const target = event.target;
@@ -1708,9 +1750,14 @@ const SCENE_TABS = ['entities', 'materials', 'settings', 'assets'];
 
   const SVG_NS = 'http://www.w3.org/2000/svg';
   const GIZMO_LENGTH_PX = 78;
-  const GIZMO_SNAP_M = 0.1;
-  const GIZMO_ANGLE_SNAP_DEG = 10;
-  const GIZMO_SCALE_SNAP = 0.25;
+  // P2-12: per-type snap values are mutable via the GRID / ANGLE / SCALE chips
+  // (Shift+click cycles the step; plain click toggles the type).
+  let GIZMO_SNAP_M = 0.1;
+  let GIZMO_ANGLE_SNAP_DEG = 10;
+  let GIZMO_SCALE_SNAP = 0.25;
+  const GIZMO_SNAP_GRID_STEPS = [0.01, 0.05, 0.1, 0.5, 1, 5, 10, 50, 100];
+  const GIZMO_SNAP_ANGLE_STEPS = [1, 5, 10, 15, 30, 45, 90];
+  const GIZMO_SNAP_SCALE_STEPS = [0.05, 0.1, 0.25, 0.5, 1];
   const GIZMO_COLORS = { x: '#ff6f6f', y: '#86e894', z: '#72aeff' };
   const GIZMO_AXES = { x: [1, 0, 0], y: [0, 1, 0], z: [0, 0, 1] };
   const GIZMO_AXIS_INDEX = { x: 0, y: 1, z: 2 };
@@ -1794,8 +1841,18 @@ const SCENE_TABS = ['entities', 'materials', 'settings', 'assets'];
     const b2 = v3norm(v3cross(axis, b1));
     return [b1, b2];
   }
-  function gizmoSnapActive(event) {
-    return state.gizmoSnap !== Boolean(event?.ctrlKey);
+  function gizmoSnapActive(event, type = 'grid') {
+    const enabled = state.gizmoSnap !== false && state.gizmoSnapModes?.[type] !== false;
+    return enabled !== Boolean(event?.ctrlKey);
+  }
+
+  function gizmoHoverKey(handle) {
+    if (!handle) return null;
+    if (handle.kind === 'axis') return `axis:${handle.axis}`;
+    if (handle.kind === 'ring') return `ring:${handle.axis}`;
+    if (handle.kind === 'plane') return `plane:${handle.plane}`;
+    if (handle.kind === 'uniform') return 'uniform';
+    return null;
   }
 
   function viewportCamera(scene) {
@@ -1956,6 +2013,10 @@ const SCENE_TABS = ['entities', 'materials', 'settings', 'assets'];
         svg.append(marker);
         vg.marker = { entityId: id, cx, cy };
 
+        // P2-12: a locked primary keeps its marker/label but no gizmo handles and
+        // cannot start a transform; unlocked non-primary members still move.
+        const primaryLocked = isEntityLocked(id);
+        if (!primaryLocked) {
         const rotQ = qFromEulerYXZ(displayRotation);
         const axes = ['x', 'y', 'z'].map((name) => {
           const unit = GIZMO_AXES[name];
@@ -1986,7 +2047,8 @@ const SCENE_TABS = ['entities', 'materials', 'settings', 'assets'];
             const px = -uy;
             const py = ux;
             const dragging = vg.dragging?.axis === name;
-            const color = dragging ? '#ffe066' : GIZMO_COLORS[name];
+            const hovering = vg.hoverKey === `axis:${name}`;
+            const color = dragging || hovering ? '#ffe066' : GIZMO_COLORS[name];
             const lineEndX = x2 - ux * 8;
             const lineEndY = y2 - uy * 8;
             const line = svgNode('line', {
@@ -2061,7 +2123,8 @@ const SCENE_TABS = ['entities', 'materials', 'settings', 'assets'];
               const sx = projected.x * rect.width;
               const sy = projected.y * rect.height;
               const dragging = vg.dragging?.kind === 'move-plane' && vg.dragging.plane === planeName;
-              const col = dragging ? '#ffe066' : color;
+              const hovering = vg.hoverKey === `plane:${planeName}`;
+              const col = dragging || hovering ? '#ffe066' : color;
               svg.append(svgNode('rect', {
                 id: `gizmo-plane-${planeName}`,
                 'data-plane': planeName,
@@ -2092,7 +2155,8 @@ const SCENE_TABS = ['entities', 'materials', 'settings', 'assets'];
           } else if (tool === 'scale') {
             // P2-11: uniform scale centre box.
             const dragging = vg.dragging?.kind === 'scale-uniform';
-            const col = dragging ? '#ffe066' : '#d8d8d8';
+            const hovering = vg.hoverKey === 'uniform';
+            const col = dragging || hovering ? '#ffe066' : '#d8d8d8';
             svg.append(svgNode('rect', {
               id: 'gizmo-scale-uniform',
               'data-hit-x': cx.toFixed(2),
@@ -2129,7 +2193,8 @@ const SCENE_TABS = ['entities', 'materials', 'settings', 'assets'];
             }
             if (!ok || points.length < 24) continue;
             const dragging = vg.dragging?.axis === name;
-            const color = dragging ? '#ffe066' : GIZMO_COLORS[name];
+            const hovering = vg.hoverKey === `ring:${name}`;
+            const color = dragging || hovering ? '#ffe066' : GIZMO_COLORS[name];
             const d = points.map((p, index) => `${index === 0 ? 'M' : 'L'}${p.x.toFixed(2)},${p.y.toFixed(2)}`).join(' ') + ' Z';
             const path = svgNode('path', {
               id: `gizmo-ring-${name}`,
@@ -2162,7 +2227,8 @@ const SCENE_TABS = ['entities', 'materials', 'settings', 'assets'];
             viewPoints.push({ x: cx + Math.cos(theta) * viewRadius, y: cy + Math.sin(theta) * viewRadius });
           }
           const viewDrag = vg.dragging?.axis === 'view';
-          const viewColor = viewDrag ? '#ffe066' : '#c9c9c9';
+          const viewHover = vg.hoverKey === 'ring:view';
+          const viewColor = viewDrag || viewHover ? '#ffe066' : '#c9c9c9';
           const viewD = viewPoints.map((p, index) => `${index === 0 ? 'M' : 'L'}${p.x.toFixed(2)},${p.y.toFixed(2)}`).join(' ') + ' Z';
           svg.append(svgNode('path', {
             id: 'gizmo-ring-view',
@@ -2178,6 +2244,7 @@ const SCENE_TABS = ['entities', 'materials', 'settings', 'assets'];
             'pointer-events': 'none',
           }));
           vg.handles.push({ kind: 'ring', axis: 'view', points: viewPoints, axisVec: qRotate(cam.rotation, [0, 0, -1]) });
+        }
         }
       }
     }
@@ -2228,7 +2295,9 @@ const SCENE_TABS = ['entities', 'materials', 'settings', 'assets'];
         hint.textContent = `缩放 ${drag.axis.toUpperCase()} · ×${Number(drag.factor ?? 1).toFixed(2)} → ${Number(drag.ghost[idx]).toFixed(2)} · ${GIZMO_SCALE_SNAP}× 吸附${snapState ? `（${snapState}）` : '（Ctrl 关闭）'} · Esc 取消`;
       }
     } else if (entity) {
-      if (tool === 'select') {
+      if (isEntityLocked(id)) {
+        hint.textContent = `🔒 已锁定 ${id} · 点击 Outliner 锁图标解锁 · 不可变换`;
+      } else if (tool === 'select') {
         hint.textContent = '选择工具（Q）· W 移动 · E 旋转 · R 缩放 · 单击模型选择';
       } else if (tool === 'move') {
         hint.textContent = `移动 · ${state.gizmoSpace === 'world' ? '世界' : '局部'}轴 · 0.1 m 吸附 · Shift/Ctrl 多选 · Esc 取消`;
@@ -2294,7 +2363,10 @@ const SCENE_TABS = ['entities', 'materials', 'settings', 'assets'];
     if (!scene || !primaryEntity || !cam || !rect) return;
     const tool = state.gizmoTool;
     if (tool === 'select') return;
-    const selected = selectedEntityIds();
+    if (isEntityLocked(primaryId)) return;
+    // P2-12: locked entities are skipped from a group drag; the unlocked
+    // primary remains the pivot. Locking the primary disables the gizmo entirely.
+    const selected = selectedEntityIds().filter((id) => !isEntityLocked(id));
     if (!selected.includes(primaryId)) selected.push(primaryId);
     const ordered = [...selected.filter((id) => id !== primaryId), primaryId];
     const toArr3 = (value, fallback) => {
@@ -2432,6 +2504,7 @@ const SCENE_TABS = ['entities', 'materials', 'settings', 'assets'];
       };
     }
     state.viewportGizmo.dragging = drag;
+    state.viewportGizmo.hoverKey = null;
     try { els.viewportInteract.setPointerCapture(event.pointerId); } catch {}
     els.viewportGizmoSvg.classList.add('is-dragging');
     event.preventDefault();
@@ -2446,8 +2519,8 @@ const SCENE_TABS = ['entities', 'materials', 'settings', 'assets'];
     const rect = viewportImageRect();
     if (!cam || !rect) return;
     const ray = screenRay(cam, (event.clientX - rect.left) / rect.width, (event.clientY - rect.top) / rect.height);
-    const snap = gizmoSnapActive(event);
     if (drag.kind === 'move') {
+      const snap = gizmoSnapActive(event, 'grid');
       const denom = v3dot(drag.normal, ray.dir);
       if (Math.abs(denom) < 1e-5) return;
       const t = v3dot(drag.normal, v3sub(drag.origin, ray.origin)) / denom;
@@ -2475,6 +2548,7 @@ const SCENE_TABS = ['entities', 'materials', 'settings', 'assets'];
         target.ghostT = next;
       }
     } else if (drag.kind === 'move-plane') {
+      const snap = gizmoSnapActive(event, 'grid');
       const denom = v3dot(drag.normal, ray.dir);
       if (Math.abs(denom) < 1e-5) return;
       const t = v3dot(drag.normal, v3sub(drag.origin, ray.origin)) / denom;
@@ -2508,6 +2582,7 @@ const SCENE_TABS = ['entities', 'materials', 'settings', 'assets'];
         target.ghostT = next;
       }
     } else if (drag.kind === 'rotate') {
+      const snap = gizmoSnapActive(event, 'angle');
       const denom = v3dot(drag.axisVec, ray.dir);
       if (Math.abs(denom) < 1e-5) return;
       const t = v3dot(drag.axisVec, v3sub(drag.origin, ray.origin)) / denom;
@@ -2528,6 +2603,7 @@ const SCENE_TABS = ['entities', 'materials', 'settings', 'assets'];
       drag.ghost = drag.targets[drag.targets.length - 1].ghostR;
       drag.deltaDeg = deltaDeg;
     } else if (drag.kind === 'scale-uniform') {
+      const snap = gizmoSnapActive(event, 'scale');
       const dx = event.clientX - drag.screenCenter.x;
       const dy = event.clientY - drag.screenCenter.y;
       const curProj = dx * drag.screenDir[0] + dy * drag.screenDir[1];
@@ -2544,6 +2620,7 @@ const SCENE_TABS = ['entities', 'materials', 'settings', 'assets'];
       drag.ghost = drag.targets[drag.targets.length - 1].ghostS;
       drag.factor = factor;
     } else if (drag.kind === 'scale') {
+      const snap = gizmoSnapActive(event, 'scale');
       const denom = v3dot(drag.normal, ray.dir);
       if (Math.abs(denom) < 1e-5) return;
       const t = v3dot(drag.normal, v3sub(drag.origin, ray.origin)) / denom;
@@ -2772,6 +2849,17 @@ const SCENE_TABS = ['entities', 'materials', 'settings', 'assets'];
     const interact = els.viewportInteract;
     if (!interact) return;
     interact.addEventListener('pointerdown', (event) => {
+      if (event.button === 2) {
+        if (state.viewportGizmo.dragging) {
+          event.preventDefault();
+          finishGizmoDrag(true);
+        }
+        if (state.viewportGizmo.boxDrag) {
+          event.preventDefault();
+          finishBoxDrag(null, true);
+        }
+        return;
+      }
       if (event.button !== 0 || !viewportInteractionEnabled()) return;
       const handle = gizmoHandleAt(event.clientX, event.clientY);
       if (handle) {
@@ -2791,8 +2879,23 @@ const SCENE_TABS = ['entities', 'materials', 'settings', 'assets'];
         updateBoxDrag(event);
         return;
       }
-      if (!state.viewportGizmo.dragging) return;
-      updateGizmoDrag(event);
+      if (state.viewportGizmo.dragging) {
+        updateGizmoDrag(event);
+        return;
+      }
+      const handle = viewportInteractionEnabled() ? gizmoHandleAt(event.clientX, event.clientY) : null;
+      const key = gizmoHoverKey(handle);
+      if (state.viewportGizmo.hoverKey !== key) {
+        state.viewportGizmo.hoverKey = key;
+        updateViewportInteraction();
+      }
+    });
+    interact.addEventListener('pointerleave', () => {
+      if (state.viewportGizmo.dragging || state.viewportGizmo.boxDrag) return;
+      if (state.viewportGizmo.hoverKey !== null) {
+        state.viewportGizmo.hoverKey = null;
+        updateViewportInteraction();
+      }
     });
     interact.addEventListener('pointerup', (event) => {
       if (state.viewportGizmo.boxDrag) {
@@ -2812,6 +2915,14 @@ const SCENE_TABS = ['entities', 'materials', 'settings', 'assets'];
       if (state.viewportGizmo.boxDrag) finishBoxDrag(null, true);
       if (state.viewportGizmo.dragging) finishGizmoDrag(true);
     });
+    // P2-12: right-click during a drag cancels the whole drag (Talos behaviour).
+    interact.addEventListener('contextmenu', (event) => event.preventDefault());
+    window.addEventListener('contextmenu', (event) => {
+      if (!state.viewportGizmo.dragging && !state.viewportGizmo.boxDrag) return;
+      event.preventDefault();
+      if (state.viewportGizmo.boxDrag) finishBoxDrag(null, true);
+      if (state.viewportGizmo.dragging) finishGizmoDrag(true);
+    }, true);
     window.addEventListener('keydown', (event) => {
       if (event.key === 'Escape' && state.viewportGizmo.boxDrag) {
         event.preventDefault();
@@ -5895,14 +6006,15 @@ const SCENE_TABS = ['entities', 'materials', 'settings', 'assets'];
         const selected = selectedIds.includes(id);
         const primary = state.sceneSelection.entityId === id;
         const hidden = entity.hidden === true;
+        const locked = isEntityLocked(id);
         return el(
           'li',
-          { class: `entity-li${hidden ? ' is-hidden' : ''}` },
+          { class: `entity-li${hidden ? ' is-hidden' : ''}${locked ? ' is-locked' : ''}` },
           el(
             'button',
             {
               type: 'button',
-              class: `entity-row${selected ? ' is-selected' : ''}${primary ? ' is-primary' : ''}${hidden ? ' is-hidden' : ''}`,
+              class: `entity-row${selected ? ' is-selected' : ''}${primary ? ' is-primary' : ''}${hidden ? ' is-hidden' : ''}${locked ? ' is-locked' : ''}`,
               'data-entity-id': id,
               'aria-pressed': String(selected),
               title: `${name} (${id}) · ${entityTypeLabel(entity)}${tags.length > 0 ? ` · tags: ${tags.join(', ')}` : ''}`,
@@ -5938,6 +6050,22 @@ const SCENE_TABS = ['entities', 'materials', 'settings', 'assets'];
               },
             },
             hidden ? '○' : '◉',
+          ),
+          el(
+            'button',
+            {
+              type: 'button',
+              class: `entity-lock-btn${locked ? ' is-locked' : ''}`,
+              id: `entity-lock-${id}`,
+              'data-lock-entity': id,
+              'aria-pressed': String(locked),
+              title: locked ? `解锁实体 ${id}（本会话内允许变换）` : `锁定实体 ${id}（本会话内阻止变换；不写入场景/undo）`,
+              onclick: (event) => {
+                event.stopPropagation();
+                toggleEntityLock(id);
+              },
+            },
+            locked ? '🔒' : '🔓',
           ),
         );
       }),
@@ -7285,6 +7413,29 @@ const SCENE_TABS = ['entities', 'materials', 'settings', 'assets'];
     updateViewportInteraction();
     renderEditorChrome();
     appendSystem('info', `已全选 ${ids.length} 个实体 · 枢轴 = 最后选中 ${state.sceneSelection.entityId} · Shift/Ctrl 点击可增减`);
+  }
+
+  function isEntityLocked(id) {
+    return state.lockedEntities instanceof Set && state.lockedEntities.has(id);
+  }
+
+  function toggleEntityLock(id) {
+    const scene = sceneData();
+    if (!scene?.entities?.[id]) return;
+    if (!(state.lockedEntities instanceof Set)) state.lockedEntities = new Set();
+    const locked = !state.lockedEntities.has(id);
+    if (locked) state.lockedEntities.add(id);
+    else state.lockedEntities.delete(id);
+    state.sceneConfirmDelete = null;
+    renderScenePanel(true);
+    updateViewportInteraction();
+    renderEditorChrome();
+    appendSystem(
+      'info',
+      locked
+        ? `已锁定 ${id}：本会话内阻止变换（不写入场景/undo；点击 Outliner 锁图标解锁）`
+        : `已解锁 ${id}：恢复变换`,
+    );
   }
 
   function selectMaterial(name) {
