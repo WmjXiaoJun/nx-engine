@@ -123,6 +123,7 @@ const SCENE_TABS = ['entities', 'materials', 'settings', 'assets'];
     gizmoToolbar: $('#gizmo-toolbar'),
     gizmoToolButtons: $$('[data-gizmo-tool]'),
     gizmoSpaceBtn: $('#gizmo-space-btn'),
+    gizmoPivotBtn: $('#gizmo-pivot-btn'),
     gizmoSnapToggle: $('#gizmo-snap-toggle'),
     gizmoSnapLabel: $('#gizmo-snap-label'),
     gizmoSnapChips: $$('[data-snap-type]'),
@@ -259,6 +260,7 @@ const SCENE_TABS = ['entities', 'materials', 'settings', 'assets'];
     // P2-8 transform tools (W move, E rotate, R scale, Q select/none) + space/snap
     gizmoTool: 'move',
     gizmoSpace: 'world',
+    gizmoPivotMode: 'selection',
     gizmoSnap: true,
     gizmoSnapModes: { grid: true, angle: true, scale: true, surface: false },
     lockedEntities: new Set(),
@@ -1129,6 +1131,16 @@ const SCENE_TABS = ['entities', 'materials', 'settings', 'assets'];
         : '当前：局部空间；点击切到世界（X）；缩放始终用局部轴';
       els.gizmoSpaceBtn.title = els.gizmoSpaceBtn.title.replace(/[（(]X[）)]/g, `（${keyHint('space')}）`);
     }
+  if (els.gizmoPivotBtn) {
+    const centre = state.gizmoPivotMode === 'center';
+    els.gizmoPivotBtn.textContent = centre ? '枢轴: 中心' : '枢轴: 选择';
+    els.gizmoPivotBtn.dataset.pivotMode = centre ? 'center' : 'selection';
+    els.gizmoPivotBtn.classList.toggle('is-on', centre);
+    els.gizmoPivotBtn.setAttribute('aria-pressed', String(centre));
+    els.gizmoPivotBtn.title = centre
+      ? '当前：选择中心（未锁定选中实体原点平均）；点击切回主选实体原点'
+      : '当前：主选实体原点；点击切到选择中心（多选时绕未锁定选中实体原点平均旋转/缩放）';
+  }
   if (els.gizmoSnapToggle) {
     els.gizmoSnapToggle.textContent = state.gizmoSnap ? '吸附 ON' : '吸附 OFF';
     els.gizmoSnapToggle.setAttribute('aria-pressed', String(state.gizmoSnap));
@@ -1167,6 +1179,17 @@ const SCENE_TABS = ['entities', 'materials', 'settings', 'assets'];
     updateViewportInteraction();
   }
 
+  function toggleGizmoPivotMode() {
+    if (state.viewportGizmo.dragging) return;
+    state.gizmoPivotMode = state.gizmoPivotMode === 'center' ? 'selection' : 'center';
+    syncGizmoToolbar();
+    renderEditorChrome();
+    updateViewportInteraction();
+    appendSystem('info', state.gizmoPivotMode === 'center'
+      ? '枢轴模式：选择中心（多选时使用未锁定选中实体原点平均；单选用实体原点）'
+      : '枢轴模式：选择（主选实体原点）');
+  }
+
   function toggleGizmoSnap() {
     state.gizmoSnap = !state.gizmoSnap;
     savePrefs();
@@ -1203,6 +1226,7 @@ const SCENE_TABS = ['entities', 'materials', 'settings', 'assets'];
       button.addEventListener('click', () => setGizmoTool(button.dataset.gizmoTool));
     }
     els.gizmoSpaceBtn?.addEventListener('click', toggleGizmoSpace);
+    els.gizmoPivotBtn?.addEventListener('click', toggleGizmoPivotMode);
     els.gizmoSnapToggle?.addEventListener('click', toggleGizmoSnap);
     for (const chip of els.gizmoSnapChips ?? []) {
       chip.addEventListener('click', (event) => {
@@ -1285,7 +1309,9 @@ const SCENE_TABS = ['entities', 'materials', 'settings', 'assets'];
         const count = selectedEntityIds().length;
         els.viewportSelectionLabel.hidden = false;
         els.viewportSelectionLabel.textContent = count > 1
-          ? `${count} selected · pivot ${selectedId}`
+          ? (state.gizmoPivotMode === 'center'
+            ? `${count} selected · pivot 中心 (primary ${selectedId})`
+            : `${count} selected · pivot ${selectedId}`)
           : `selected · ${selectedId}`;
       } else {
         els.viewportSelectionLabel.hidden = true;
@@ -3413,6 +3439,10 @@ const SCENE_TABS = ['entities', 'materials', 'settings', 'assets'];
       while (displayRotation.length < 3) displayRotation.push(0);
       while (displayScale.length < 3) displayScale.push(1);
     }
+    if (entity && state.gizmoPivotMode === 'center') {
+      const centrePivot = selectionCentrePivot(scene, id);
+      if (centrePivot) originWorld = centrePivot;
+    }
     if (vg.dragging && entity) {
       if (vg.dragging.kind === 'move' || vg.dragging.kind === 'move-plane' || vg.dragging.kind === 'move-view') originWorld = vg.dragging.ghost.slice();
       else if (vg.dragging.kind === 'rotate') displayRotation = vg.dragging.ghost.slice();
@@ -3860,6 +3890,28 @@ const SCENE_TABS = ['entities', 'materials', 'settings', 'assets'];
     return best;
   }
 
+  function selectionCentrePivot(scene, primaryId) {
+    if (!scene || !primaryId) return null;
+    const ids = selectedEntityIds().filter((id) => !isEntityLocked(id));
+    if (!ids.includes(primaryId)) ids.push(primaryId);
+    if (ids.length < 2) return null;
+    const sum = [0, 0, 0];
+    let count = 0;
+    for (const id of ids) {
+      const translation = scene.entities?.[id]?.transform?.translation;
+      if (!Array.isArray(translation) || translation.length < 3) continue;
+      let valid = true;
+      for (let index = 0; index < 3; index += 1) {
+        const value = Number(translation[index]);
+        if (!Number.isFinite(value)) { valid = false; break; }
+        sum[index] += value;
+      }
+      if (valid) count += 1;
+    }
+    if (count === 0) return null;
+    return sum.map((value) => Number((value / count).toFixed(4)));
+  }
+
   function beginGizmoDrag(handle, event) {
     const scene = sceneData();
     const cam = viewportCamera(scene);
@@ -3910,7 +3962,8 @@ const SCENE_TABS = ['entities', 'materials', 'settings', 'assets'];
       };
     }).filter(Boolean);
     const primary = targets[targets.length - 1];
-    const origin = primary.originT;
+    const centrePivot = state.gizmoPivotMode === 'center' ? selectionCentrePivot(scene, primaryId) : null;
+    const origin = centrePivot ?? primary.originT;
     const originRotation = primary.originR;
     const originScale = primary.originS;
     const cameraForward = qRotate(cam.rotation, [0, 0, -1]);

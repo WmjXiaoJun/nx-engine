@@ -1,5 +1,9 @@
 # P2-21 Report — Output Log / Jobs drawer: server audit log with level/search filters + runtime counter summary
 
+> **Follow-up:** P2-22 adds centre pivot mode (origin-average multi-selection
+> pivot toggle); all 19 E2Es pass. See `P2_22_CENTRE_PIVOT_MODE_REPORT.md` and
+> RFC 0034.
+
 - Date: 2026-12-20
 - Baseline: P2-20 code `eddf658` / docs `cd0ff95` (Rust 573 / 5 ignored; server
   147; MCP 10; 17 Studio E2Es 301 checks; mock 332; CI run `50614997698` 5/5)
