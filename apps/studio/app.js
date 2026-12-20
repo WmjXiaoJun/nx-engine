@@ -207,6 +207,8 @@ const SCENE_TABS = ['entities', 'materials', 'settings', 'assets'];
     projectDeleteArmed: null,
     keymap: { move: 'w', rotate: 'e', scale: 'r', select: 'q', space: 'x', frame: 'f' },
     sequencer: { clipId: null, trackIndex: 0, keyIndex: null },
+    shotPlayback: null,
+    shotPlayToken: 0,
     logLevel: 'all',
     logQuery: '',
     sceneOpening: null,
@@ -2335,6 +2337,12 @@ const SCENE_TABS = ['entities', 'materials', 'settings', 'assets'];
       && vector(shot.translation) && vector(shot.rotation);
   }
 
+  function shotDuration(shot) {
+    const raw = Number(shot?.duration_s);
+    if (!Number.isFinite(raw)) return CAMERA_SHOT_DEFAULT_DURATION;
+    return Math.min(CAMERA_SHOT_MAX_DURATION, Math.max(CAMERA_SHOT_MIN_DURATION, Math.round(raw * 10) / 10));
+  }
+
   function loadSceneShots() {
     const store = loadShotsStore();
     const list = store.scenes[sceneShotKey()];
@@ -2391,6 +2399,10 @@ const SCENE_TABS = ['entities', 'materials', 'settings', 'assets'];
   }
 
   function recordCameraShot(rawName) {
+    if (state.shotPlayback) {
+      shotError('镜头序列播放中；请先停止再记录新镜头。');
+      return;
+    }
     const active = activeCameraEntity();
     if (!active) {
       shotError('当前场景没有相机实体，无法记录镜头。');
@@ -2418,6 +2430,7 @@ const SCENE_TABS = ['entities', 'materials', 'settings', 'assets'];
       cameraId: active[0],
       translation: tf.translation,
       rotation: tf.rotation,
+      duration_s: CAMERA_SHOT_DEFAULT_DURATION,
       createdAt: new Date().toISOString(),
     };
     shots.push(shot);
@@ -2430,6 +2443,10 @@ const SCENE_TABS = ['entities', 'materials', 'settings', 'assets'];
   }
 
   function deleteCameraShot(id) {
+    if (state.shotPlayback) {
+      shotError('镜头序列播放中；请先停止再删除镜头。');
+      return;
+    }
     const shots = loadSceneShots();
     const shot = shots.find((item) => item.id === id);
     if (!shot) return;
@@ -2442,9 +2459,13 @@ const SCENE_TABS = ['entities', 'materials', 'settings', 'assets'];
     renderSequencer();
   }
 
-  async function jumpCameraShot(id) {
+  async function jumpCameraShot(id, { fromPlayback = false } = {}) {
     if (state.busy) {
       shotError('正在处理上一个请求，请稍候再跳转镜头。');
+      return false;
+    }
+    if (state.shotPlayback && !fromPlayback) {
+      shotError('镜头序列播放中；请先停止或等待完成。');
       return false;
     }
     const shots = loadSceneShots();
@@ -2482,6 +2503,10 @@ const SCENE_TABS = ['entities', 'materials', 'settings', 'assets'];
   }
 
   async function stepCameraShot(delta) {
+    if (state.shotPlayback) {
+      shotError('镜头序列播放中；请先停止。');
+      return;
+    }
     const shots = loadSceneShots();
     if (shots.length === 0) {
       shotError('还没有镜头；先点击「记录当前视角」。');
@@ -2498,16 +2523,82 @@ const SCENE_TABS = ['entities', 'materials', 'settings', 'assets'];
     await jumpCameraShot(shots[next].id);
   }
 
+  function updateCameraShotDuration(id, value) {
+    const shots = loadSceneShots();
+    const shot = shots.find((item) => item.id === id);
+    if (!shot) return;
+    let duration = Number(value);
+    if (!Number.isFinite(duration)) duration = CAMERA_SHOT_DEFAULT_DURATION;
+    duration = Math.min(CAMERA_SHOT_MAX_DURATION, Math.max(CAMERA_SHOT_MIN_DURATION, Math.round(duration * 10) / 10));
+    shot.duration_s = duration;
+    if (!saveSceneShots(shots)) {
+      shotError('无法写入 localStorage（镜头时长未更新）。');
+      return;
+    }
+    appendSystem('info', `镜头「${shot.name}」时长 → ${duration.toFixed(1)} s（仅本机镜头库）`);
+    renderSequencer();
+  }
+
+  function stopCameraShotPlayback() {
+    if (!state.shotPlayback) return;
+    state.shotPlayToken += 1;
+    state.shotPlayback = null;
+    appendSystem('info', '已停止镜头序列播放');
+    renderSequencer();
+  }
+
+  async function playCameraShotSequence() {
+    if (state.shotPlayback) return;
+    const initial = loadSceneShots();
+    if (initial.length === 0) {
+      shotError('还没有镜头；先点击「＋ 记录当前视角」。');
+      return;
+    }
+    const totalDuration = initial.reduce((sum, shot) => sum + shotDuration(shot), 0);
+    const token = ++state.shotPlayToken;
+    state.shotPlayback = { token, index: 0, total: initial.length, currentId: null };
+    shotError('');
+    appendSystem('info', `开始播放镜头序列：${initial.length} 个镜头 · 计划等待 ${totalDuration.toFixed(1)} s（每镜头一次 apply + 渲染，非线性实时）`);
+    renderSequencer();
+    let ok = true;
+    try {
+      for (let index = 0; index < initial.length; index += 1) {
+        if (token !== state.shotPlayToken) break;
+        const shots = loadSceneShots();
+        const shot = shots[index];
+        if (!shot) break;
+        state.shotPlayback = { token, index, total: shots.length, currentId: shot.id };
+        renderSequencer();
+        const jumped = await jumpCameraShot(shot.id, { fromPlayback: true });
+        if (!jumped) { ok = false; break; }
+        if (token !== state.shotPlayToken) break;
+        if (index < shots.length - 1) {
+          await new Promise((resolve) => setTimeout(resolve, Math.round(shotDuration(shot) * 1000)));
+        }
+      }
+    } finally {
+      if (token === state.shotPlayToken) {
+        state.shotPlayback = null;
+        appendSystem(ok ? 'success' : 'error', ok ? '镜头序列播放完成' : '镜头序列播放中止');
+        renderSequencer();
+      }
+    }
+  }
+
   function renderCameraShotsSection() {
     const section = el('section', { class: 'shot-section', 'aria-label': '相机镜头' });
     const shots = loadSceneShots();
     const active = activeCameraEntity();
     const currentTransform = active ? cameraTransformOf(active[1]) : null;
+    const playing = Boolean(state.shotPlayback);
+    const playingId = state.shotPlayback?.currentId ?? null;
+    const playbackShot = playingId ? shots.find((shot) => shot.id === playingId) : null;
+    const playbackIndex = Number.isInteger(state.shotPlayback?.index) ? state.shotPlayback.index : 0;
     section.append(el(
       'div',
       { class: 'shot-head' },
       el('strong', { text: '相机镜头' }),
-      el('span', { class: 'field-note', text: '记录当前活动相机的 translation / rotation；点击镜头或标尺跳转（一次 apply，可 undo）；保存在本机 localStorage，不写入场景/项目。空镜头库只影响本机。' }),
+      el('span', { class: 'field-note', text: '记录当前活动相机的 translation / rotation 与时长；点击镜头或标尺跳转（一次 apply，可 undo）；▶ 按顺序播放镜头序列（每镜头 apply+渲染，按各自时长等待，非线性实时）。保存在本机 localStorage，不写入场景/项目。' }),
     ));
     const nameInput = el('input', {
       type: 'text', id: 'shot-name-input', maxlength: '32', autocomplete: 'off', spellcheck: 'false',
@@ -2516,8 +2607,10 @@ const SCENE_TABS = ['entities', 'materials', 'settings', 'assets'];
     const recordButton = el('button', {
       type: 'button', class: 'btn btn-sm btn-primary', id: 'shot-record',
       title: '把当前活动相机的 translation / rotation 记为镜头（仅 localStorage）',
+      disabled: playing,
       onclick: () => recordCameraShot(nameInput.value),
     }, '＋ 记录当前视角');
+    nameInput.disabled = playing;
     nameInput.addEventListener('keydown', (event) => {
       if (event.key === 'Enter') {
         event.preventDefault();
@@ -2531,14 +2624,35 @@ const SCENE_TABS = ['entities', 'materials', 'settings', 'assets'];
       recordButton,
       el('button', {
         type: 'button', class: 'btn btn-sm btn-ghost', id: 'shot-prev', title: '跳到上一个镜头',
+        disabled: playing,
         onclick: () => void stepCameraShot(-1),
       }, '⏮ 上一镜头'),
       el('button', {
         type: 'button', class: 'btn btn-sm btn-ghost', id: 'shot-next', title: '跳到下一个镜头',
+        disabled: playing,
         onclick: () => void stepCameraShot(1),
       }, '下一镜头 ⏭'),
+      el('button', {
+        type: 'button', class: 'btn btn-sm btn-ghost', id: 'shot-play',
+        title: '按顺序播放全部镜头：每个镜头一次 apply+渲染，再等待该镜头时长',
+        disabled: playing,
+        onclick: () => void playCameraShotSequence(),
+      }, '▶ 播放镜头序列'),
+      el('button', {
+        type: 'button', class: 'btn btn-sm btn-ghost', id: 'shot-stop',
+        title: '停止镜头序列播放（当前已发起的 apply 不会被取消）',
+        disabled: !playing,
+        onclick: () => stopCameraShotPlayback(),
+      }, '⏹ 停止'),
     ));
     section.append(el('p', { class: 'scene-error', id: 'shot-error', hidden: true }));
+    if (playing) {
+      const label = playbackShot ? `「${playbackShot.name}」` : '';
+      section.append(el('p', {
+        class: 'field-note shot-play-state', id: 'shot-play-state', role: 'status',
+        text: `● 播放中：镜头 ${playbackIndex + 1}/${state.shotPlayback.total} ${label} · 下一个镜头前等待 ${playbackShot ? shotDuration(playbackShot).toFixed(1) : '—'} s（每镜头 apply+渲染，非线性实时）`,
+      }));
+    }
     if (shots.length === 0) {
       section.append(el('p', { class: 'field-note', id: 'shot-empty', text: '还没有镜头。调整好相机视角后点击「记录当前视角」；镜头只存在本机浏览器 localStorage（nx.studio.shots.v1）。' }));
       return section;
@@ -2546,27 +2660,32 @@ const SCENE_TABS = ['entities', 'materials', 'settings', 'assets'];
     const strip = el('div', { class: 'shot-strip', 'aria-label': '镜头时间线' });
     shots.forEach((shot, index) => {
       const isCurrent = cameraShotMatchesCurrent(shot, active, currentTransform);
+      const isPlaying = playing && playingId === shot.id;
       strip.append(el(
         'div',
         { class: 'shot-strip-cell' },
         el('button', {
-          type: 'button', class: `shot-marker${isCurrent ? ' is-current' : ''}`, 'data-shot-id': shot.id,
-          title: `镜头 ${index + 1}：${shot.name} · ${shot.cameraId} · pos [${shot.translation.map((value) => Number(value).toFixed(2)).join(', ')}] · 点击跳转`,
+          type: 'button', class: `shot-marker${isCurrent ? ' is-current' : ''}${isPlaying ? ' is-playing' : ''}`, 'data-shot-id': shot.id,
+          disabled: playing,
+          title: `镜头 ${index + 1}：${shot.name} · ${shot.cameraId} · ${shotDuration(shot).toFixed(1)} s · pos [${shot.translation.map((value) => Number(value).toFixed(2)).join(', ')}] · 点击跳转`,
           'aria-label': `镜头 ${index + 1} ${shot.name}`,
           onclick: () => void jumpCameraShot(shot.id),
         }, el('span', { class: 'mono', text: String(index + 1) })),
         el('span', { class: 'shot-strip-name', text: shot.name }),
+        el('span', { class: 'shot-strip-duration mono', text: `${shotDuration(shot).toFixed(1)} s` }),
       ));
     });
     section.append(strip);
     const list = el('div', { class: 'shot-list' });
     shots.forEach((shot, index) => {
       const isCurrent = cameraShotMatchesCurrent(shot, active, currentTransform);
+      const isPlaying = playing && playingId === shot.id;
       list.append(el(
         'div',
-        { class: `shot-item${isCurrent ? ' is-current' : ''}`, 'data-shot-id': shot.id },
+        { class: `shot-item${isCurrent ? ' is-current' : ''}${isPlaying ? ' is-playing' : ''}`, 'data-shot-id': shot.id },
         el('button', {
           type: 'button', class: 'shot-jump', 'data-shot-id': shot.id,
+          disabled: playing,
           title: `跳转到镜头「${shot.name}」（${shot.cameraId}）`,
           onclick: () => void jumpCameraShot(shot.id),
         },
@@ -2574,8 +2693,23 @@ const SCENE_TABS = ['entities', 'materials', 'settings', 'assets'];
           el('span', { class: 'mono', text: `${shot.cameraId} · pos [${shot.translation.map((value) => Number(value).toFixed(2)).join(', ')}] · rot [${shot.rotation.map((value) => Number(value).toFixed(1)).join(', ')}]` }),
         ),
         isCurrent ? el('span', { class: 'chip chip-soft mono', text: 'CURRENT' }) : null,
+        isPlaying ? el('span', { class: 'chip chip-soft mono', text: 'PLAYING' }) : null,
+        el(
+          'label',
+          { class: 'shot-duration-wrap', title: '播放镜头序列时，该镜头渲染完成后等待的秒数（0.2–20）' },
+          el('span', { class: 'field-note', text: '时长' }),
+          el('input', {
+            type: 'number', class: 'shot-duration', 'data-shot-id': shot.id,
+            min: String(CAMERA_SHOT_MIN_DURATION), max: String(CAMERA_SHOT_MAX_DURATION), step: '0.1',
+            value: shotDuration(shot).toFixed(1), disabled: playing,
+            'aria-label': `镜头 ${index + 1} 时长（秒）`,
+            onchange: (event) => updateCameraShotDuration(shot.id, Number(event.currentTarget.value)),
+          }),
+          el('span', { class: 'field-note', text: 's' }),
+        ),
         el('button', {
           type: 'button', class: 'btn btn-xs btn-ghost shot-delete', 'data-shot-id': shot.id,
+          disabled: playing,
           title: `删除镜头「${shot.name}」（仅本机镜头库，不动场景）`,
           onclick: () => deleteCameraShot(shot.id),
         }, '删除'),
@@ -3278,6 +3412,9 @@ const SCENE_TABS = ['entities', 'materials', 'settings', 'assets'];
   // P2-20 camera shot bookmarks: per-scene, browser-profile localStorage only.
   const SHOTS_STORAGE_KEY = 'nx.studio.shots.v1';
   const CAMERA_SHOT_LIMIT = 24;
+  const CAMERA_SHOT_DEFAULT_DURATION = 1.5;
+  const CAMERA_SHOT_MIN_DURATION = 0.2;
+  const CAMERA_SHOT_MAX_DURATION = 20;
   const DEFAULT_KEYMAP = Object.freeze({ move: 'w', rotate: 'e', scale: 'r', select: 'q', space: 'x', frame: 'f' });
   const KEYMAP_ACTIONS = [
     { key: 'move', label: '移动工具' },

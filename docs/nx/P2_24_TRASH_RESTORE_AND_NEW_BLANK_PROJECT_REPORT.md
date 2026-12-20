@@ -1,5 +1,9 @@
 # P2-24 Report — Project trash/restore + new blank project (camera/sun/ground template, rev 0)
 
+> **Follow-up:** P2-25 adds camera shot durations + ▶ sequence playback / ⏹ stop
+> (localStorage-only); all 22 E2Es pass. See
+> `P2_25_CAMERA_SHOT_TIMELINE_DURATIONS_PLAYBACK_REPORT.md` and RFC 0037.
+
 - Date: 2026-12-20
 - Baseline: P2-23 code `3495cce` / docs `fb1398e` (Rust 573 / 5 ignored; server
   147; MCP 10; 20 Studio E2Es 340 checks; mock 332; CI run `50620030964` 5/5)
