@@ -8,7 +8,7 @@
   NX 已有 SceneStore 事务/图像 diff/Studio/严格 schema 等很好的底座，接下来要补齐 **Agent 接口层、资产浏览器、
   交互式 viewport/sequencer、项目与工作区、质量/性能反馈**。
 
-> **实施状态（2026-12-20，P2-3 → P2-16）**：P0-A `nx-mcp` 已落地（**20 tools**，真实后端
+> **实施状态（2026-12-20，P2-3 → P2-17）**：P0-A `nx-mcp` 已落地（**20 tools**，真实后端
 > smoke 33/33）；P0-B 泵房旗舰已落地并追加 `settings.cinematic`（SSR/SSAO/程序化 IBL/
 > 体积雾/DOF/色散/暗角）、`scene.overlays` 动态 HUD 文字和 `Material.alpha_mode`；
 > P0-C 资产浏览器首版已落地（`/api/assets` + `/api/asset-file` + Studio `资产` 页签，
@@ -67,6 +67,9 @@
 > revision/历史/label），`GET /api/projects` 列表（标题/计数/字节/当前标记），打开项目=新会话
 > （rev 0、历史/预览清空、重新初始渲染）；严格项目名校验。projects E2E **15/15**，Rust **572**
 > （server 146）。
+> **P2-17 编辑器偏好**：Edit→编辑器偏好设置 / Ctrl+, 弹窗；吸附默认值 + 分项开关、6 个可重映射快捷键
+> （move/rotate/scale/select/space/frame，a–z 唯一校验），表单恢复默认，localStorage
+> `nx.studio.prefs.v1` 持久化；工具条标题/视口提示跟随键位；旧键失效。prefs E2E **17/17**。
 > **仍未做**：真正的实时渲染循环/逐帧 60 fps 视口与帧流式传输
 > （当前 tick 只推进模拟/遥测，不逐帧出图；编辑器视口仍是 PNG）、套索/替换式框选、层级/父子、
 > 中心枢轴、移动中心环、vertex/edge 吸附与法线对齐（当前 SURFACE 为 AABB 命中、枢轴贴点无 resting offset）、
@@ -75,7 +78,7 @@
 > 圆环远半遮挡、分项吸附值菜单（当前 Shift+点击循环）、
 > 锁定持久化/删除保护、子网格拾取、sequencer、workspace/projects、
 > jobs/evidence、真实外部数据源、authored HDRI 等（P1/P2）；Talos 的 Preferences/
-> 快捷键/Jobs/Output Log/实时视口仍是差距；项目系统目前仅另存为/列表/打开（无删除/重命名/
+> 快捷键（仅 6 个可映射，固定 Ctrl 键不可改）/Jobs/Output Log/实时视口仍是差距；项目系统目前仅另存为/列表/打开（无删除/重命名/
 > autosave/未保存守卫/项目内资产/缩略图/空白新场景）。详见
 > `docs/nx/P2_4_PHOTO_CINEMATIC_AND_ASSET_BROWSER_REPORT.md`、
 > `docs/nx/P2_5_RUNTIME_CLOCK_AND_PLAY_QUERY_REPORT.md`、
@@ -89,7 +92,8 @@
 > `docs/nx/P2_13_VIEWPORT_CAMERA_NAVIGATION_REPORT.md`、
 > `docs/nx/P2_14_ALT_DUPLICATE_GROUP_OPS_MOVE_VIEW_RING_REPORT.md`、
 > `docs/nx/P2_15_SURFACE_SNAPPING_RING_FADE_REPORT.md`、
-> `docs/nx/P2_16_WORKSPACE_PROJECTS_SAVE_OPEN_REPORT.md`、RFC 0015–0028。
+> `docs/nx/P2_16_WORKSPACE_PROJECTS_SAVE_OPEN_REPORT.md`、
+> `docs/nx/P2_17_EDITOR_PREFERENCES_REMAP_SHORTCUTS_REPORT.md`、RFC 0015–0029。
 
 ## 1. 资料来源与阅读范围
 

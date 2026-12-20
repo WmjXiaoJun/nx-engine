@@ -1,5 +1,9 @@
 # P2-16 Report — Workspace projects: Save As, project list, open project into a fresh session
 
+> **Follow-up:** P2-17 adds Editor Preferences (snap defaults, six remappable
+> shortcuts, localStorage); all regressions pass. See
+> `P2_17_EDITOR_PREFERENCES_REMAP_SHORTCUTS_REPORT.md` and RFC 0029.
+
 - Date: 2026-12-20
 - Baseline: P2-15 code `0ad7959` / docs `bce4324` (Rust 571 / 5 ignored; server
   145; MCP 10; surface/ring-fade E2E 12/12; alt/group 13/13; camera 14/14;

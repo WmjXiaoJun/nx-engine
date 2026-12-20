@@ -71,6 +71,14 @@ const SCENE_TABS = ['entities', 'materials', 'settings', 'assets'];
     projectNameInput: $('#project-name-input'),
     projectSaveBtn: $('#project-save-btn'),
     projectSaveStatus: $('#project-save-status'),
+    prefsModal: $('#prefs-modal'),
+    prefsModalClose: $('#prefs-modal-close'),
+    prefsError: $('#prefs-error'),
+    prefsForm: $('#prefs-form'),
+    prefsKeymap: $('#prefs-keymap'),
+    prefsResetBtn: $('#prefs-reset'),
+    prefsCancelBtn: $('#prefs-cancel'),
+    prefsSaveBtn: $('#prefs-save'),
     drawer: $('#drawer'),
     drawerToggle: $('#drawer-toggle'),
     drawerResizer: $('#drawer-resizer'),
@@ -181,6 +189,7 @@ const SCENE_TABS = ['entities', 'materials', 'settings', 'assets'];
     startCardForced: false,
     scenesCache: null,
     projectsCache: null,
+    keymap: { move: 'w', rotate: 'e', scale: 'r', select: 'q', space: 'x', frame: 'f' },
     sceneOpening: null,
     busy: null, // null | 'prompt' | 'apply' | 'edit' | 'undo' | 'redo' | 'restore' | 'checkpoint' | 'model' | 'refresh'
     pending: null, // { promptText, batch, preview, receivedAt, ... }
@@ -1086,10 +1095,13 @@ const SCENE_TABS = ['entities', 'materials', 'settings', 'assets'];
   }
 
   function syncGizmoToolbar() {
+    const toolTitles = { select: '选择工具', move: '移动工具', rotate: '旋转工具', scale: '缩放工具' };
     for (const button of els.gizmoToolButtons) {
       const active = button.dataset.gizmoTool === state.gizmoTool;
       button.classList.toggle('is-active', active);
       button.setAttribute('aria-pressed', String(active));
+      const action = button.dataset.gizmoTool;
+      button.title = `${toolTitles[action] ?? action}（${keyHint(action)}）`;
     }
     if (els.gizmoSpaceBtn) {
       els.gizmoSpaceBtn.textContent = state.gizmoSpace === 'world' ? '世界' : '局部';
@@ -1098,6 +1110,7 @@ const SCENE_TABS = ['entities', 'materials', 'settings', 'assets'];
       els.gizmoSpaceBtn.title = state.gizmoSpace === 'world'
         ? '当前：世界空间；点击切到局部（X）；缩放始终用局部轴'
         : '当前：局部空间；点击切到世界（X）；缩放始终用局部轴';
+      els.gizmoSpaceBtn.title = els.gizmoSpaceBtn.title.replace(/[（(]X[）)]/g, `（${keyHint('space')}）`);
     }
   if (els.gizmoSnapToggle) {
     els.gizmoSnapToggle.textContent = state.gizmoSnap ? '吸附 ON' : '吸附 OFF';
@@ -1139,6 +1152,7 @@ const SCENE_TABS = ['entities', 'materials', 'settings', 'assets'];
 
   function toggleGizmoSnap() {
     state.gizmoSnap = !state.gizmoSnap;
+    savePrefs();
     syncGizmoToolbar();
     updateViewportInteraction();
   }
@@ -1146,6 +1160,7 @@ const SCENE_TABS = ['entities', 'materials', 'settings', 'assets'];
   function toggleSnapMode(type) {
     if (!['grid', 'angle', 'scale', 'surface'].includes(type)) return;
     state.gizmoSnapModes[type] = state.gizmoSnapModes?.[type] === false;
+    savePrefs();
     syncGizmoToolbar();
     updateViewportInteraction();
   }
@@ -1161,6 +1176,7 @@ const SCENE_TABS = ['entities', 'materials', 'settings', 'assets'];
       const index = GIZMO_SNAP_SCALE_STEPS.indexOf(GIZMO_SCALE_SNAP);
       GIZMO_SCALE_SNAP = GIZMO_SNAP_SCALE_STEPS[(index + 1) % GIZMO_SNAP_SCALE_STEPS.length] ?? 0.25;
     }
+    savePrefs();
     syncGizmoToolbar();
     updateViewportInteraction();
   }
@@ -1185,15 +1201,16 @@ const SCENE_TABS = ['entities', 'materials', 'settings', 'assets'];
       const tag = target?.tagName?.toLowerCase?.() ?? '';
       if (tag === 'input' || tag === 'textarea' || tag === 'select' || target?.isContentEditable) return;
       const key = String(event.key || '').toLowerCase();
-      if (key === 'w') setGizmoTool('move');
-      else if (key === 'e') setGizmoTool('rotate');
-  else if (key === 'r') setGizmoTool('scale');
-  else if (key === 'q') setGizmoTool('select');
-  else if (key === 'x') toggleGizmoSpace();
-  else if (key === 'f') {
-    event.preventDefault();
-    frameSelectedEntity();
-  }
+      const action = KEYMAP_ACTIONS.find((entry) => state.keymap?.[entry.key] === key)?.key ?? null;
+      if (action === 'move') setGizmoTool('move');
+      else if (action === 'rotate') setGizmoTool('rotate');
+      else if (action === 'scale') setGizmoTool('scale');
+      else if (action === 'select') setGizmoTool('select');
+      else if (action === 'space') toggleGizmoSpace();
+      else if (action === 'frame') {
+        event.preventDefault();
+        frameSelectedEntity();
+      }
     });
   }
 
@@ -1294,6 +1311,7 @@ const SCENE_TABS = ['entities', 'materials', 'settings', 'assets'];
         { label: '全选可见实体', hint: 'Ctrl+A', action: 'selectAll' },
         { label: '复制选中实体', hint: 'Ctrl+D', action: 'duplicate' },
         { label: '删除选中实体', action: 'delete' },
+        { label: '编辑器偏好设置…', hint: 'Ctrl+,', action: 'prefs' },
       ],
       view: [
         { label: '聚焦选中实体', hint: 'F', action: 'frameSelected' },
@@ -1367,6 +1385,7 @@ const SCENE_TABS = ['entities', 'materials', 'settings', 'assets'];
     else if (action === 'assets') setSceneTab('assets');
     else if (action === 'selectAll') selectAllEntities();
     else if (action === 'frameSelected') frameSelectedEntity();
+    else if (action === 'prefs') void openPrefsModal();
     else if (action === 'focusPrompt') {
       setDrawerTab('prompt');
       els.promptInput?.focus();
@@ -1679,6 +1698,217 @@ const SCENE_TABS = ['entities', 'materials', 'settings', 'assets'];
     });
   }
 
+  // ── P2-17 editor preferences (localStorage; keymap + snap defaults) ────────
+
+  function defaultKeymap() {
+    return { ...DEFAULT_KEYMAP };
+  }
+
+  function loadPrefs() {
+    let raw = null;
+    try {
+      raw = JSON.parse(window.localStorage?.getItem(PREFS_STORAGE_KEY) || 'null');
+    } catch {
+      raw = null;
+    }
+    if (!isPlainObject(raw)) {
+      state.keymap = defaultKeymap();
+      return;
+    }
+    const modes = isPlainObject(raw.snapModes) ? raw.snapModes : {};
+    state.gizmoSnapModes = {
+      grid: modes.grid !== false,
+      angle: modes.angle !== false,
+      scale: modes.scale !== false,
+      surface: modes.surface === true,
+    };
+    if (GIZMO_SNAP_GRID_STEPS.includes(Number(raw.grid))) GIZMO_SNAP_M = Number(raw.grid);
+    if (GIZMO_SNAP_ANGLE_STEPS.includes(Number(raw.angle))) GIZMO_ANGLE_SNAP_DEG = Number(raw.angle);
+    if (GIZMO_SNAP_SCALE_STEPS.includes(Number(raw.scale))) GIZMO_SCALE_SNAP = Number(raw.scale);
+    const source = isPlainObject(raw.keymap) ? raw.keymap : {};
+    const candidate = {};
+    const used = new Set();
+    let valid = true;
+    for (const { key } of KEYMAP_ACTIONS) {
+      const letter = String(source[key] ?? '').toLowerCase();
+      if (!/^[a-z]$/.test(letter) || used.has(letter)) {
+        valid = false;
+        break;
+      }
+      candidate[key] = letter;
+      used.add(letter);
+    }
+    state.keymap = valid ? candidate : defaultKeymap();
+  }
+
+  function savePrefs() {
+    try {
+      window.localStorage?.setItem(PREFS_STORAGE_KEY, JSON.stringify({
+        version: 1,
+        snapModes: { ...state.gizmoSnapModes },
+        grid: GIZMO_SNAP_M,
+        angle: GIZMO_ANGLE_SNAP_DEG,
+        scale: GIZMO_SCALE_SNAP,
+        keymap: { ...state.keymap },
+      }));
+      return true;
+    } catch {
+      return false;
+    }
+  }
+
+  function keyHint(action) {
+    return String(state.keymap?.[action] ?? DEFAULT_KEYMAP[action] ?? '').toUpperCase();
+  }
+
+  function prefsError(message) {
+    if (!els.prefsError) return;
+    els.prefsError.hidden = !message;
+    els.prefsError.textContent = message || '';
+  }
+
+  function fillPrefsValueSelect(select, steps, value, suffix) {
+    if (!select) return;
+    select.replaceChildren();
+    for (const step of steps) {
+      select.append(el('option', { value: String(step), text: `${step}${suffix}` }));
+    }
+    select.value = String(value);
+  }
+
+  function fillPrefsForm() {
+    const check = (id, checked) => {
+      const node = document.querySelector(id);
+      if (node) node.checked = checked;
+    };
+    check('#prefs-snap-grid', state.gizmoSnapModes?.grid !== false);
+    check('#prefs-snap-angle', state.gizmoSnapModes?.angle !== false);
+    check('#prefs-snap-scale', state.gizmoSnapModes?.scale !== false);
+    check('#prefs-snap-surface', state.gizmoSnapModes?.surface === true);
+    fillPrefsValueSelect(document.querySelector('#prefs-snap-grid-value'), GIZMO_SNAP_GRID_STEPS, GIZMO_SNAP_M, ' m');
+    fillPrefsValueSelect(document.querySelector('#prefs-snap-angle-value'), GIZMO_SNAP_ANGLE_STEPS, GIZMO_ANGLE_SNAP_DEG, '°');
+    fillPrefsValueSelect(document.querySelector('#prefs-snap-scale-value'), GIZMO_SNAP_SCALE_STEPS, GIZMO_SCALE_SNAP, '×');
+    if (els.prefsKeymap) {
+      els.prefsKeymap.replaceChildren();
+      for (const action of KEYMAP_ACTIONS) {
+        const select = el('select', { id: `prefs-key-${action.key}`, 'data-prefs-key': action.key, 'aria-label': action.label });
+        for (const letter of KEYMAP_ALPHABET) {
+          select.append(el('option', { value: letter, text: letter.toUpperCase() }));
+        }
+        select.value = state.keymap?.[action.key] ?? DEFAULT_KEYMAP[action.key];
+        els.prefsKeymap.append(el('label', {}, el('span', { text: action.label }), select));
+      }
+    }
+  }
+
+  function collectPrefsForm() {
+    const snapModes = {
+      grid: Boolean(document.querySelector('#prefs-snap-grid')?.checked),
+      angle: Boolean(document.querySelector('#prefs-snap-angle')?.checked),
+      scale: Boolean(document.querySelector('#prefs-snap-scale')?.checked),
+      surface: Boolean(document.querySelector('#prefs-snap-surface')?.checked),
+    };
+    const grid = Number(document.querySelector('#prefs-snap-grid-value')?.value);
+    const angle = Number(document.querySelector('#prefs-snap-angle-value')?.value);
+    const scale = Number(document.querySelector('#prefs-snap-scale-value')?.value);
+    if (!GIZMO_SNAP_GRID_STEPS.includes(grid)) throw new Error('网格步长不在允许值内');
+    if (!GIZMO_SNAP_ANGLE_STEPS.includes(angle)) throw new Error('角度步长不在允许值内');
+    if (!GIZMO_SNAP_SCALE_STEPS.includes(scale)) throw new Error('缩放步长不在允许值内');
+    const keymap = {};
+    const used = new Map();
+    for (const action of KEYMAP_ACTIONS) {
+      const node = document.querySelector(`#prefs-key-${action.key}`);
+      const letter = String(node?.value ?? '').toLowerCase();
+      if (!/^[a-z]$/.test(letter)) throw new Error(`「${action.label}」的快捷键必须是单个字母 a–z`);
+      if (used.has(letter)) throw new Error(`快捷键不能重复：「${action.label}」与「${used.get(letter)}」都用了 ${letter.toUpperCase()}`);
+      keymap[action.key] = letter;
+      used.set(letter, action.label);
+    }
+    return { snapModes, grid, angle, scale, keymap };
+  }
+
+  async function openPrefsModal() {
+    if (!els.prefsModal || state.sceneOpening) return;
+    closeMenus();
+    if (els.sceneModal && !els.sceneModal.hidden) els.sceneModal.hidden = true;
+    if (els.projectModal && !els.projectModal.hidden) els.projectModal.hidden = true;
+    prefsError('');
+    fillPrefsForm();
+    els.prefsModal.hidden = false;
+    document.body.classList.add('modal-open');
+  }
+
+  function closePrefsModal() {
+    if (!els.prefsModal || state.sceneOpening) return;
+    els.prefsModal.hidden = true;
+    prefsError('');
+    if (els.sceneModal?.hidden !== false && els.projectModal?.hidden !== false) {
+      document.body.classList.remove('modal-open');
+    }
+  }
+
+  function resetPrefsForm() {
+    for (const [id, checked] of [['#prefs-snap-grid', true], ['#prefs-snap-angle', true], ['#prefs-snap-scale', true], ['#prefs-snap-surface', false]]) {
+      const node = document.querySelector(id);
+      if (node) node.checked = checked;
+    }
+    const setValue = (id, value) => { const node = document.querySelector(id); if (node) node.value = String(value); };
+    setValue('#prefs-snap-grid-value', 0.1);
+    setValue('#prefs-snap-angle-value', 10);
+    setValue('#prefs-snap-scale-value', 0.25);
+    for (const action of KEYMAP_ACTIONS) {
+      const node = document.querySelector(`#prefs-key-${action.key}`);
+      if (node) node.value = DEFAULT_KEYMAP[action.key];
+    }
+    prefsError('');
+  }
+
+  function savePrefsFromForm() {
+    let prefs;
+    try {
+      prefs = collectPrefsForm();
+    } catch (error) {
+      prefsError(String(error?.message || error));
+      return;
+    }
+    state.gizmoSnapModes = { ...prefs.snapModes };
+    GIZMO_SNAP_M = prefs.grid;
+    GIZMO_ANGLE_SNAP_DEG = prefs.angle;
+    GIZMO_SCALE_SNAP = prefs.scale;
+    state.keymap = { ...prefs.keymap };
+    const persisted = savePrefs();
+    closePrefsModal();
+    syncGizmoToolbar();
+    updateViewportInteraction();
+    appendSystem(
+      'success',
+      `已保存编辑器偏好：GRID ${GIZMO_SNAP_M}m · ANGLE ${GIZMO_ANGLE_SNAP_DEG}° · SCALE ${GIZMO_SCALE_SNAP}× · SURFACE ${prefs.snapModes.surface ? 'ON' : 'OFF'} · 快捷键 ${keyHint('move')}/${keyHint('rotate')}/${keyHint('scale')}/${keyHint('select')} · ${persisted ? '已写入 localStorage（不写场景）' : '⚠ localStorage 写入失败（仅本次会话）'}`,
+    );
+  }
+
+  function bindPrefsModal() {
+    els.prefsModalClose?.addEventListener('click', closePrefsModal);
+    els.prefsModal?.addEventListener('click', (event) => {
+      if (event.target === els.prefsModal) closePrefsModal();
+    });
+    els.prefsForm?.addEventListener('submit', (event) => {
+      event.preventDefault();
+      savePrefsFromForm();
+    });
+    els.prefsResetBtn?.addEventListener('click', resetPrefsForm);
+    els.prefsCancelBtn?.addEventListener('click', closePrefsModal);
+    window.addEventListener('keydown', (event) => {
+      if (event.key === 'Escape' && els.prefsModal && !els.prefsModal.hidden) {
+        event.preventDefault();
+        closePrefsModal();
+      }
+      if ((event.ctrlKey || event.metaKey) && !event.altKey && event.key === ',') {
+        event.preventDefault();
+        if (els.prefsModal?.hidden !== false) void openPrefsModal();
+      }
+    });
+  }
+
   function bindMenus() {
     for (const button of els.menuButtons) {
       button.addEventListener('click', (event) => {
@@ -1960,6 +2190,18 @@ const SCENE_TABS = ['entities', 'materials', 'settings', 'assets'];
   const GIZMO_SNAP_GRID_STEPS = [0.01, 0.05, 0.1, 0.5, 1, 5, 10, 50, 100];
   const GIZMO_SNAP_ANGLE_STEPS = [1, 5, 10, 15, 30, 45, 90];
   const GIZMO_SNAP_SCALE_STEPS = [0.05, 0.1, 0.25, 0.5, 1];
+  // P2-17 preferences (localStorage only; never written to the scene/project).
+  const PREFS_STORAGE_KEY = 'nx.studio.prefs.v1';
+  const DEFAULT_KEYMAP = Object.freeze({ move: 'w', rotate: 'e', scale: 'r', select: 'q', space: 'x', frame: 'f' });
+  const KEYMAP_ACTIONS = [
+    { key: 'move', label: '移动工具' },
+    { key: 'rotate', label: '旋转工具' },
+    { key: 'scale', label: '缩放工具' },
+    { key: 'select', label: '选择工具' },
+    { key: 'space', label: '世界 ⇄ 局部空间' },
+    { key: 'frame', label: '聚焦选中实体' },
+  ];
+  const KEYMAP_ALPHABET = 'abcdefghijklmnopqrstuvwxyz'.split('');
   const GIZMO_COLORS = { x: '#ff6f6f', y: '#86e894', z: '#72aeff' };
   const GIZMO_AXES = { x: [1, 0, 0], y: [0, 1, 0], z: [0, 0, 1] };
   const GIZMO_AXIS_INDEX = { x: 0, y: 1, z: 2 };
@@ -2562,7 +2804,7 @@ const SCENE_TABS = ['entities', 'materials', 'settings', 'assets'];
       if (isEntityLocked(id)) {
         hint.textContent = `🔒 已锁定 ${id} · 点击 Outliner 锁图标解锁 · 不可变换`;
       } else if (tool === 'select') {
-        hint.textContent = '选择工具（Q）· W/E/R 变换 · MMB 环绕 / Shift+MMB 平移 / 滚轮推拉 · F 聚焦';
+        hint.textContent = `选择工具（${keyHint('select')}）· ${keyHint('move')}/${keyHint('rotate')}/${keyHint('scale')} 变换 · MMB 环绕 / Shift+MMB 平移 / 滚轮推拉 · ${keyHint('frame')} 聚焦`;
       } else if (tool === 'move') {
         hint.textContent = `移动 · ${state.gizmoSpace === 'world' ? '世界' : '局部'}轴 · 0.1 m 吸附 · Shift/Ctrl 多选 · Esc 取消`;
       } else if (tool === 'rotate') {
@@ -2571,7 +2813,7 @@ const SCENE_TABS = ['entities', 'materials', 'settings', 'assets'];
         hint.textContent = `缩放 · 局部轴（始终）· ${GIZMO_SCALE_SNAP}× 吸附 · 拖动方柄 · Esc 取消`;
       }
     } else {
-      hint.textContent = '单击模型选择实体 · Shift/Ctrl 多选 · W 移动 · E 旋转 · R 缩放';
+      hint.textContent = `单击模型选择实体 · Shift/Ctrl 多选 · ${keyHint('move')} 移动 · ${keyHint('rotate')} 旋转 · ${keyHint('scale')} 缩放`;
     }
     if (state.viewportGizmo.cameraDrag) {
       hint.textContent = state.viewportGizmo.cameraDrag.hint || '相机导航 · 松手后重渲染（PNG 视口，非实时）';
@@ -8692,6 +8934,7 @@ const SCENE_TABS = ['entities', 'materials', 'settings', 'assets'];
   }
 
   function init() {
+    loadPrefs();
     if (!els.app) return;
     els.sendIcon.innerHTML = ICONS.send;
     bindEvents();
@@ -8707,6 +8950,7 @@ const SCENE_TABS = ['entities', 'materials', 'settings', 'assets'];
     bindDrawer();
     bindSceneModal();
     bindProjectModal();
+    bindPrefsModal();
     bindGizmoToolbar();
     setInterval(() => {
       if (!document.hidden) void refreshSimQuiet();

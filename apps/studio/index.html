@@ -466,6 +466,47 @@
           </div>
         </div>
       </div>
+
+      <div class="scene-modal" id="prefs-modal" role="dialog" aria-modal="true" aria-labelledby="prefs-modal-title" hidden>
+        <div class="scene-modal-card prefs-card">
+          <header class="scene-modal-head">
+            <div>
+              <span class="eyebrow mono">EDITOR · PREFERENCES</span>
+              <h2 id="prefs-modal-title">编辑器偏好设置</h2>
+            </div>
+            <button type="button" class="scene-modal-close" id="prefs-modal-close" aria-label="关闭偏好设置对话框">×</button>
+          </header>
+          <p class="scene-modal-note">偏好保存在本机浏览器 <code>localStorage</code>（<code>nx.studio.prefs.v1</code>），不会写入场景 / 项目。快捷键为单个字母 a–z，互不重复；工具条与视口底部提示会立即使用新键位（快速上手卡片仍显示默认键位）。</p>
+          <p class="scene-modal-error" id="prefs-error" hidden></p>
+          <form id="prefs-form">
+            <fieldset class="prefs-section">
+              <legend>吸附默认值（总开关「吸附」仍在工具条）</legend>
+              <div class="prefs-grid">
+                <label class="prefs-check"><input type="checkbox" id="prefs-snap-grid"> 网格 GRID</label>
+                <select id="prefs-snap-grid-value" aria-label="网格步长"></select>
+                <label class="prefs-check"><input type="checkbox" id="prefs-snap-angle"> 角度 ANGLE</label>
+                <select id="prefs-snap-angle-value" aria-label="角度步长"></select>
+                <label class="prefs-check"><input type="checkbox" id="prefs-snap-scale"> 缩放 SCALE</label>
+                <select id="prefs-snap-scale-value" aria-label="缩放步长"></select>
+                <label class="prefs-check"><input type="checkbox" id="prefs-snap-surface"> 表面 SURFACE</label>
+                <span class="field-note">默认关闭；移动时枢轴贴到 /api/pick 表面命中点（AABB）</span>
+              </div>
+              <p class="field-note">拖动时按住 Ctrl 反转当前类型的吸附；设置「吸附 OFF」时全部关闭。</p>
+            </fieldset>
+            <fieldset class="prefs-section">
+              <legend>快捷键（工具 / 世界·局部 / 聚焦）</legend>
+              <div class="prefs-keymap" id="prefs-keymap"></div>
+              <p class="field-note">Ctrl+A 全选、Ctrl+D 复制、Delete 删除、Ctrl+O 场景、Ctrl+, 打开本对话框、Esc 取消为固定快捷键。</p>
+            </fieldset>
+            <div class="prefs-actions">
+              <button type="button" class="btn btn-sm btn-ghost" id="prefs-reset">表单恢复默认</button>
+              <span class="prefs-spacer"></span>
+              <button type="button" class="btn btn-sm btn-ghost" id="prefs-cancel">取消</button>
+              <button type="submit" class="btn btn-sm btn-primary" id="prefs-save">保存偏好</button>
+            </div>
+          </form>
+        </div>
+      </div>
     </div>
   </body>
 </html>

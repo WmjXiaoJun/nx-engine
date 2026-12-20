@@ -5868,3 +5868,70 @@ body.modal-open {
   font-size: 12px;
   grid-column: 1 / -1;
 }
+
+/* P2-17 editor preferences modal */
+.prefs-card {
+  max-width: 720px;
+}
+.prefs-section {
+  border: 1px solid #383838;
+  border-radius: 6px;
+  padding: 10px 12px 12px;
+  margin: 0 0 12px;
+  min-width: 0;
+}
+.prefs-section legend {
+  padding: 0 6px;
+  color: #9e9e9e;
+  font-size: 11px;
+}
+.prefs-grid {
+  display: grid;
+  grid-template-columns: 140px minmax(140px, 1fr) 140px minmax(140px, 1fr);
+  gap: 8px 12px;
+  align-items: center;
+}
+.prefs-check {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 12px;
+  color: #dcdcdc;
+}
+.prefs-grid select,
+.prefs-keymap select {
+  height: 28px;
+  border: 1px solid #3c3c3c;
+  border-radius: 4px;
+  background: #1e1e1e;
+  color: #dcdcdc;
+  padding: 0 6px;
+  font: inherit;
+}
+.prefs-keymap {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px 16px;
+}
+.prefs-keymap label {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  color: #c9c9c9;
+  font-size: 12px;
+}
+.prefs-keymap select {
+  width: 64px;
+  text-align: center;
+  font-family: ui-monospace, SFMono-Regular, Consolas, monospace;
+}
+.prefs-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-top: 4px;
+}
+.prefs-spacer {
+  flex: 1;
+}
