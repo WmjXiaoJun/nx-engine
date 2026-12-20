@@ -44,6 +44,7 @@ const MIME = {
   '.mjs': 'text/javascript; charset=utf-8',
   '.json': 'application/json; charset=utf-8',
   '.png': 'image/png',
+  '.mp4': 'video/mp4',
   '.md': 'text/markdown; charset=utf-8',
   '.svg': 'image/svg+xml',
 };
@@ -176,7 +177,10 @@ const shot = async (cdp, name, full = false) => {
   if (full) {
     const metrics = await cdp.send('Page.getLayoutMetrics');
     const size = metrics.cssContentSize ?? metrics.contentSize;
-    params.clip = { x: 0, y: 0, width: Math.ceil(size.width), height: Math.ceil(size.height), scale: 1 };
+    // P2-9: the gallery is now >10,000 px tall with the Digital Twin chapter;
+    // a 1:1 full-page headless capture exceeds the compositor budget, so the
+    // full-page evidence sheet is captured at 0.75x (chapter viewports stay 1:1).
+    params.clip = { x: 0, y: 0, width: Math.ceil(size.width), height: Math.ceil(size.height), scale: 0.75 };
   }
   const result = await cdp.send('Page.captureScreenshot', params);
   fs.writeFileSync(path.join(HERE, name), Buffer.from(result.data, 'base64'));
@@ -197,7 +201,7 @@ async function navigate(cdp, viewport) {
 
 /** Capture one viewport screenshot at the top of each chapter. */
 async function captureSections(cdp, prefix) {
-  for (const id of ['live', 'direct', 'scenes', 'history', 'reproduce']) {
+  for (const id of ['digital-twin', 'live', 'direct', 'scenes', 'history', 'reproduce']) {
     await cdp.evaluate(`document.querySelector('#${id}').scrollIntoView({ block: 'start', behavior: 'instant' })`);
     await sleep(500);
     await shot(cdp, `${prefix}-${id}.png`);
@@ -428,9 +432,12 @@ try {
   check('story: End jumps to final', endFocus === 'final', String(endFocus));
 
   /* -------------------------------- lightbox ------------------------------- */
-  await cdp.evaluate(`document.querySelector('[data-lightbox]').scrollIntoView({ block: 'center', behavior: 'instant' })`);
+  // P2-9: the Digital Twin section adds earlier lightbox triggers; keep this
+  // acceptance story anchored to its original Amber Atelier trigger.
+  const lightboxTrigger = 'a[href="scenes/amber-atelier.png"][data-lightbox]';
+  await cdp.evaluate(`document.querySelector(${JSON.stringify(lightboxTrigger)}).scrollIntoView({ block: 'center', behavior: 'instant' })`);
   await sleep(400);
-  await cdp.evaluate(`document.querySelector('[data-lightbox]').click()`);
+  await cdp.evaluate(`document.querySelector(${JSON.stringify(lightboxTrigger)}).click()`);
   await waitFor(cdp, 'lightbox open', `document.querySelector('#lightbox').open === true`, 5000);
   await waitFor(cdp, 'lightbox image loaded', `(() => { const img = document.querySelector('#lightbox-img'); return Boolean(img && img.complete && img.naturalWidth > 0); })()`, 10000);
   const lightbox = await cdp.evaluate(`({
@@ -447,7 +454,7 @@ try {
   await cdp.send('Input.dispatchKeyEvent', { type: 'keyDown', key: 'Escape', code: 'Escape', windowsVirtualKeyCode: 27, nativeVirtualKeyCode: 27 });
   await cdp.send('Input.dispatchKeyEvent', { type: 'keyUp', key: 'Escape', code: 'Escape', windowsVirtualKeyCode: 27, nativeVirtualKeyCode: 27 });
   await sleep(400);
-  const closed = await cdp.evaluate(`({ open: document.querySelector('#lightbox').open, locked: document.documentElement.classList.contains('lightbox-open'), focusBack: document.activeElement === document.querySelector('[data-lightbox]') })`);
+  const closed = await cdp.evaluate(`({ open: document.querySelector('#lightbox').open, locked: document.documentElement.classList.contains('lightbox-open'), focusBack: document.activeElement === document.querySelector(${JSON.stringify(lightboxTrigger)}) })`);
   check('lightbox: Escape closes and unlocks scroll', !closed.open && !closed.locked, JSON.stringify(closed));
   check('lightbox: focus returns to the trigger', closed.focusBack === true, JSON.stringify(closed));
 

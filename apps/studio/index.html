@@ -113,6 +113,7 @@
 
         <div class="toolbar-group toolbar-right">
           <span class="toolbar-project" id="toolbar-project-name">—</span>
+          <button type="button" class="btn btn-sm btn-ghost btn-toolbar" id="toolbar-scene-btn" title="打开内置场景（数字孪生 / 泵房 / 动画 / 展台…）；文件 → 打开场景…">场景…</button>
           <button type="button" class="btn btn-sm btn-ghost btn-toolbar" id="toolbar-settings-btn" title="打开右侧设置页（相机/灯光/渲染/运行时）">设置 ⚙</button>
         </div>
       </div>
@@ -418,6 +419,23 @@
       <footer class="site-footer" aria-label="项目外链" hidden>
         <span class="site-footer-note">NX Engine · Studio v2</span>
       </footer>
+
+      <div class="scene-modal" id="scene-modal" role="dialog" aria-modal="true" aria-labelledby="scene-modal-title" hidden>
+        <div class="scene-modal-card">
+          <header class="scene-modal-head">
+            <div>
+              <span class="eyebrow mono">OPEN BUILT-IN SCENE</span>
+              <h2 id="scene-modal-title">打开内置场景</h2>
+            </div>
+            <button type="button" class="scene-modal-close" id="scene-modal-close" aria-label="关闭场景对话框">×</button>
+          </header>
+          <p class="scene-modal-note">打开场景会开始新的 Studio 会话（revision 0，历史 / 检查点清空）；初始 before/after 渲染可能需要数秒。选择 <strong>Digital Twin Pump Hall</strong> 查看室内泵房数字孪生旗舰。</p>
+          <p class="scene-modal-error" id="scene-modal-error" hidden></p>
+          <div class="scene-grid" id="scene-list">
+            <p class="scene-modal-loading">正在读取 /api/scenes…</p>
+          </div>
+        </div>
+      </div>
     </div>
   </body>
 </html>

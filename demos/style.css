@@ -2380,3 +2380,200 @@ html.lightbox-open body {
     color: #111;
   }
 }
+
+/* ── Digital Twin flagship section (P2-9 gallery refresh) ─────────────── */
+
+.twin-section {
+  background:
+    radial-gradient(900px 420px at 80% 4%, rgba(44, 127, 232, 0.08), transparent 68%),
+    linear-gradient(180deg, rgba(18, 17, 16, 0.55), transparent 28%);
+}
+.twin-section .chapter-idx {
+  color: #7eb7ff;
+}
+.twin-section .section-head h2 {
+  font-size: clamp(36px, 5vw, 72px);
+}
+.twin-showcase {
+  display: grid;
+  grid-template-columns: minmax(0, 1.62fr) minmax(0, 0.9fr);
+  gap: clamp(20px, 3vw, 36px);
+  align-items: start;
+}
+.twin-media {
+  margin: 0;
+}
+.twin-video {
+  display: block;
+  width: 100%;
+  height: auto;
+  aspect-ratio: 16 / 9;
+  object-fit: contain;
+  background: #000;
+  border: 1px solid var(--line);
+  border-radius: var(--r-card);
+  box-shadow: 0 18px 60px rgba(0, 0, 0, 0.35);
+}
+.twin-media figcaption {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  gap: 6px 14px;
+  margin-top: 10px;
+  font-size: 12.5px;
+  color: var(--muted);
+  line-height: 1.55;
+}
+.twin-side {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+  min-width: 0;
+}
+.twin-stats {
+  border-top: 1px solid var(--line);
+}
+.twin-stats dd {
+  font-family: var(--mono);
+  font-size: 14px;
+  color: var(--text);
+}
+.twin-stats dd small,
+.twin-stats dt {
+  color: var(--faint);
+}
+.twin-launch {
+  padding: 12px 14px;
+  border: 1px solid var(--line);
+  border-radius: var(--r-inner);
+  background: var(--panel);
+}
+.twin-launch .mini-label {
+  margin-bottom: 6px;
+}
+.twin-launch pre {
+  margin: 0 0 8px;
+  padding: 8px 10px;
+  border: 1px solid var(--line-soft);
+  border-radius: var(--r-chip);
+  background: #080706;
+  color: #dbe9ff;
+  font-family: var(--mono);
+  font-size: 11px;
+  line-height: 1.55;
+  overflow-x: auto;
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+.twin-launch p {
+  margin: 0;
+  font-size: 12.5px;
+  line-height: 1.65;
+  color: var(--muted);
+}
+.twin-side .links-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px 14px;
+  margin: 0;
+}
+.twin-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 16px;
+  margin-top: 22px;
+}
+.twin-shot {
+  margin: 0;
+  overflow: hidden;
+  border: 1px solid var(--line);
+  border-radius: var(--r-card);
+  background: var(--panel);
+}
+.twin-shot a {
+  display: block;
+  line-height: 0;
+  background: #000;
+  cursor: zoom-in;
+}
+.twin-shot img {
+  display: block;
+  width: 100%;
+  height: auto;
+}
+.twin-shot figcaption {
+  padding: 10px 14px 12px;
+  font-size: 12.5px;
+  line-height: 1.6;
+  color: var(--muted);
+}
+.twin-shot figcaption code {
+  font-family: var(--mono);
+  font-size: 11px;
+  color: var(--text-2);
+}
+.twin-studio {
+  display: grid;
+  grid-template-columns: minmax(0, 1.05fr) minmax(0, 0.95fr);
+  gap: clamp(18px, 3vw, 30px);
+  align-items: center;
+  margin-top: 22px;
+  padding: clamp(16px, 2.4vw, 24px);
+  border: 1px solid var(--line);
+  border-radius: var(--r-card);
+  background: linear-gradient(140deg, rgba(30, 28, 25, 0.9), rgba(15, 14, 13, 0.9));
+}
+.twin-studio-copy h3 {
+  margin: 8px 0 12px;
+  font-size: clamp(22px, 2.6vw, 34px);
+  line-height: 1.25;
+  color: var(--text);
+}
+.twin-studio-copy p {
+  margin: 0 0 10px;
+  font-size: 14px;
+  line-height: 1.8;
+  color: var(--muted);
+}
+.twin-studio-copy .twin-honest {
+  margin: 12px 0;
+  padding-left: 11px;
+  border-left: 2px solid var(--accent);
+  color: var(--text-2);
+}
+.twin-studio-copy .links-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px 14px;
+  margin: 10px 0 0;
+}
+.twin-studio-link {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  color: var(--muted);
+  font-size: 12.5px;
+  text-decoration: none;
+  cursor: zoom-in;
+}
+.twin-studio-link img {
+  display: block;
+  width: 100%;
+  height: auto;
+  border: 1px solid var(--line);
+  border-radius: var(--r-inner);
+}
+.twin-studio-link span {
+  font-family: var(--mono);
+  font-size: 11px;
+  color: var(--faint);
+}
+@media (max-width: 960px) {
+  .twin-showcase,
+  .twin-studio {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .twin-grid {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}

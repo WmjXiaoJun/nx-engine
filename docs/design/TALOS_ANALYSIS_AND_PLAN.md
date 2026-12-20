@@ -8,7 +8,7 @@
   NX 已有 SceneStore 事务/图像 diff/Studio/严格 schema 等很好的底座，接下来要补齐 **Agent 接口层、资产浏览器、
   交互式 viewport/sequencer、项目与工作区、质量/性能反馈**。
 
-> **实施状态（2026-12-20，P2-3 → P2-8）**：P0-A `nx-mcp` 已落地（**20 tools**，真实后端
+> **实施状态（2026-12-20，P2-3 → P2-9）**：P0-A `nx-mcp` 已落地（**20 tools**，真实后端
 > smoke 33/33）；P0-B 泵房旗舰已落地并追加 `settings.cinematic`（SSR/SSAO/程序化 IBL/
 > 体积雾/DOF/色散/暗角）、`scene.overlays` 动态 HUD 文字和 `Material.alpha_mode`；
 > P0-C 资产浏览器首版已落地（`/api/assets` + `/api/asset-file` + Studio `资产` 页签，
@@ -30,6 +30,13 @@
 > 网格吸附与 Ctrl 反转；**Rotate** 三轴圆环 + 虚线视图环、10° 吸附、world/local 四元数组合；
 > **Scale** 局部轴方柄、0.25× 步进因子；ghost 预览、Esc 取消、一次拖动=一次 apply/undo；
 > 真 Chrome E2E **15/15**，Move E2E **13/13**、shell **25/25** 回归通过。
+> **P2-9 数字孪生可见性 + 场景切换**：公开 gallery 顶部新增 `#digital-twin` 旗舰章节
+> （hero 主图、20 帧 @10 fps 烘焙预览 mp4、静态/峰值/旧 showcase/Studio 图、参数、启动命令、
+> 更新诚实说明）；Studio 新增内置场景选择器（`GET /api/scenes`、`POST /api/open-scene`，
+> 工具栏 `场景…` / 文件→打开场景… / Ctrl+O；8 个 demo 场景，打开为新会话并渲染初始
+> before/after，泵房约 11 s）；泵房默认选中 `pump_hall` 而非相机，≥20 实体密集场景默认隐藏
+> Getting-started 卡片。scene picker E2E **11/11**、gallery 验收 **42/42**、Rust **568 / 5 ignored**
+> （server 142）。
 > **仍未做**：真正的实时渲染循环/逐帧 60 fps 视口与帧流式传输
 > （当前 tick 只推进模拟/遥测，不逐帧出图；编辑器视口仍是 PNG）、多选/框选/成组变换、
 > 移动平面/中心环/统一缩放/枢轴、surface/vertex 吸附、视口相机导航、旋转/缩放圆环的
@@ -40,7 +47,8 @@
 > `docs/nx/P2_5_RUNTIME_CLOCK_AND_PLAY_QUERY_REPORT.md`、
 > `docs/nx/P2_6_EDITOR_VIEWPORT_PICKING_AND_GIZMO_REPORT.md`、
 > `docs/nx/P2_7_TALOS_EDITOR_SHELL_AND_THEME_REPORT.md`、
-> `docs/nx/P2_8_EDITOR_TRANSFORM_TOOLS_ROTATE_SCALE_REPORT.md`、RFC 0015–0020。
+> `docs/nx/P2_8_EDITOR_TRANSFORM_TOOLS_ROTATE_SCALE_REPORT.md`、
+> `docs/nx/P2_9_DIGITAL_TWIN_GALLERY_AND_SCENE_PICKER_REPORT.md`、RFC 0015–0021。
 
 ## 1. 资料来源与阅读范围
 

@@ -346,6 +346,50 @@ pub fn parse_runtime_preview_body(value: Option<&Value>) -> Result<(), StudioErr
     }
 }
 
+/// P2-9 strict parser for `POST /api/open-scene`: `{"path":"demos/scenes/<name>.json"}`.
+/// Only direct children of `demos/scenes/` with a safe file stem are accepted.
+pub fn parse_open_scene_body(value: Option<&Value>) -> Result<String, StudioError> {
+    let Some(value) = value else {
+        return Err(StudioError::bad_request("缺少请求体；期望 {\"path\":\"demos/scenes/...json\"}")
+            .hint("GET /api/scenes 列出可打开的内置场景"));
+    };
+    let object = value.as_object().ok_or_else(|| {
+        StudioError::bad_request("open-scene 请求体必须是 JSON 对象")
+            .hint("{\"path\":\"demos/scenes/digital-twin-pump-hall.json\"}")
+    })?;
+    if let Some(key) = object.keys().find(|key| key.as_str() != "path") {
+        return Err(StudioError::bad_request(format!(
+            "open-scene 不接受字段 '{key}'"
+        ))
+        .hint("只接受 path"));
+    }
+    let path = object
+        .get("path")
+        .and_then(Value::as_str)
+        .ok_or_else(|| StudioError::bad_request("缺少字符串字段 path"))?;
+    let path = path.trim();
+    if path.is_empty() || path.len() > 240 {
+        return Err(StudioError::bad_request("path 必须为 1..=240 字符"));
+    }
+    let Some(file) = path.strip_prefix("demos/scenes/") else {
+        return Err(StudioError::bad_request("只能打开 demos/scenes/ 下的内置场景")
+            .hint("GET /api/scenes 列出可打开的场景"));
+    };
+    let Some(stem) = file.strip_suffix(".json") else {
+        return Err(StudioError::bad_request("内置场景必须是 .json 文件"));
+    };
+    if stem.is_empty()
+        || stem.starts_with('.')
+        || !stem
+            .chars()
+            .all(|ch| ch.is_ascii_alphanumeric() || ch == '-' || ch == '_')
+    {
+        return Err(StudioError::bad_request("场景文件名只允许字母/数字/-/_，且必须直接位于 demos/scenes/ 下")
+            .hint("例如 demos/scenes/digital-twin-pump-hall.json"));
+    }
+    Ok(path.to_string())
+}
+
 /// P2-6 viewport pick request: normalized image coordinates (`x` right, `y`
 /// down, both 0..=1 across the rendered image) and an optional sample time.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -763,6 +807,34 @@ mod tests {
             assert_eq!(error.status, 400, "value: {value}");
             assert_eq!(error.code, "E_BAD_REQUEST", "value: {value}");
         }
+    }
+
+    #[test]
+    fn open_scene_body_only_accepts_direct_builtin_json_files() {
+        assert_eq!(
+            parse_open_scene_body(Some(&json!({"path":"demos/scenes/digital-twin-pump-hall.json"}))).unwrap(),
+            "demos/scenes/digital-twin-pump-hall.json"
+        );
+        for bad in [
+            json!({}),
+            json!({"path": ""}),
+            json!({"path": "demos/scenes/../secrets.json"}),
+            json!({"path": "demos/scenes/sub/scene.json"}),
+            json!({"path": "demos/scenes/ouroboros.txt"}),
+            json!({"path": "examples/nx/minimal_scene.json"}),
+            json!({"path": "/abs/demos/scenes/x.json"}),
+            json!({"path": "demos\\scenes\\x.json"}),
+            json!({"path": "demos/scenes/.hidden.json"}),
+            json!({"path": "demos/scenes/bad name.json"}),
+            json!({"path": "demos/scenes/x.json", "extra": 1}),
+            json!({"path": 3}),
+            json!(null),
+            json!([]),
+        ] {
+            let error = parse_open_scene_body(Some(&bad)).unwrap_err();
+            assert_eq!(error.status, 400, "value: {bad}");
+        }
+        assert!(parse_open_scene_body(None).is_err());
     }
 
     #[test]

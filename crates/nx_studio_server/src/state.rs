@@ -332,7 +332,7 @@ fn clean_f32(value: f32) -> f64 {
 }
 
 /// Derives a human title from the scene file name (`minimal_scene` → `Minimal Scene`).
-fn scene_title(scene_label: &str) -> String {
+pub(crate) fn scene_title(scene_label: &str) -> String {
     let stem = Path::new(scene_label)
         .file_stem()
         .and_then(|value| value.to_str())
@@ -1699,6 +1699,61 @@ impl StudioState {
             "undo_limit": UNDO_LIMIT,
             "checkpoint_limit": CHECKPOINT_LIMIT,
         })
+    }
+
+    /// P2-9: opens one of the built-in demo scenes (`demos/scenes/*.json`) as a
+    /// fresh Studio session: validates/parses the scene, renders the initial
+    /// before/after/diff pair through the normal subprocess, replaces the state
+    /// (revision 0, empty history/checkpoints, cleared preview frames), writes
+    /// the new scene into persistence and returns a small summary. The old
+    /// state stays untouched if validation or the initial render fails.
+    pub fn open_scene_file(&mut self, relative: &str) -> Result<Value, StudioError> {
+        let scenes_root = std::fs::canonicalize(self.config.engine_root.join("demos").join("scenes"))
+            .map_err(|error| {
+                StudioError::bad_request(format!("无法读取内置场景目录：{error}"))
+            })?;
+        let full = std::fs::canonicalize(self.config.engine_root.join(relative)).map_err(|_| {
+            StudioError::bad_request(format!("内置场景不存在：{relative}"))
+                .hint("GET /api/scenes 列出可打开的场景")
+        })?;
+        if full.parent() != Some(scenes_root.as_path()) {
+            return Err(StudioError::bad_request("只能打开 demos/scenes/ 下的内置场景")
+                .hint("GET /api/scenes 列出可打开的场景"));
+        }
+        let text = std::fs::read_to_string(&full).map_err(|error| {
+            StudioError::bad_request(format!("无法读取内置场景：{error}"))
+        })?;
+        let scene = Scene::from_json_str(&text).map_err(|error| {
+            StudioError::bad_request(format!("内置场景校验失败：{error}"))
+        })?;
+        let entities = scene.entities.len();
+        let materials = scene.materials.len();
+        let mut config = (*self.config).clone();
+        config.scene_label = relative.to_string();
+        let config = Arc::new(config);
+        let mut next = StudioState::new(config, SceneStore::new(scene));
+        next.bootstrap().map_err(StudioError::render_failed)?;
+        next.add_log(
+            LogEntry::new(
+                "info",
+                "scene.open",
+                format!(
+                    "已打开内置场景 {relative}：{entities} 实体 / {materials} 材质；新会话 revision 0，历史/检查点已清空。"
+                ),
+            )
+            .with_revision(0)
+            .with_generation(0),
+        );
+        next.persist_now("scene.open");
+        let payload = json!({
+            "ok": true,
+            "path": relative,
+            "title": scene_title(relative),
+            "entities": entities,
+            "materials": materials,
+        });
+        *self = next;
+        Ok(payload)
     }
 
     /// Prepares the output directory, clears stale artifacts and renders the
@@ -4207,5 +4262,34 @@ mod tests {
         assert_eq!(q["tick"], 0);
         assert_eq!(q["time_s"], 0.0);
         assert_eq!(q["playing"], false);
+    }
+
+    #[test]
+    fn open_scene_rejects_bad_paths_without_mutating_state() {
+        let mut state = state_for_tests();
+        let revision = state.store.revision();
+        let title = scene_summary(
+            state.store.scene(),
+            state.store.revision(),
+            &state.config.scene_label,
+        )["title"]
+            .clone();
+        for path in [
+            "demos/scenes/__does_not_exist__.json",
+            "demos/scenes/../state.json",
+            "examples/nx/minimal_scene.json",
+            "demos/scenes/not json.json",
+        ] {
+            let error = state.open_scene_file(path).unwrap_err();
+            assert_eq!(error.status, 400, "path: {path}");
+            assert_eq!(state.store.revision(), revision, "path: {path}");
+            let current_title = scene_summary(
+                state.store.scene(),
+                state.store.revision(),
+                &state.config.scene_label,
+            )["title"]
+                .clone();
+            assert_eq!(current_title, title, "path: {path}");
+        }
     }
 }

@@ -1,6 +1,6 @@
 {
-  "generatedAt": "2026-12-17T14:32:54.991Z",
-  "base": "http://127.0.0.1:59727",
+  "generatedAt": "2026-12-20T05:47:47.926Z",
+  "base": "http://127.0.0.1:65268",
   "chrome": "C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe",
   "node": "v24.15.0",
   "viewports": [
@@ -179,7 +179,7 @@
     {
       "name": "mobile 390: hero, stage and topbar fit inside the viewport",
       "ok": true,
-      "detail": "{\"h1\":{\"left\":20,\"right\":370,\"width\":350,\"height\":105},\"stage\":{\"left\":20,\"right\":370,\"width\":350,\"height\":197},\"heroVisual\":{\"left\":20,\"right\":370,\"width\":350,\"height\":344}}"
+      "detail": "{\"h1\":{\"left\":20,\"right\":370,\"width\":350,\"height\":105},\"stage\":{\"left\":20,\"right\":370,\"width\":350,\"height\":197},\"heroVisual\":{\"left\":20,\"right\":370,\"width\":350,\"height\":359}}"
     },
     {
       "name": "mobile 390: mode buttons fit the viewer",
@@ -189,7 +189,7 @@
     {
       "name": "mobile 390: nav becomes a second row that fits or scrolls horizontally",
       "ok": true,
-      "detail": "{\"display\":\"flex\",\"scrolls\":false,\"lastLinkRight\":369,\"navRight\":370}"
+      "detail": "{\"display\":\"flex\",\"scrolls\":true,\"lastLinkRight\":459,\"navRight\":370}"
     },
     {
       "name": "mobile 390: all visible images loaded and have alt",
@@ -219,7 +219,7 @@
     {
       "name": "file:// double-click: CSS, JS, images and controls all work",
       "ok": true,
-      "detail": "{\"title\":\"NX Demo Gallery · 场景，听得懂人话\",\"protocol\":\"file:\",\"viewers\":4,\"bodyBackground\":\"rgb(10, 9, 8)\",\"broken\":[],\"visibleImages\":20,\"viewerWorks\":true}"
+      "detail": "{\"title\":\"NX Demo Gallery · 场景，听得懂人话\",\"protocol\":\"file:\",\"viewers\":4,\"bodyBackground\":\"rgb(10, 9, 8)\",\"broken\":[],\"visibleImages\":25,\"viewerWorks\":true}"
     },
     {
       "name": "no console errors, exceptions, failed requests or 4xx/5xx",
@@ -238,8 +238,8 @@
     "bodyScrollWidth": 390
   },
   "images": {
-    "total": 25,
-    "visible": 20,
+    "total": 30,
+    "visible": 25,
     "broken": [],
     "missingAlt": []
   },
@@ -266,7 +266,7 @@
       "left": 20,
       "right": 370,
       "width": 350,
-      "height": 344
+      "height": 359
     },
     "grids": [
       1,
@@ -276,8 +276,8 @@
     ],
     "segFits": true,
     "navDisplay": "flex",
-    "navScrolls": false,
-    "navLastLinkRight": 369,
+    "navScrolls": true,
+    "navLastLinkRight": 459,
     "navRight": 370,
     "broken": [],
     "missingAlt": 0,
@@ -285,6 +285,7 @@
   },
   "problems": [],
   "screenshots": [
+    "desktop-1440-digital-twin.png",
     "desktop-1440-direct.png",
     "desktop-1440-history.png",
     "desktop-1440-live.png",
@@ -295,6 +296,7 @@
     "desktop-history-restored.png",
     "desktop-lightbox.png",
     "desktop-warm-diff.png",
+    "mobile-390-digital-twin.png",
     "mobile-390-direct.png",
     "mobile-390-history.png",
     "mobile-390-live.png",

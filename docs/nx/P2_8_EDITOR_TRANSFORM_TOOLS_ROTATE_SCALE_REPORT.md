@@ -1,5 +1,10 @@
 # P2-8 Report — Editor transform tools: Move + Rotate + Scale, World/Local, snapping, W/E/R/Q
 
+> **Follow-up:** P2-9 adds the Digital Twin gallery chapter, Studio built-in
+> scene picker (`/api/scenes`, `/api/open-scene`), pump_hall default selection
+> and dense-scene Getting-started rule. Transform E2E still passes 15/15.
+> See `P2_9_DIGITAL_TWIN_GALLERY_AND_SCENE_PICKER_REPORT.md` and RFC 0021.
+
 - Date: 2026-12-20
 - Baseline: P2-7 code `581bc0c` / docs `1cca877` (566 Rust passed / 5 ignored;
   shell E2E 25/25; editor E2E 13/13; assets+SIM 18/18; legacy 58/58; mock 332;

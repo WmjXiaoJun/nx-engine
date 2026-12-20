@@ -23,6 +23,7 @@
         </span>
       </a>
       <nav class="topnav" aria-label="页面导航">
+        <a href="#digital-twin">Digital Twin</a>
         <a href="#live">Live edits</a>
         <a href="#direct">Direct edit</a>
         <a href="#scenes">Scenes</a>
@@ -44,15 +45,16 @@
           <h1 id="hero-title">场景，<br>听得懂<span class="accent">人话</span>。</h1>
           <p class="lede">一句话进，受校验的原子操作出。真渲染，像素级 diff，可撤销，可重放。</p>
           <div class="hero-cta">
-            <a class="btn btn-primary" href="#live">看真实 LLM 改动 <span aria-hidden="true">↓</span></a>
+            <a class="btn btn-primary" href="#digital-twin">走进数字孪生泵房 <span aria-hidden="true">↓</span></a>
+            <a class="btn btn-ghost" href="#live">看真实 LLM 改动</a>
             <a class="btn btn-ghost" href="#scenes">浏览原创场景</a>
           </div>
         </div>
 
         <div class="hero-visual" role="group" aria-label="三张由引擎实际渲染的画面">
           <figure class="hero-shot hero-shot-main">
-            <img src="live-warm/after.png" width="640" height="360" alt="Warm Edit 之后的 minimal 场景：红色方块与金属球站在暖橙色地面和暖色阳光下。" fetchpriority="high">
-            <figcaption><span>01 / Warm Edit · deepseek-flash</span><span>32.23% px changed</span></figcaption>
+            <img src="digital-twin/pump-hall.png" width="1440" height="810" alt="Digital Twin Pump Hall：三组蓝色泵组、湿地面、体积光、空间 HUD 与 Digital Twin Station 面板的真实渲染。" fetchpriority="high">
+            <figcaption><span>00 / Digital Twin Pump Hall · 20 baked frames</span><span>25 entities · 1440×810</span></figcaption>
           </figure>
           <figure class="hero-shot">
             <img src="scenes/neon-tidal.png" width="960" height="540" alt="原创场景 Neon Tidal：深色巨石门框内，青色与品红自发光球体被霓虹光管围绕着。">
@@ -81,16 +83,107 @@
         <div class="ledger-item">
           <p class="ledger-num">03</p>
           <p class="ledger-label">原创场景</p>
-          <p class="ledger-detail">960×540 · cube / sphere / plane</p>
+          <p class="ledger-detail">960×540 · 12 个原创/演示场景</p>
         </div>
         <div class="ledger-item">
-          <p class="ledger-num">05</p>
-          <p class="ledger-label">Studio 历史分镜</p>
-          <p class="ledger-detail">mock planner + 真实后端</p>
+          <p class="ledger-num">08</p>
+          <p class="ledger-label">数字孪生旗舰</p>
+          <p class="ledger-detail">泵房 · 592-node GLB · 20 帧</p>
         </div>
       </div>
       <p class="render-note">所有画面均为引擎实际渲染（nx_bevy_render / wgpu），没有手绘，没有 AI 生成占位。diff 图由 nx_image_diff 生成。</p>
     </div>
+
+    <!-- 00 · DIGITAL TWIN FLAGSHIP -->
+    <section class="section twin-section" id="digital-twin" aria-labelledby="twin-title">
+      <div class="section-inner">
+        <header class="section-head" data-reveal>
+          <p class="chapter"><span class="chapter-idx">00</span><span aria-hidden="true">/</span><span class="chapter-name">Digital Twin · 数字孪生旗舰</span></p>
+          <h2 id="twin-title">走进室内泵房。</h2>
+          <p class="intro">三组蓝色泵组、<strong>592 节点 GLB</strong>、22 张程序化贴图、湿地面反射、体积雾、SSR / SSAO、Bokeh DOF、20 帧遥测 HUD 与固定步长 60 Hz 模拟时钟，全部由 NX 真实渲染。下面的 2 秒视频来自 20 张<strong>烘焙帧（10 fps）</strong>，不是实时渲染；HUD 温度 40 → 94 °C 在峰值变红。</p>
+        </header>
+
+        <article class="twin-showcase" data-reveal>
+          <figure class="twin-media">
+            <video class="twin-video" controls muted loop playsinline preload="none" poster="digital-twin/pump-hall-peak.png" width="1440" height="810">
+              <source src="digital-twin/pump-hall-preview.mp4" type="video/mp4">
+              您的浏览器不支持视频播放；请直接查看下方的静态旗舰帧。
+            </video>
+            <figcaption>
+              <span>20 baked frames · 10 fps · HUD 40 → 94 °C · 峰值告警</span>
+              <span class="mono">1440×810 → 1280×720 mp4 · 不是实时渲染</span>
+            </figcaption>
+          </figure>
+          <aside class="twin-side">
+            <dl class="stat-grid twin-stats">
+              <div><dt>entities</dt><dd>25</dd></div>
+              <div><dt>materials</dt><dd>13</dd></div>
+              <div><dt>GLB nodes</dt><dd>592 <small>37 meshes</small></dd></div>
+              <div><dt>textures</dt><dd>22 <small>PNG</small></dd></div>
+              <div><dt>baked frames</dt><dd>20 <small>@ 10 fps</small></dd></div>
+              <div><dt>sim clock</dt><dd>60 Hz</dd></div>
+              <div><dt>telemetry</dt><dd>2 ch / 3 bindings</dd></div>
+              <div><dt>cinematic</dt><dd>SSR · SSAO · IBL · fog</dd></div>
+            </dl>
+            <div class="twin-launch">
+              <p class="mini-label">在 Studio 里看 / 编辑</p>
+              <pre tabindex="0"><code>.\start-studio.ps1 -NoKey -Scene demos\scenes\digital-twin-pump-hall.json</code></pre>
+              <p>或启动 Studio 后点工具栏 <strong>场景…</strong> → <strong>Digital Twin Pump Hall</strong>（也可 <code>文件 → 打开场景…</code>，或 <code>Ctrl+O</code>）。旧数字孪生 showcase 也在同一列表。</p>
+            </div>
+            <p class="links-row">
+              <a class="text-link" href="https://github.com/WmjXiaoJun/nx-engine/blob/main/docs/nx/P2_3_PUMP_HALL_AND_MCP_REPORT.md" target="_blank" rel="noopener">P2-3 旗舰报告 ↗</a>
+              <a class="text-link" href="https://github.com/WmjXiaoJun/nx-engine/blob/main/docs/rfcs/0013-bloom-and-pump-hall.md" target="_blank" rel="noopener">RFC 0013 ↗</a>
+              <a class="text-link" href="digital-twin/pump-hall-contact-sheet.png" data-lightbox data-title="Digital Twin Pump Hall" data-cn="20 帧 contact sheet" data-desc="20 张烘焙帧的接触表：HUD 温度从 40 °C 升到 94 °C 时变红，泵房材质/体积光/全息叠加随之变化。" data-meta="20 frames · 1440×810 · 10 fps">20 帧 contact sheet ↗</a>
+            </p>
+          </aside>
+        </article>
+
+        <div class="twin-grid" data-reveal>
+          <figure class="twin-shot">
+            <a href="digital-twin/pump-hall.png" data-lightbox data-title="Digital Twin Pump Hall" data-cn="静态旗舰帧" data-desc="室内泵房旗舰：三组蓝色泵组、592 节点 GLB、22 张程序化贴图、湿地面、体积光、全息 HUD 与 Digital Twin Station 面板。" data-meta="1440×810 · 25 entities · 13 materials · cinematic true">
+              <img src="digital-twin/pump-hall.png" width="1440" height="810" alt="Digital Twin Pump Hall：三组蓝色泵组、湿地面、全息 HUD 与 Digital Twin Station 面板的真实渲染。" loading="lazy" decoding="async">
+            </a>
+            <figcaption>静态旗舰帧 1440×810 · 25 entities / 13 materials · cinematic on</figcaption>
+          </figure>
+          <figure class="twin-shot">
+            <a href="digital-twin/pump-hall-peak.png" data-lightbox data-title="Digital Twin Pump Hall · telemetry peak" data-cn="遥测峰值" data-desc="烘焙序列峰值（frame 10, t=1.0 s）：HUD A 与 Station 的轴承温度 40 → 94 °C 并变红，HUD C 阀门状态为琥珀色。" data-meta="frame 10 / 20 · 1440×810 · cinematic on">
+              <img src="digital-twin/pump-hall-peak.png" width="1440" height="810" alt="遥测峰值帧：HUD 温度变为 94 °C 并变红。" loading="lazy" decoding="async">
+            </a>
+            <figcaption>遥测峰值 frame 10 / 20 · t = 1.0 s · HUD A + Station 40 → 94 °C 红色告警 · HUD C 琥珀</figcaption>
+          </figure>
+          <figure class="twin-shot">
+            <a href="digital-twin/showcase.png" data-lightbox data-title="Digital Twin Showcase" data-cn="旧数字孪生 demo" data-desc="更早的数字孪生 showcase：泵站模型、glTF/scene-material 贴图、遥测通道与绑定；960×540，20 帧。" data-meta="960×540 · 14 entities · 7 materials · 20 frames">
+              <img src="digital-twin/showcase.png" width="960" height="540" alt="Digital Twin Showcase：旧数字孪生泵站场景与遥测屏。" loading="lazy" decoding="async">
+            </a>
+            <figcaption>Digital Twin Showcase（旧）· 960×540 · 14 entities · 20 frames · 支持 Studio 编辑与烘焙预览</figcaption>
+          </figure>
+          <figure class="twin-shot">
+            <a href="digital-twin/studio-pump-hall.png" data-lightbox data-title="NX Studio · Digital Twin Pump Hall" data-cn="真实 Studio" data-desc="Talos 风格编辑器 Shell 中的数字孪生泵房：右侧 OUTLINER·DETAILS，底部提示/审核/状态 Drawer，视口 Move/Rotate/Scale gizmo，工具栏 场景… 可直接打开内置场景。" data-meta="1440×900 headless Chrome · real backend · mock planner">
+              <img src="digital-twin/studio-pump-hall.png" width="1424" height="805" alt="NX Studio 加载 Digital Twin Pump Hall：右侧 Outliner/Details，视口显示泵房，选中 pump_hall。" loading="lazy" decoding="async">
+            </a>
+            <figcaption>真实 Studio（Talos 风格 Shell）· 选中 <code>pump_hall</code> · 场景… 一键打开数字孪生</figcaption>
+          </figure>
+        </div>
+
+        <div class="twin-studio" data-reveal>
+          <div class="twin-studio-copy">
+            <p class="mini-label">Studio · 编辑器与 AI 闭环</p>
+            <h3>不只是看：拾取、变换、撤销、运行时。</h3>
+            <p>真实后端 Studio 里可直接在渲染图上<strong>单击拾取</strong>实体；<strong>Move / Rotate / Scale</strong> gizmo（W/E/R，Q 取消，世界/局部 X，0.1 m · 10° · 0.25× 吸附，Ctrl 反转，Esc 取消，一次拖动=一次 apply/undo）；Outliner 眼睛隐藏；OUTLINER·DETAILS 右列 + 底部提示/审核/状态 Drawer；<strong>60 Hz 固定步长模拟时钟</strong>与 20 帧烘焙预览分开呈现。</p>
+            <p class="twin-honest"><strong>诚实边界：</strong>视口仍是渲染 PNG（非实时 WebGL/60 fps）；“实时”只有 60 Hz 逻辑时钟，不逐帧出图。实时帧流、多选/成组变换、视口相机导航、Sequencer 与 Workspace/项目仍在路线图上。</p>
+            <p class="links-row">
+              <a class="text-link" href="https://github.com/WmjXiaoJun/nx-engine/blob/main/docs/nx/P2_7_TALOS_EDITOR_SHELL_AND_THEME_REPORT.md" target="_blank" rel="noopener">Talos Shell 报告 ↗</a>
+              <a class="text-link" href="https://github.com/WmjXiaoJun/nx-engine/blob/main/docs/nx/P2_8_EDITOR_TRANSFORM_TOOLS_ROTATE_SCALE_REPORT.md" target="_blank" rel="noopener">P2-8 变换工具 ↗</a>
+              <a class="text-link" href="https://github.com/WmjXiaoJun/nx-engine/blob/main/docs/nx/P2_5_RUNTIME_CLOCK_AND_PLAY_QUERY_REPORT.md" target="_blank" rel="noopener">P2-5 运行时钟 ↗</a>
+            </p>
+          </div>
+          <a class="twin-studio-link" href="digital-twin/scene-picker-modal.png" data-lightbox data-title="NX Studio · 打开内置场景" data-cn="Scene picker" data-desc="工具栏 场景… / 文件 → 打开场景… 打开内置场景列表：Digital Twin Pump Hall 排第一，另有 Digital Twin Showcase、Orbit、Animation 等 8 个场景；打开会开启新会话并渲染初始 before/after。" data-meta="8 built-in scenes · Ctrl+O">
+            <img src="digital-twin/scene-picker-modal.png" width="1424" height="805" alt="Studio 内置场景选择对话框，列出 8 个场景，Digital Twin Pump Hall 为 FLAGSHIP。" loading="lazy" decoding="async">
+            <span>场景选择器：Digital Twin Pump Hall 一键打开</span>
+          </a>
+        </div>
+      </div>
+    </section>
 
     <!-- 01 / 02 · LIVE EDITS -->
     <section class="section" id="live" aria-labelledby="live-title">
@@ -720,7 +813,8 @@ node crates\nx_studio_server\scripts\browser-e2e.mjs http://127.0.0.1:4184
               <li><strong>Direct edit / 原创场景 / Dusk。</strong>0 次 LLM 调用，纯手写场景 JSON 与 ops 批；批、场景与命令都在仓库里。</li>
               <li><strong>History Story。</strong>Studio v2 的 e2e 运行：mock planner + 真实后端，截图来自 headless Chrome。它不是真实 DeepSeek 的输出；其像素数字来自那次 Studio 运行，与 01 / 02 的 CLI run 不可横向比较。</li>
               <li><strong>指标口径。</strong><code>threshold 8</code> 表示逐通道绝对误差超过 8 才计为 changed；MAE 是全部像素的平均绝对误差；bbox 是 changed 像素的包围盒。所有数值保留自对应工具的输出，页面只做四舍五入展示。</li>
-              <li><strong>限制。</strong>静态渲染，没有实时 3D / 动画；几何只有 cube / sphere / plane；没有贴图、IBL、后处理或 glTF；页面不加载任何外部脚本、字体或 CDN。</li>
+              <li><strong>Digital Twin 旗舰（P2-3 → P2-9）。</strong>泵房场景 25 entities / 13 materials / 592-node GLB / 22 张程序化 PNG；20 帧 1440×810 烘焙预览 @ 10 fps，HUD 由遥测通道在渲染时写入（40 → 94 °C，峰值变红）。视频由这 20 帧用 ffmpeg 转码为 1280×720 mp4；<strong>不是实时渲染</strong>。Studio 截图来自 headless Chrome + 真实后端（mock planner）；场景可点工具栏 <strong>场景…</strong> 一键打开。旧数字孪生 showcase 960×540 / 14 entities 也收录在本页。</li>
+              <li><strong>限制。</strong>画面仍是引擎渲染的 PNG / 烘焙帧（10 fps 预渲染视频），<strong>没有实时 WebGL / 60 fps 视口与帧流式传输</strong>；60 Hz 只用于模拟时钟/遥测。编辑器已有拾取、Move/Rotate/Scale、Undo、运行时预览与内置场景切换，但仍无多选/成组变换、视口相机导航、Sequencer/Workspace 与完整 Talos 编辑器。引擎已支持 glTF/GLB、贴图、IBL/SSR/SSAO/体积雾/DOF、HUD 叠字与资产浏览器；页面不加载任何外部脚本、字体或 CDN。</li>
             </ol>
 
             <h3 class="repro-h">档案</h3>
@@ -730,6 +824,9 @@ node crates\nx_studio_server\scripts\browser-e2e.mjs http://127.0.0.1:4184
               <li><a class="text-link" href="direct-edit/metrics.json">direct-edit/metrics.json</a><span>手写批 + nx_image_diff 输出</span></li>
               <li><a class="text-link" href="daylight-to-dusk/metrics.json">daylight-to-dusk/metrics.json</a><span>灯光批 + nx_image_diff 输出</span></li>
               <li><a class="text-link" href="history/e2e-result.json">history/e2e-result.json</a><span>Studio e2e 状态与检查项</span></li>
+              <li><a class="text-link" href="digital-twin/pump-hall-preview.mp4">digital-twin/pump-hall-preview.mp4</a><span>20 帧烘焙预览（10 fps，1280×720，非实时）</span></li>
+              <li><a class="text-link" href="digital-twin/pump-hall.png">digital-twin/pump-hall.png</a><span>Digital Twin Pump Hall 静态旗舰帧 1440×810</span></li>
+              <li><a class="text-link" href="digital-twin/studio-pump-hall.png">digital-twin/studio-pump-hall.png</a><span>真实 Studio 打开泵房场景（headless Chrome）</span></li>
               <li><a class="text-link" href="README.md">README.md</a><span>复现步骤、文件清单与说明</span></li>
             </ul>
 

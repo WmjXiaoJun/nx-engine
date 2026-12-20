@@ -29,7 +29,8 @@ use serde_json::{json, Value};
 
 use crate::body::{
     parse_apply_body, parse_checkpoint_body, parse_model_body, parse_pick_body,
-    parse_prompt_body, parse_restore_body, parse_runtime_control_body, parse_runtime_preview_body,
+    parse_open_scene_body, parse_prompt_body, parse_restore_body, parse_runtime_control_body,
+    parse_runtime_preview_body,
 };
 use crate::config::{
     Config, MAX_ATTEMPTS, MAX_BODY_BYTES, MAX_HEADER_BYTES, SERVER_VERSION, WARM_BATCH_LABEL,
@@ -471,6 +472,14 @@ fn route_api(req: &HttpRequest, shared: &Shared) -> Result<HttpResponse, StudioE
             require_method(method, "POST")?;
             handle_pick(req, shared)
         }
+        "/api/scenes" => {
+            require_method(method, "GET")?;
+            handle_scenes(shared)
+        }
+        "/api/open-scene" => {
+            require_method(method, "POST")?;
+            handle_open_scene(req, shared)
+        }
         _ => Err(StudioError::not_found(format!("未知 API 路由：{method} {path}")).hint(API_ENDPOINTS_HINT)),
     }
 }
@@ -759,6 +768,72 @@ fn handle_pick(req: &HttpRequest, shared: &Shared) -> Result<HttpResponse, Studi
         )
     };
     let payload = crate::pick::pick_scene(&scene, pick.x, pick.y, pick.time_s, &engine_root);
+    Ok(HttpResponse::json(200, &payload))
+}
+
+/// `GET /api/scenes`: the built-in demo scenes directly under `demos/scenes/`.
+/// Featured digital-twin / showcase scenes sort first; each entry carries its
+/// file name, title, entity/material counts and size. Read-only.
+fn handle_scenes(shared: &Shared) -> Result<HttpResponse, StudioError> {
+    let root = shared.config.engine_root.join("demos").join("scenes");
+    let mut items: Vec<Value> = Vec::new();
+    if let Ok(entries) = std::fs::read_dir(&root) {
+        for entry in entries.flatten() {
+            let path = entry.path();
+            if path.extension().and_then(|ext| ext.to_str()) != Some("json") {
+                continue;
+            }
+            let Some(file) = path.file_name().and_then(|name| name.to_str()) else {
+                continue;
+            };
+            let (entities, materials) = std::fs::read_to_string(&path)
+                .ok()
+                .and_then(|text| Scene::from_json_str(&text).ok())
+                .map(|scene| (scene.entities.len(), scene.materials.len()))
+                .unwrap_or((0, 0));
+            let relative = format!("demos/scenes/{file}");
+            items.push(json!({
+                "path": relative,
+                "file": file,
+                "title": crate::state::scene_title(&relative),
+                "entities": entities,
+                "materials": materials,
+                "bytes": entry.metadata().map(|meta| meta.len()).unwrap_or(0),
+            }));
+        }
+    }
+    let order = [
+        "digital-twin-pump-hall.json",
+        "digital-twin-showcase.json",
+        "orbit-showcase.json",
+        "animation-showcase.json",
+        "daylight-study.json",
+        "neon-tidal.json",
+        "amber-atelier.json",
+        "pattern-gallery.json",
+    ];
+    items.sort_by_key(|item| {
+        let file = item["file"].as_str().unwrap_or("");
+        order
+            .iter()
+            .position(|candidate| *candidate == file)
+            .unwrap_or(order.len())
+    });
+    Ok(HttpResponse::json(
+        200,
+        &json!({ "directory": "demos/scenes", "scenes": items }),
+    ))
+}
+
+/// `POST /api/open-scene`: open a built-in demo scene as a new Studio session
+/// (validates/parses, renders initial before/after/diff, resets history).
+fn handle_open_scene(req: &HttpRequest, shared: &Shared) -> Result<HttpResponse, StudioError> {
+    let value = parse_json_body(&req.body)?;
+    let path = parse_open_scene_body(value.as_ref())?;
+    let payload = {
+        let mut guard = lock_state(&shared.state);
+        guard.open_scene_file(&path)?
+    };
     Ok(HttpResponse::json(200, &payload))
 }
 

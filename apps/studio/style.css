@@ -5587,3 +5587,168 @@ body {
   opacity: 0.4;
   cursor: default;
 }
+
+/* P2-9 built-in scene picker modal (digital twin pump hall is one click away) */
+body.modal-open {
+  overflow: hidden;
+}
+.scene-modal {
+  position: fixed;
+  inset: 0;
+  z-index: 120;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 24px;
+  background: rgba(8, 8, 8, 0.74);
+  backdrop-filter: blur(3px);
+}
+.scene-modal[hidden] {
+  display: none !important;
+}
+.scene-modal-card {
+  width: min(920px, calc(100vw - 32px));
+  max-height: calc(100vh - 48px);
+  overflow: auto;
+  padding: 14px 16px 16px;
+  background: #242424;
+  border: 1px solid #3c3c3c;
+  border-radius: 3px;
+  box-shadow: 0 22px 70px rgba(0, 0, 0, 0.72);
+}
+.scene-modal-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 12px;
+}
+.scene-modal-head h2 {
+  margin: 2px 0 0;
+  font-size: 18px;
+  font-weight: 600;
+  color: #ececec;
+  letter-spacing: 0.2px;
+}
+.scene-modal-head .eyebrow {
+  font-size: 8.5px;
+  letter-spacing: 1px;
+  color: #6fb1ff;
+}
+.scene-modal-close {
+  width: 26px;
+  height: 26px;
+  border: 1px solid transparent;
+  border-radius: 2px;
+  background: transparent;
+  color: #9e9e9e;
+  font-size: 18px;
+  line-height: 1;
+  cursor: pointer;
+}
+.scene-modal-close:hover {
+  background: #303030;
+  border-color: #3c3c3c;
+  color: #fff;
+}
+.scene-modal-note {
+  margin: 7px 0 9px;
+  font-size: 10.5px;
+  line-height: 1.5;
+  color: #9e9e9e;
+}
+.scene-modal-error {
+  margin: 6px 0 8px;
+  padding: 5px 8px;
+  border: 1px solid rgba(240, 128, 128, 0.5);
+  border-radius: 2px;
+  background: rgba(240, 128, 128, 0.08);
+  color: #f3b0b0;
+  font-size: 10.5px;
+}
+.scene-modal-loading {
+  margin: 0;
+  padding: 16px 0;
+  font-size: 11px;
+  color: #9e9e9e;
+}
+.scene-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px;
+}
+.scene-card {
+  display: flex;
+  flex-direction: column;
+  align-items: stretch;
+  gap: 4px;
+  padding: 9px 10px;
+  border: 1px solid #3c3c3c;
+  border-radius: 2px;
+  background: #1e1e1e;
+  color: #dcdcdc;
+  text-align: left;
+  cursor: pointer;
+}
+.scene-card:hover:not(:disabled) {
+  border-color: #2c7fe8;
+  background: #20262d;
+}
+.scene-card.is-current {
+  border-color: #2c7fe8;
+  box-shadow: inset 2px 0 0 #2c7fe8;
+}
+.scene-card.is-opening {
+  border-color: #2c7fe8;
+  background: #20262d;
+  opacity: 0.85;
+}
+.scene-card:disabled {
+  cursor: wait;
+}
+.scene-card-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+}
+.scene-card-badge {
+  font-size: 8.5px;
+  letter-spacing: 0.8px;
+  padding: 1px 5px;
+  border: 1px solid #3c3c3c;
+  border-radius: 2px;
+  color: #9e9e9e;
+}
+.scene-card-badge.is-flagship {
+  color: #8ec4ff;
+  border-color: #2c7fe8;
+  background: rgba(44, 127, 232, 0.14);
+}
+.scene-card-current {
+  font-size: 9px;
+  color: #6fb1ff;
+}
+.scene-card-title {
+  font-size: 13px;
+  font-weight: 600;
+  color: #f0f0f0;
+}
+.scene-card-desc {
+  font-size: 10.5px;
+  line-height: 1.45;
+  color: #9e9e9e;
+}
+.scene-card-meta {
+  font-size: 9px;
+  color: #6b6b6b;
+}
+.scene-card-state {
+  font-size: 9.5px;
+  color: #6fb1ff;
+  margin-top: 2px;
+}
+@media (max-width: 640px) {
+  .scene-grid {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}

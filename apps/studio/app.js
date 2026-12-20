@@ -57,6 +57,11 @@ const SCENE_TABS = ['entities', 'materials', 'settings', 'assets'];
     toolbarAssetsBtn: $('#toolbar-assets-btn'),
     toolbarImportBtn: $('#toolbar-import-btn'),
     toolbarSettingsBtn: $('#toolbar-settings-btn'),
+    toolbarSceneBtn: $('#toolbar-scene-btn'),
+    sceneModal: $('#scene-modal'),
+    sceneModalClose: $('#scene-modal-close'),
+    sceneModalError: $('#scene-modal-error'),
+    sceneList: $('#scene-list'),
     drawer: $('#drawer'),
     drawerToggle: $('#drawer-toggle'),
     drawerResizer: $('#drawer-resizer'),
@@ -161,6 +166,9 @@ const SCENE_TABS = ['entities', 'materials', 'settings', 'assets'];
     drawerCollapsed: false,
     menuOpen: null,
     startCardDismissed: false,
+    startCardForced: false,
+    scenesCache: null,
+    sceneOpening: null,
     busy: null, // null | 'prompt' | 'apply' | 'edit' | 'undo' | 'redo' | 'restore' | 'checkpoint' | 'model' | 'refresh'
     pending: null, // { promptText, batch, preview, receivedAt, ... }
     pendingAssistant: null, // { statusEl, toolWaitEl }
@@ -1047,7 +1055,11 @@ const SCENE_TABS = ['entities', 'materials', 'settings', 'assets'];
 
   function updateStartCard() {
     if (!els.startCard) return;
-    els.startCard.hidden = state.startCardDismissed || !state.connected;
+    const entityCount = Object.keys(state.sceneInfo?.scene?.entities ?? {}).length;
+    // Flagship digital-twin scenes are dense: don't cover their HUD with the
+    // getting-started card by default (Window menu can still show it).
+    const denseSceneHidden = entityCount >= 20 && !state.startCardForced;
+    els.startCard.hidden = state.startCardDismissed || !state.connected || denseSceneHidden;
   }
 
   function syncGizmoToolbar() {
@@ -1196,6 +1208,7 @@ const SCENE_TABS = ['entities', 'materials', 'settings', 'assets'];
     if (!popover || !anchor) return;
     const defs = {
       file: [
+        { label: '打开场景…', hint: 'Ctrl+O', action: 'openScene' },
         { label: '刷新状态', hint: 'F5', action: 'refresh' },
         { label: '打开资产浏览器', action: 'assets' },
         { label: '聚焦提示输入', action: 'focusPrompt' },
@@ -1269,7 +1282,8 @@ const SCENE_TABS = ['entities', 'materials', 'settings', 'assets'];
 
   function runMenuAction(action) {
     if (!action) return;
-    if (action === 'refresh') els.refreshBtn?.click();
+    if (action === 'openScene') void openSceneModal();
+    else if (action === 'refresh') els.refreshBtn?.click();
     else if (action === 'undo') els.undoBtn?.click();
     else if (action === 'redo') els.redoBtn?.click();
     else if (action === 'assets') setSceneTab('assets');
@@ -1289,8 +1303,138 @@ const SCENE_TABS = ['entities', 'materials', 'settings', 'assets'];
     else if (action.startsWith('drawer:')) setDrawerTab(action.slice(7));
     else if (action === 'startCard') {
       state.startCardDismissed = false;
+      state.startCardForced = true;
       updateStartCard();
     }
+  }
+
+  const BUILTIN_SCENE_META = {
+    'digital-twin-pump-hall.json': {
+      badge: 'FLAGSHIP',
+      desc: '室内泵房数字孪生 · 三泵组 · 592 节点 GLB · 22 贴图 · 遥测 HUD · 20 帧 · 1440×810',
+    },
+    'digital-twin-showcase.json': {
+      badge: 'DIGITAL TWIN',
+      desc: '旧数字孪生 showcase · 泵站模型 + 遥测绑定 + 贴图 · 20 帧 · 960×540',
+    },
+    'orbit-showcase.json': {
+      badge: 'EDITOR',
+      desc: '编辑器预览场 · 拾取 / Move / Rotate / Scale / 运行时预览 · 20 帧',
+    },
+    'animation-showcase.json': {
+      badge: 'ANIMATION',
+      desc: '属性动画 · 弹跳 / 环绕 / 缩放 / 旋转 / 漂浮 · 24 帧',
+    },
+    'daylight-study.json': { badge: 'SCENE', desc: 'Daylight Study 高调棚拍' },
+    'neon-tidal.json': { badge: 'SCENE', desc: 'Neon Tidal 霓虹潮汐' },
+    'amber-atelier.json': { badge: 'SCENE', desc: 'Amber Atelier 琥珀工作室' },
+    'pattern-gallery.json': { badge: 'PATTERN', desc: '程序化图案与材质画廊' },
+  };
+
+  function sceneModalError(message) {
+    if (!els.sceneModalError) return;
+    els.sceneModalError.hidden = !message;
+    els.sceneModalError.textContent = message || '';
+  }
+
+  function renderSceneList(scenes) {
+    if (!els.sceneList) return;
+    els.sceneList.replaceChildren();
+    const currentFile = String(state.server?.scene_summary?.id ?? '').split('/').pop();
+    for (const item of scenes) {
+      const meta = BUILTIN_SCENE_META[item.file] ?? { badge: 'SCENE', desc: '内置场景' };
+      const isCurrent = item.file === currentFile;
+      const card = el(
+        'button',
+        {
+          type: 'button',
+          class: `scene-card${isCurrent ? ' is-current' : ''}`,
+          'data-scene-path': item.path,
+          title: `打开 ${item.title}（新会话，revision 0）`,
+          onclick: (event) => void openBuiltinScene(item.path, event.currentTarget),
+        },
+        el(
+          'div',
+          { class: 'scene-card-top' },
+          el('span', { class: `scene-card-badge mono${meta.badge === 'FLAGSHIP' ? ' is-flagship' : ''}`, text: meta.badge }),
+          isCurrent ? el('span', { class: 'scene-card-current mono', text: '当前' }) : null,
+        ),
+        el('strong', { class: 'scene-card-title', text: item.title }),
+        el('span', { class: 'scene-card-desc', text: meta.desc }),
+        el(
+          'span',
+          { class: 'scene-card-meta mono' },
+          `${item.entities} entities · ${item.materials} materials · ${(Number(item.bytes || 0) / 1024).toFixed(1)} KB`,
+        ),
+        el('span', { class: 'scene-card-state mono', text: isCurrent ? '当前场景 · 点击重新打开' : '点击打开 →' }),
+      );
+      els.sceneList.append(card);
+    }
+  }
+
+  async function openSceneModal() {
+    if (!els.sceneModal) return;
+    closeMenus();
+    els.sceneModal.hidden = false;
+    document.body.classList.add('modal-open');
+    sceneModalError('');
+    if (!els.sceneList) return;
+    if (!state.scenesCache) els.sceneList.replaceChildren(el('p', { class: 'scene-modal-loading', text: '正在读取 /api/scenes…' }));
+    try {
+      const data = await api('GET', '/api/scenes');
+      state.scenesCache = Array.isArray(data?.scenes) ? data.scenes : [];
+      renderSceneList(state.scenesCache);
+    } catch (error) {
+      sceneModalError(error instanceof ApiError ? `${error.message}${error.hint ? `（${error.hint}）` : ''}` : String(error?.message || error));
+      els.sceneList.replaceChildren(el('p', { class: 'scene-modal-loading', text: '无法读取内置场景列表。' }));
+    }
+  }
+
+  function closeSceneModal() {
+    if (!els.sceneModal || state.sceneOpening) return;
+    els.sceneModal.hidden = true;
+    document.body.classList.remove('modal-open');
+  }
+
+  async function openBuiltinScene(path, button) {
+    if (state.sceneOpening) return;
+    state.sceneOpening = path;
+    sceneModalError('');
+    const cards = Array.from(els.sceneList?.querySelectorAll('.scene-card') ?? []);
+    for (const card of cards) card.disabled = true;
+    const stateNode = button?.querySelector?.('.scene-card-state');
+    if (button) button.classList.add('is-opening');
+    if (stateNode) stateNode.textContent = '正在打开并渲染初始 before/after…（数秒）';
+    try {
+      await api('POST', '/api/open-scene', { path });
+      // A new scene is a new Studio session; reload to reset all client state,
+      // history UI, runtime frames and badges from the server's new state.
+      window.location.reload();
+    } catch (error) {
+      state.sceneOpening = null;
+      for (const card of cards) card.disabled = false;
+      if (button) button.classList.remove('is-opening');
+      if (stateNode) stateNode.textContent = '点击打开 →';
+      sceneModalError(error instanceof ApiError ? `${error.message}${error.hint ? `（${error.hint}）` : ''}` : String(error?.message || error));
+    }
+  }
+
+  function bindSceneModal() {
+    els.toolbarSceneBtn?.addEventListener('click', () => void openSceneModal());
+    els.sceneModalClose?.addEventListener('click', closeSceneModal);
+    els.sceneModal?.addEventListener('click', (event) => {
+      if (event.target === els.sceneModal) closeSceneModal();
+    });
+    window.addEventListener('keydown', (event) => {
+      if (event.key === 'Escape' && els.sceneModal && !els.sceneModal.hidden) {
+        event.preventDefault();
+        closeSceneModal();
+      }
+      if ((event.ctrlKey || event.metaKey) && String(event.key || '').toLowerCase() === 'o') {
+        event.preventDefault();
+        if (els.sceneModal?.hidden !== false) void openSceneModal();
+      }
+    });
   }
 
   function bindMenus() {
@@ -1341,6 +1485,7 @@ const SCENE_TABS = ['entities', 'materials', 'settings', 'assets'];
     els.drawerResizer?.addEventListener('pointercancel', endDrag);
     els.startCardClose?.addEventListener('click', () => {
       state.startCardDismissed = true;
+      state.startCardForced = false;
       updateStartCard();
     });
     els.toolbarAssetsBtn?.addEventListener('click', () => setSceneTab('assets'));
@@ -4172,7 +4317,14 @@ const SCENE_TABS = ['entities', 'materials', 'settings', 'assets'];
     if (!scene) return;
     const entityIds = Object.keys(scene.entities ?? {}).sort();
     if (!state.sceneSelection.entityId || !entityIds.includes(state.sceneSelection.entityId)) {
-      state.sceneSelection.entityId = entityIds.includes('hero_cube') ? 'hero_cube' : (entityIds[0] ?? null);
+      // Prefer the known hero/model entity; for digital-twin scenes this selects
+      // pump_hall / pump_station instead of the camera (gizmo on the visible model).
+      const preferred = ['hero_cube', 'pump_hall', 'pump_station'].find((id) => entityIds.includes(id));
+      const firstDrawn = entityIds.find((id) => {
+        const entity = scene.entities[id];
+        return entity && (entity.model || entity.mesh) && !entity.camera;
+      });
+      state.sceneSelection.entityId = preferred ?? firstDrawn ?? entityIds[0] ?? null;
     }
     const materialIds = Object.keys(scene.materials ?? {}).sort();
     if (!state.sceneSelection.materialId || !materialIds.includes(state.sceneSelection.materialId)) {
@@ -7219,6 +7371,7 @@ const SCENE_TABS = ['entities', 'materials', 'settings', 'assets'];
     bindViewportInteraction();
     bindMenus();
     bindDrawer();
+    bindSceneModal();
     bindGizmoToolbar();
     setInterval(() => {
       if (!document.hidden) void refreshSimQuiet();
