@@ -517,6 +517,14 @@ fn route_api(req: &HttpRequest, shared: &Shared) -> Result<HttpResponse, StudioE
             require_method(method, "POST")?;
             handle_new_project(req, shared)
         }
+        "/api/purge-project" => {
+            require_method(method, "POST")?;
+            handle_purge_project(req, shared)
+        }
+        "/api/empty-trash" => {
+            require_method(method, "POST")?;
+            handle_empty_trash(shared)
+        }
         _ => Err(StudioError::not_found(format!("未知 API 路由：{method} {path}")).hint(API_ENDPOINTS_HINT)),
     }
 }
@@ -1056,6 +1064,26 @@ fn handle_new_project(req: &HttpRequest, shared: &Shared) -> Result<HttpResponse
     let payload = {
         let mut guard = lock_state(&shared.state);
         guard.new_project_file(&name)?
+    };
+    Ok(HttpResponse::json(200, &payload))
+}
+
+/// `POST /api/purge-project {name}`: permanently delete one trash entry.
+fn handle_purge_project(req: &HttpRequest, shared: &Shared) -> Result<HttpResponse, StudioError> {
+    let value = parse_json_body(&req.body)?;
+    let name = parse_project_name_body(value.as_ref())?;
+    let payload = {
+        let mut guard = lock_state(&shared.state);
+        guard.purge_project_file(&name)?
+    };
+    Ok(HttpResponse::json(200, &payload))
+}
+
+/// `POST /api/empty-trash`: permanently delete all trash entries (no body needed).
+fn handle_empty_trash(shared: &Shared) -> Result<HttpResponse, StudioError> {
+    let payload = {
+        let mut guard = lock_state(&shared.state);
+        guard.empty_project_trash()?
     };
     Ok(HttpResponse::json(200, &payload))
 }

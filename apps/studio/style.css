@@ -6484,3 +6484,10 @@ body.modal-open {
   color: #6b7480;
   font-size: 9px;
 }
+
+.trash-empty-btn {
+  margin-left: auto;
+}
+.trash-purge {
+  flex: 0 0 auto;
+}

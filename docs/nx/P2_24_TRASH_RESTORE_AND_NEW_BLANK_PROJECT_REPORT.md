@@ -3,6 +3,10 @@
 > **Follow-up:** P2-25 adds camera shot durations + ▶ sequence playback / ⏹ stop
 > (localStorage-only); all 22 E2Es pass. See
 > `P2_25_CAMERA_SHOT_TIMELINE_DURATIONS_PLAYBACK_REPORT.md` and RFC 0037.
+>
+> **Follow-up 2:** P2-26 adds 彻底删除 + 清空回收站 (two-step irreversible) via
+> RFC 0038 / `P2_26_TRASH_PURGE_AND_EMPTY_REPORT.md`; the "no purge" gap above is
+> closed (trash quota/expiry/undo remain absent).
 
 - Date: 2026-12-20
 - Baseline: P2-23 code `3495cce` / docs `fb1398e` (Rust 573 / 5 ignored; server

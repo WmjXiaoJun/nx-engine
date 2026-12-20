@@ -1904,6 +1904,77 @@ impl StudioState {
         }))
     }
 
+    /// P2-26: permanently delete one trashed project
+    /// (`projects/.trash/<name>.json`). Irreversible; missing entries are 400s.
+    pub fn purge_project_file(&mut self, name: &str) -> Result<Value, StudioError> {
+        let trash_relative = format!("projects/.trash/{name}.json");
+        let trash_path = self.config.engine_root.join("projects").join(".trash").join(format!("{name}.json"));
+        if !trash_path.is_file() {
+            return Err(StudioError::bad_request(format!("回收站没有项目：{name}"))
+                .hint("GET /api/trash-projects 列出回收站项目"));
+        }
+        std::fs::remove_file(&trash_path).map_err(|error| {
+            StudioError::bad_request(format!("彻底删除项目失败：{error}"))
+        })?;
+        self.add_log(
+            LogEntry::new(
+                "info",
+                "project.purge",
+                format!("已彻底删除回收站项目 {trash_relative}（不可恢复；不影响当前会话）"),
+            )
+            .with_revision(self.store.revision())
+            .with_generation(self.store.generation()),
+        );
+        self.persist_now("project.purge");
+        Ok(json!({
+            "ok": true,
+            "name": name,
+            "trashPath": trash_relative,
+            "purged": true,
+        }))
+    }
+
+    /// P2-26: permanently delete every trash project. Returns the removed names.
+    pub fn empty_project_trash(&mut self) -> Result<Value, StudioError> {
+        let trash_dir = self.config.engine_root.join("projects").join(".trash");
+        let mut removed: Vec<String> = Vec::new();
+        if trash_dir.is_dir() {
+            let entries = std::fs::read_dir(&trash_dir).map_err(|error| {
+                StudioError::bad_request(format!("无法读取回收站：{error}"))
+            })?;
+            for entry in entries.flatten() {
+                let path = entry.path();
+                if path.extension().and_then(|extension| extension.to_str()) != Some("json") {
+                    continue;
+                }
+                let Some(stem) = path.file_stem().and_then(|stem| stem.to_str()) else {
+                    continue;
+                };
+                std::fs::remove_file(&path).map_err(|error| {
+                    StudioError::bad_request(format!("清空回收站失败（{stem}）：{error}"))
+                })?;
+                removed.push(stem.to_string());
+            }
+            let _ = std::fs::remove_dir(&trash_dir);
+        }
+        removed.sort();
+        self.add_log(
+            LogEntry::new(
+                "info",
+                "project.trash.empty",
+                format!("已清空回收站（{} 个项目：{}；不可恢复）", removed.len(), removed.join(", ")),
+            )
+            .with_revision(self.store.revision())
+            .with_generation(self.store.generation()),
+        );
+        self.persist_now("project.trash.empty");
+        Ok(json!({
+            "ok": true,
+            "removed": removed,
+            "count": removed.len(),
+        }))
+    }
+
     /// P2-24: create a new project from `examples/nx/blank_scene.json`
     /// (camera + sun + ground, revision 0) and write `projects/<name>.json`.
     /// Never overwrites an existing project; the caller can then open it.

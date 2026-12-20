@@ -78,6 +78,7 @@ const SCENE_TABS = ['entities', 'materials', 'settings', 'assets'];
     projectRenameCancel: $('#project-rename-cancel'),
     projectNewBtn: $('#project-new-btn'),
     trashList: $('#trash-list'),
+    trashEmptyBtn: $('#trash-empty-btn'),
     prefsModal: $('#prefs-modal'),
     prefsModalClose: $('#prefs-modal-close'),
     prefsError: $('#prefs-error'),
@@ -202,6 +203,8 @@ const SCENE_TABS = ['entities', 'materials', 'settings', 'assets'];
     scenesCache: null,
     projectsCache: null,
     trashCache: null,
+    trashPurgeArmed: null,
+    trashEmptyArmed: false,
     projectSavedRevision: null,
     projectRenameTarget: null,
     projectDeleteArmed: null,
@@ -1675,8 +1678,18 @@ const SCENE_TABS = ['entities', 'materials', 'settings', 'assets'];
 
   function renderTrashList(items) {
     if (!els.trashList) return;
+    const hasItems = Array.isArray(items) && items.length > 0;
+    if (els.trashEmptyBtn) {
+      els.trashEmptyBtn.disabled = !hasItems;
+      els.trashEmptyBtn.textContent = state.trashEmptyArmed ? '确认清空回收站' : '清空回收站';
+      els.trashEmptyBtn.classList.toggle('btn-danger', state.trashEmptyArmed);
+      els.trashEmptyBtn.classList.toggle('btn-danger-ghost', !state.trashEmptyArmed);
+      els.trashEmptyBtn.title = state.trashEmptyArmed
+        ? '再次点击：永久删除回收站内全部项目（不可恢复）'
+        : '永久删除回收站内全部项目（两步确认，不可恢复）';
+    }
     els.trashList.replaceChildren();
-    if (!Array.isArray(items) || items.length === 0) {
+    if (!hasItems) {
       els.trashList.append(el('p', {
         class: 'project-list-empty', id: 'trash-empty',
         text: '回收站为空。删除的项目会先来这里（当前项目除外），可恢复到 projects/<name>.json。',
@@ -1684,6 +1697,7 @@ const SCENE_TABS = ['entities', 'materials', 'settings', 'assets'];
       return;
     }
     for (const item of items) {
+      const armed = state.trashPurgeArmed === item.name;
       els.trashList.append(el(
         'div',
         { class: 'project-trash-item', 'data-trash-name': item.name, title: `${item.path} · 删除于 ${item.deleted_unix ?? '?'}` },
@@ -1698,7 +1712,80 @@ const SCENE_TABS = ['entities', 'materials', 'settings', 'assets'];
           title: `恢复 ${item.name} → projects/${item.name}.json（不覆盖现有同名项目）`,
           onclick: () => void restoreTrashedProject(item.name),
         }, '恢复'),
+        el('button', {
+          type: 'button', class: `btn btn-xs ${armed ? 'btn-danger' : 'btn-danger-ghost'} trash-purge`, 'data-project-action': 'purge', 'data-project-name': item.name,
+          title: armed ? '再次点击：永久删除，不可恢复' : '永久删除回收站项目（两步确认，不可恢复）',
+          onclick: () => requestPurgeTrashedProject(item.name),
+        }, armed ? '确认彻底删除' : '彻底删除'),
       ));
+    }
+  }
+
+  function requestPurgeTrashedProject(name) {
+    if (!name) return;
+    if (state.trashPurgeArmed !== name) {
+      state.trashPurgeArmed = name;
+      state.trashEmptyArmed = false;
+      projectModalError('');
+      projectSaveStatus(`再次点击「确认彻底删除」以永久删除回收站项目 ${name}（4 秒内有效，不可恢复）`);
+      renderTrashList(state.trashCache ?? []);
+      setTimeout(() => {
+        if (state.trashPurgeArmed === name) {
+          state.trashPurgeArmed = null;
+          if (els.projectModal && !els.projectModal.hidden) renderTrashList(state.trashCache ?? []);
+        }
+      }, 4000);
+      return;
+    }
+    state.trashPurgeArmed = null;
+    void purgeTrashedProject(name);
+  }
+
+  async function purgeTrashedProject(name) {
+    projectModalError('');
+    try {
+      const payload = await api('POST', '/api/purge-project', { name });
+      projectSaveStatus(`已彻底删除回收站项目 ${name}（${payload?.trashPath ?? `projects/.trash/${name}.json`}，不可恢复）`);
+      appendSystem('success', `已彻底删除回收站项目 ${name}（不可恢复；不影响当前会话）`);
+      await refreshProjectList();
+    } catch (error) {
+      projectModalError(error instanceof ApiError ? `${error.message}${error.hint ? `（${error.hint}）` : ''}` : String(error?.message || error));
+      await refreshProjectList();
+    }
+  }
+
+  function requestEmptyTrash() {
+    const count = Array.isArray(state.trashCache) ? state.trashCache.length : 0;
+    if (count === 0) return;
+    if (!state.trashEmptyArmed) {
+      state.trashEmptyArmed = true;
+      state.trashPurgeArmed = null;
+      projectModalError('');
+      projectSaveStatus(`再次点击「确认清空回收站」以永久删除 ${count} 个项目（4 秒内有效，不可恢复）`);
+      renderTrashList(state.trashCache ?? []);
+      setTimeout(() => {
+        if (state.trashEmptyArmed) {
+          state.trashEmptyArmed = false;
+          if (els.projectModal && !els.projectModal.hidden) renderTrashList(state.trashCache ?? []);
+        }
+      }, 4000);
+      return;
+    }
+    state.trashEmptyArmed = false;
+    void emptyTrashNow();
+  }
+
+  async function emptyTrashNow() {
+    projectModalError('');
+    try {
+      const payload = await api('POST', '/api/empty-trash', {});
+      const removed = Array.isArray(payload?.removed) ? payload.removed : [];
+      projectSaveStatus(`已清空回收站（${removed.length} 个项目：${removed.join(', ') || '—'}；不可恢复）`);
+      appendSystem('success', `已清空回收站：永久删除 ${removed.length} 个项目（${removed.join(', ') || '—'}；不可恢复）`);
+      await refreshProjectList();
+    } catch (error) {
+      projectModalError(error instanceof ApiError ? `${error.message}${error.hint ? `（${error.hint}）` : ''}` : String(error?.message || error));
+      await refreshProjectList();
     }
   }
 
@@ -1744,6 +1831,8 @@ const SCENE_TABS = ['entities', 'materials', 'settings', 'assets'];
     projectModalError('');
     projectSaveStatus('');
     state.projectDeleteArmed = null;
+    state.trashPurgeArmed = null;
+    state.trashEmptyArmed = false;
     closeProjectRename();
     if (!state.projectsCache) {
       els.projectList?.replaceChildren(el('p', { class: 'scene-modal-loading', text: '正在读取 /api/projects…' }));
@@ -1949,6 +2038,7 @@ const SCENE_TABS = ['entities', 'materials', 'settings', 'assets'];
       void saveCurrentProject();
     });
     els.projectNewBtn?.addEventListener('click', () => void createBlankProject());
+    els.trashEmptyBtn?.addEventListener('click', requestEmptyTrash);
     els.projectNameInput?.addEventListener('input', () => {
       projectSaveStatus('');
       projectModalError('');

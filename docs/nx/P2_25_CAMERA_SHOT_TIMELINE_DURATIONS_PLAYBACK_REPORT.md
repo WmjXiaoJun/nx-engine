@@ -1,5 +1,9 @@
 # P2-25 Report — Camera shot timeline: per-shot durations + ▶ sequence playback / ⏹ stop
 
+> **Follow-up:** P2-26 adds trash permanent delete / empty trash (two-step,
+> irreversible); all 23 E2Es pass. See `P2_26_TRASH_PURGE_AND_EMPTY_REPORT.md`
+> and RFC 0038.
+
 - Date: 2026-12-20
 - Baseline: P2-24 code `2ab7e0e` / docs `ba4a215` (Rust 573 / 5 ignored; server
   147; MCP 10; 21 Studio E2Es 351 checks; mock 332; CI run `50621842770` 5/5)
