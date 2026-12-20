@@ -1,5 +1,9 @@
 # P2-28 Report — Camera shots in the scene schema: `shots`, 写入场景/从场景载入, project persistence, open-at-rev-0 fix
 
+> **Follow-up:** P2-29 adds a project autosave toggle (300 ms debounced save
+> after apply/undo/redo, pref persisted); all 26 E2Es pass. See
+> `P2_29_PROJECT_AUTOSAVE_REPORT.md` and RFC 0041.
+
 - Date: 2026-12-20
 - Baseline: P2-27 code `5ad8618` / docs `46f2e74` (Rust 573 / 5 ignored; server
   147; MCP 10; 24 Studio E2Es 384 checks; mock 332; CI run `50645120496` 5/5)

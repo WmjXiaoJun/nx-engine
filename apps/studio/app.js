@@ -79,6 +79,7 @@ const SCENE_TABS = ['entities', 'materials', 'settings', 'assets'];
     projectNewBtn: $('#project-new-btn'),
     trashList: $('#trash-list'),
     trashEmptyBtn: $('#trash-empty-btn'),
+    projectAutosaveToggle: $('#project-autosave-toggle'),
     prefsModal: $('#prefs-modal'),
     prefsModalClose: $('#prefs-modal-close'),
     prefsError: $('#prefs-error'),
@@ -208,6 +209,9 @@ const SCENE_TABS = ['entities', 'materials', 'settings', 'assets'];
     projectSavedRevision: null,
     projectRenameTarget: null,
     projectDeleteArmed: null,
+    autoSaveProject: false,
+    autoSaveTimer: null,
+    autoSaveInFlight: false,
     keymap: { move: 'w', rotate: 'e', scale: 'r', select: 'q', space: 'x', frame: 'f' },
     sequencer: { clipId: null, trackIndex: 0, keyIndex: null },
     shotPlayback: null,
@@ -1834,6 +1838,7 @@ const SCENE_TABS = ['entities', 'materials', 'settings', 'assets'];
     state.projectDeleteArmed = null;
     state.trashPurgeArmed = null;
     state.trashEmptyArmed = false;
+    syncAutoSaveToggle();
     closeProjectRename();
     if (!state.projectsCache) {
       els.projectList?.replaceChildren(el('p', { class: 'scene-modal-loading', text: '正在读取 /api/projects…' }));
@@ -1900,6 +1905,61 @@ const SCENE_TABS = ['entities', 'materials', 'settings', 'assets'];
     if (!currentProjectName() || state.projectSavedRevision === null) return false;
     const revision = Number(state.sceneInfo?.revision ?? state.server?.revision ?? 0);
     return revision !== Number(state.projectSavedRevision);
+  }
+
+  function loadAutoSavePref() {
+    try {
+      state.autoSaveProject = window.localStorage?.getItem(AUTOSAVE_STORAGE_KEY) === '1';
+    } catch {
+      state.autoSaveProject = false;
+    }
+    syncAutoSaveToggle();
+  }
+
+  function syncAutoSaveToggle() {
+    if (!els.projectAutosaveToggle) return;
+    els.projectAutosaveToggle.checked = Boolean(state.autoSaveProject);
+  }
+
+  function setAutoSaveProject(enabled) {
+    state.autoSaveProject = Boolean(enabled);
+    try {
+      window.localStorage?.setItem(AUTOSAVE_STORAGE_KEY, state.autoSaveProject ? '1' : '0');
+    } catch {}
+    syncAutoSaveToggle();
+    projectSaveStatus(state.autoSaveProject
+      ? '已开启自动保存：apply / undo / redo 后约 300 ms 写入当前项目（若当前是内置场景，需先另存为项目）'
+      : '已关闭自动保存：仍可用 Ctrl+S 手动保存当前项目');
+    if (state.autoSaveProject) maybeScheduleAutoSave();
+  }
+
+  function maybeScheduleAutoSave() {
+    if (!state.autoSaveProject || state.busy || state.sceneOpening) return;
+    if (!currentProjectName() || !isProjectDirty()) return;
+    if (state.autoSaveTimer !== null || state.autoSaveInFlight) return;
+    state.autoSaveTimer = setTimeout(() => {
+      state.autoSaveTimer = null;
+      void runAutoSave();
+    }, 300);
+  }
+
+  async function runAutoSave() {
+    if (!state.autoSaveProject || state.busy || state.sceneOpening || !isProjectDirty()) return;
+    const name = currentProjectName();
+    if (!name || state.autoSaveInFlight) return;
+    state.autoSaveInFlight = true;
+    try {
+      const payload = await api('POST', '/api/save-project', { name });
+      state.projectSavedRevision = Number(state.sceneInfo?.revision ?? state.server?.revision ?? 0);
+      appendSystem('success', `自动保存当前项目 ${payload?.path ?? `projects/${name}.json`} · revision ${state.projectSavedRevision}${payload?.bytes !== undefined ? ` · ${payload.bytes} B` : ''} · 已清除未保存标记（自动保存开启）`);
+      renderEditorChrome();
+    } catch (error) {
+      const message = error instanceof ApiError ? `${error.message}${error.hint ? `（${error.hint}）` : ''}` : String(error?.message || error);
+      appendSystem('error', `自动保存失败：${message}`);
+    } finally {
+      state.autoSaveInFlight = false;
+      if (state.autoSaveProject && isProjectDirty() && !state.busy) maybeScheduleAutoSave();
+    }
   }
 
   async function saveCurrentProjectFile() {
@@ -2040,6 +2100,7 @@ const SCENE_TABS = ['entities', 'materials', 'settings', 'assets'];
     });
     els.projectNewBtn?.addEventListener('click', () => void createBlankProject());
     els.trashEmptyBtn?.addEventListener('click', requestEmptyTrash);
+    els.projectAutosaveToggle?.addEventListener('change', (event) => setAutoSaveProject(Boolean(event.currentTarget.checked)));
     els.projectNameInput?.addEventListener('input', () => {
       projectSaveStatus('');
       projectModalError('');
@@ -3765,6 +3826,7 @@ const SCENE_TABS = ['entities', 'materials', 'settings', 'assets'];
   const CAMERA_SHOT_DEFAULT_DURATION = 1.5;
   const CAMERA_SHOT_MIN_DURATION = 0.2;
   const CAMERA_SHOT_MAX_DURATION = 20;
+  const AUTOSAVE_STORAGE_KEY = 'nx.studio.autosave.v1';
   const DEFAULT_KEYMAP = Object.freeze({ move: 'w', rotate: 'e', scale: 'r', select: 'q', space: 'x', frame: 'f' });
   const KEYMAP_ACTIONS = [
     { key: 'move', label: '移动工具' },
@@ -6735,6 +6797,7 @@ const SCENE_TABS = ['entities', 'materials', 'settings', 'assets'];
     renderActions();
     renderScenePanel(false);
     syncSceneControls();
+    maybeScheduleAutoSave();
   }
 
   // ── actions ────────────────────────────────────────────────────────────────
@@ -10600,6 +10663,7 @@ const SCENE_TABS = ['entities', 'materials', 'settings', 'assets'];
 
   function init() {
     loadPrefs();
+    loadAutoSavePref();
     if (!els.app) return;
     els.sendIcon.innerHTML = ICONS.send;
     bindEvents();

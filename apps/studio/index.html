@@ -499,6 +499,11 @@
             <span class="field-note" id="project-name-note">1–48 字符；可含空格 / 中文，不能含路径分隔符或 / \ : * ? " &lt; &gt; |</span>
             <span class="field-note mono" id="project-save-status" role="status"></span>
           </form>
+          <label class="project-autosave-toggle" title="开启后：apply / undo / redo 等导致项目变更后约 300 ms 自动写入当前 projects/<name>.json（本地持久化，不弹窗）">
+            <input type="checkbox" id="project-autosave-toggle">
+            <span>自动保存当前项目</span>
+            <span class="field-note">默认关闭；开启后每次 apply / undo / redo 后防抖约 300 ms 写入 <code>projects/&lt;name&gt;.json</code> 并清除「项目未保存」；内置场景不自动保存，仍可 Ctrl+S 手动保存。开关保存在本机 localStorage。</span>
+          </label>
           <form class="project-save-form" id="project-rename-form" hidden>
             <label class="project-name-label" for="project-rename-input">重命名 <strong id="project-rename-from"></strong> →</label>
             <input id="project-rename-input" name="project-new-name" type="text" maxlength="48" autocomplete="off" spellcheck="false" placeholder="new-name">
