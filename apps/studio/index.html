@@ -495,6 +495,7 @@
             <label class="project-name-label" for="project-name-input">项目名</label>
             <input id="project-name-input" name="project-name" type="text" maxlength="48" autocomplete="off" spellcheck="false" placeholder="my-project" aria-describedby="project-name-note">
             <button type="submit" class="btn btn-sm btn-primary" id="project-save-btn">另存为项目</button>
+            <button type="button" class="btn btn-sm btn-ghost" id="project-new-btn" title="用空白模板（camera + sun + ground，revision 0）新建并打开项目；不会覆盖已有项目">＋ 新建空白项目</button>
             <span class="field-note" id="project-name-note">1–48 字符；可含空格 / 中文，不能含路径分隔符或 / \ : * ? " &lt; &gt; |</span>
             <span class="field-note mono" id="project-save-status" role="status"></span>
           </form>
@@ -507,6 +508,13 @@
           </form>
           <div class="project-list" id="project-list">
             <p class="scene-modal-loading">正在读取 /api/projects…</p>
+          </div>
+          <div class="project-trash-head">
+            <strong>回收站</strong>
+            <span class="field-note">删除的项目先移入 projects/.trash/，可恢复；同名旧回收项会被最新删除替换；当前项目不可删除。</span>
+          </div>
+          <div class="project-list project-trash-list" id="trash-list">
+            <p class="scene-modal-loading">正在读取回收站…</p>
           </div>
         </div>
       </div>

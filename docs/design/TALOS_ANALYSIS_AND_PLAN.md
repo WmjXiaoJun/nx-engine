@@ -8,7 +8,7 @@
   NX 已有 SceneStore 事务/图像 diff/Studio/严格 schema 等很好的底座，接下来要补齐 **Agent 接口层、资产浏览器、
   交互式 viewport/sequencer、项目与工作区、质量/性能反馈**。
 
-> **实施状态（2026-12-20，P2-3 → P2-23）**：P0-A `nx-mcp` 已落地（**20 tools**，真实后端
+> **实施状态（2026-12-20，P2-3 → P2-24）**：P0-A `nx-mcp` 已落地（**20 tools**，真实后端
 > smoke 33/33）；P0-B 泵房旗舰已落地并追加 `settings.cinematic`（SSR/SSAO/程序化 IBL/
 > 体积雾/DOF/色散/暗角）、`scene.overlays` 动态 HUD 文字和 `Material.alpha_mode`；
 > P0-C 资产浏览器首版已落地（`/api/assets` + `/api/asset-file` + Studio `资产` 页签，
@@ -94,13 +94,17 @@
 > **P2-23 Alt+点击复制**：视口 Alt+点击实体（非手柄）→ `/api/pick` 仅取被点击实体；锁定/空点忽略并记日志；
 > 否则 `makeEntityCopy`（原地独立副本 `<id>_copy`、名 `… Copy`、tags copy 非 hero）一次 spawn、选中副本、
 > 一次 undo；多选只复制被点击实体；Alt+拖手柄仍复制拖拽。alt-click E2E **12/12**。**独立副本，非实例/Prefab；无拖到光标。**
+> **P2-24 项目回收站 + 新建空白项目**：删除（非当前）改为移入 `projects/.trash/<name>.json`（同名旧回收项覆盖）；
+> `GET /api/trash-projects`、`POST /api/restore-project`（目标存在则拒绝，不覆盖）；弹窗回收站列表+恢复；
+> `#project-new-btn` / `POST /api/new-project` 从 `examples/nx/blank_scene.json`（camera+sun+ground，rev 0）
+> 新建并打开；已有同名则拒。trash/new-project E2E **11/11**。**无彻底删除/清空回收站；一名一槽；模板固定。**
 > **仍未做**：真正的实时渲染循环/逐帧 60 fps 视口与帧流式传输
 > （当前 tick 只推进模拟/遥测，不逐帧出图；编辑器视口仍是 PNG）、套索/替换式框选、层级/父子、
 > 移动中心环、vertex/edge 吸附与法线对齐（当前 SURFACE 为 AABB 命中、枢轴贴点无 resting offset）、
 > 环的真实几何遮挡（当前仅深度淡化，暗半仍可拖）、实例化/层级复制（Alt 点击复制已有独立副本）、
 > 实时相机预览/滚轮逐事件重渲染延迟、光标枢轴/碰撞/俯仰限制/正交相机/聚焦全部、
 > 圆环远半遮挡、分项吸附值菜单（当前 Shift+点击循环）、
-> 锁定持久化/删除保护、子网格拾取、项目 autosave/恢复/回收站/空白场景/项目资产、
+> 锁定持久化/删除保护、子网格拾取、项目 autosave/崩溃恢复/回收站彻底删除/项目资产、
 > 相机镜头时长/剪辑/定时播放/写入项目、Jobs 持久队列/日志导出/清空/流式、片段管理/F 曲线/拖拽关键帧/实时动画求值、
 > jobs/evidence、真实外部数据源、authored HDRI 等（P1/P2）；Talos 的 Preferences/
 > 快捷键（仅 6 个可映射，固定 Ctrl 键不可改）/Jobs 持久队列/实时视口仍是差距；项目系统已有另存为/列表/打开/重命名/两步删除/
@@ -124,7 +128,8 @@
 > `docs/nx/P2_20_CAMERA_SHOT_BOOKMARKS_REPORT.md`、
 > `docs/nx/P2_21_OUTPUT_LOG_JOBS_PANEL_REPORT.md`、
 > `docs/nx/P2_22_CENTRE_PIVOT_MODE_REPORT.md`、
-> `docs/nx/P2_23_ALT_CLICK_DUPLICATE_REPORT.md`、RFC 0015–0035。
+> `docs/nx/P2_23_ALT_CLICK_DUPLICATE_REPORT.md`、
+> `docs/nx/P2_24_TRASH_RESTORE_AND_NEW_BLANK_PROJECT_REPORT.md`、RFC 0015–0036。
 
 ## 1. 资料来源与阅读范围
 

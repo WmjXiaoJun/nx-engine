@@ -37,6 +37,8 @@ const PROFILE_DIR = path.join(OUT_DIR, 'chrome-profile');
 const ENGINE_ROOT = process.cwd();
 const PROJECTS_DIR = path.join(ENGINE_ROOT, 'projects');
 const PROJECTS_DIR_EXISTED = fs.existsSync(PROJECTS_DIR);
+const TRASH_DIR = path.join(PROJECTS_DIR, '.trash');
+const TRASH_DIR_EXISTED = fs.existsSync(TRASH_DIR);
 fs.mkdirSync(OUT_DIR, { recursive: true });
 
 const PID = process.pid;
@@ -158,6 +160,7 @@ async function findPageTarget() {
   throw new Error('could not find Chrome page target');
 }
 function projectFile(name) { return path.join(PROJECTS_DIR, `${name}.json`); }
+function trashFile(name) { return path.join(TRASH_DIR, `${name}.json`); }
 function titleFromName(name) {
   return name.split(/[_\-\s]+/).filter(Boolean).map((word) => word[0].toUpperCase() + word.slice(1)).join(' ');
 }
@@ -174,7 +177,7 @@ async function saveAs(cdp, name) {
 let cdp = null;
 const screenshots = {};
 fs.rmSync(PROFILE_DIR, { recursive: true, force: true });
-for (const name of TEST_NAMES) { try { fs.rmSync(projectFile(name), { force: true }); } catch {} }
+for (const name of TEST_NAMES) { try { fs.rmSync(projectFile(name), { force: true }); fs.rmSync(trashFile(name), { force: true }); } catch {} }
 const chrome = spawn(CHROME, [
   '--headless=new', `--remote-debugging-port=${CDP_PORT}`, '--remote-debugging-address=127.0.0.1',
   `--user-data-dir=${PROFILE_DIR}`, '--window-size=1440,900', '--force-device-scale-factor=1',
@@ -305,7 +308,10 @@ try {
   for (let attempt = 0; attempt < 5; attempt += 1) {
     try { fs.rmSync(PROFILE_DIR, { recursive: true, force: true }); break; } catch { await sleep(300); }
   }
-  for (const name of TEST_NAMES) { try { fs.rmSync(projectFile(name), { force: true }); } catch {} }
+  for (const name of TEST_NAMES) { try { fs.rmSync(projectFile(name), { force: true }); fs.rmSync(trashFile(name), { force: true }); } catch {} }
+  try {
+    if (!TRASH_DIR_EXISTED && fs.existsSync(TRASH_DIR) && fs.readdirSync(TRASH_DIR).length === 0) fs.rmdirSync(TRASH_DIR);
+  } catch {}
   try {
     if (!PROJECTS_DIR_EXISTED && fs.existsSync(PROJECTS_DIR) && fs.readdirSync(PROJECTS_DIR).length === 0) fs.rmdirSync(PROJECTS_DIR);
   } catch {}

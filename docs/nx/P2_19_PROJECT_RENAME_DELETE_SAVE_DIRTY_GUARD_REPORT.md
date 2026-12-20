@@ -3,6 +3,12 @@
 > **Follow-up:** P2-20 adds camera shot bookmarks in Sequencer (localStorage,
 > per scene; shot list survives current-project rename) and all 17 E2Es pass. See
 > `P2_20_CAMERA_SHOT_BOOKMARKS_REPORT.md` and RFC 0032.
+>
+> **Delete behaviour changed in P2-24:** `POST /api/delete-project` now moves a
+> non-current project into `projects/.trash/<name>.json` instead of removing it;
+> a 回收站 list + 恢复 restores it (no overwrite). See RFC 0036 and
+> `P2_24_TRASH_RESTORE_AND_NEW_BLANK_PROJECT_REPORT.md`; the 14/14 result in
+> this report was re-run green after the trash change.
 
 - Date: 2026-12-20
 - Baseline: P2-18 code `76077fb` / docs `9e5b446` (Rust 572 / 5 ignored; server

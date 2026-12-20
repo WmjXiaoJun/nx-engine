@@ -76,6 +76,8 @@ const SCENE_TABS = ['entities', 'materials', 'settings', 'assets'];
     projectRenameInput: $('#project-rename-input'),
     projectRenameConfirm: $('#project-rename-confirm'),
     projectRenameCancel: $('#project-rename-cancel'),
+    projectNewBtn: $('#project-new-btn'),
+    trashList: $('#trash-list'),
     prefsModal: $('#prefs-modal'),
     prefsModalClose: $('#prefs-modal-close'),
     prefsError: $('#prefs-error'),
@@ -199,6 +201,7 @@ const SCENE_TABS = ['entities', 'materials', 'settings', 'assets'];
     startCardForced: false,
     scenesCache: null,
     projectsCache: null,
+    trashCache: null,
     projectSavedRevision: null,
     projectRenameTarget: null,
     projectDeleteArmed: null,
@@ -1654,12 +1657,79 @@ const SCENE_TABS = ['entities', 'materials', 'settings', 'assets'];
   async function refreshProjectList() {
     if (!els.projectList) return;
     try {
-      const data = await api('GET', '/api/projects');
+      const [data, trash] = await Promise.all([
+        api('GET', '/api/projects'),
+        api('GET', '/api/trash-projects').catch(() => ({ projects: [] })),
+      ]);
       state.projectsCache = Array.isArray(data?.projects) ? data.projects : [];
+      state.trashCache = Array.isArray(trash?.projects) ? trash.projects : [];
       renderProjectList(state.projectsCache);
+      renderTrashList(state.trashCache);
     } catch (error) {
       projectModalError(error instanceof ApiError ? `${error.message}${error.hint ? `（${error.hint}）` : ''}` : String(error?.message || error));
       els.projectList.replaceChildren(el('p', { class: 'scene-modal-loading', text: '无法读取项目列表。' }));
+    }
+  }
+
+  function renderTrashList(items) {
+    if (!els.trashList) return;
+    els.trashList.replaceChildren();
+    if (!Array.isArray(items) || items.length === 0) {
+      els.trashList.append(el('p', {
+        class: 'project-list-empty', id: 'trash-empty',
+        text: '回收站为空。删除的项目会先来这里（当前项目除外），可恢复到 projects/<name>.json。',
+      }));
+      return;
+    }
+    for (const item of items) {
+      els.trashList.append(el(
+        'div',
+        { class: 'project-trash-item', 'data-trash-name': item.name, title: `${item.path} · 删除于 ${item.deleted_unix ?? '?'}` },
+        el(
+          'div',
+          { class: 'project-trash-info' },
+          el('strong', { text: item.name }),
+          el('span', { class: 'mono', text: `${item.entities ?? '?'} entities · ${item.materials ?? '?'} materials · ${(Number(item.bytes || 0) / 1024).toFixed(1)} KB · ${item.title ?? ''}` }),
+        ),
+        el('button', {
+          type: 'button', class: 'btn btn-xs btn-primary trash-restore', 'data-project-action': 'restore', 'data-project-name': item.name,
+          title: `恢复 ${item.name} → projects/${item.name}.json（不覆盖现有同名项目）`,
+          onclick: () => void restoreTrashedProject(item.name),
+        }, '恢复'),
+      ));
+    }
+  }
+
+  async function restoreTrashedProject(name) {
+    if (!name || state.busy) return;
+    projectModalError('');
+    try {
+      const payload = await api('POST', '/api/restore-project', { name });
+      projectSaveStatus(`已从回收站恢复 ${name} · ${payload?.path ?? `projects/${name}.json`}`);
+      appendSystem('success', `已从回收站恢复项目 ${name} → ${payload?.path ?? `projects/${name}.json`}`);
+      await refreshProjectList();
+    } catch (error) {
+      projectModalError(error instanceof ApiError ? `${error.message}${error.hint ? `（${error.hint}）` : ''}` : String(error?.message || error));
+      await refreshProjectList();
+    }
+  }
+
+  async function createBlankProject() {
+    if (state.sceneOpening) return;
+    const raw = String(els.projectNameInput?.value ?? '').trim();
+    if (!raw) {
+      projectModalError('请输入新项目名（1–48 字符），再点击「＋ 新建空白项目」。');
+      els.projectNameInput?.focus();
+      return;
+    }
+    projectModalError('');
+    projectSaveStatus('');
+    try {
+      const payload = await api('POST', '/api/new-project', { name: raw });
+      appendSystem('success', `已新建空白项目 ${payload?.path ?? `projects/${raw}.json`}（camera + sun + ground，revision 0）；正在打开…`);
+      await openSavedProject(String(payload?.name ?? raw));
+    } catch (error) {
+      projectModalError(error instanceof ApiError ? `${error.message}${error.hint ? `（${error.hint}）` : ''}` : String(error?.message || error));
     }
   }
 
@@ -1677,6 +1747,11 @@ const SCENE_TABS = ['entities', 'materials', 'settings', 'assets'];
       els.projectList?.replaceChildren(el('p', { class: 'scene-modal-loading', text: '正在读取 /api/projects…' }));
     } else {
       renderProjectList(state.projectsCache);
+    }
+    if (!state.trashCache) {
+      els.trashList?.replaceChildren(el('p', { class: 'scene-modal-loading', text: '正在读取回收站…' }));
+    } else {
+      renderTrashList(state.trashCache);
     }
     await refreshProjectList();
     els.projectNameInput?.focus();
@@ -1829,8 +1904,8 @@ const SCENE_TABS = ['entities', 'materials', 'settings', 'assets'];
   async function deleteSavedProject(name) {
     try {
       const payload = await api('POST', '/api/delete-project', { name });
-      projectSaveStatus(`已删除项目 ${name} · ${payload?.path ?? `projects/${name}.json`}`);
-      appendSystem('success', `已删除项目 ${name}（不影响当前会话）`);
+      projectSaveStatus(`已删除项目 ${name} · 已移入回收站 ${payload?.trashPath ?? `projects/.trash/${name}.json`}（可恢复）`);
+      appendSystem('success', `已删除项目 ${name} → 回收站（可恢复；不影响当前会话）`);
       await refreshProjectList();
     } catch (error) {
       projectModalError(error instanceof ApiError ? `${error.message}${error.hint ? `（${error.hint}）` : ''}` : String(error?.message || error));
@@ -1871,6 +1946,7 @@ const SCENE_TABS = ['entities', 'materials', 'settings', 'assets'];
       event.preventDefault();
       void saveCurrentProject();
     });
+    els.projectNewBtn?.addEventListener('click', () => void createBlankProject());
     els.projectNameInput?.addEventListener('input', () => {
       projectSaveStatus('');
       projectModalError('');

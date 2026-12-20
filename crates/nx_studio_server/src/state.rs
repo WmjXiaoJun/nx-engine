@@ -1821,8 +1821,9 @@ impl StudioState {
         }))
     }
 
-    /// P2-19: delete `projects/<name>.json`. The currently open project is
-    /// protected (open another scene/project first); missing files are 400s.
+    /// P2-24: move `projects/<name>.json` into `projects/.trash/<name>.json`
+    /// (recoverable; a same-name older trash entry is replaced). The currently
+    /// open project is still protected; missing files are 400s.
     pub fn delete_project_file(&mut self, name: &str) -> Result<Value, StudioError> {
         let relative = format!("projects/{name}.json");
         if self.config.scene_label == relative {
@@ -1834,20 +1835,122 @@ impl StudioState {
             return Err(StudioError::bad_request(format!("项目不存在：{name}"))
                 .hint("GET /api/projects 列出已保存项目"));
         }
-        std::fs::remove_file(&path).map_err(|error| {
-            StudioError::bad_request(format!("删除项目失败：{error}"))
+        let trash_dir = self.config.engine_root.join("projects").join(".trash");
+        std::fs::create_dir_all(&trash_dir).map_err(|error| {
+            StudioError::bad_request(format!("无法创建回收站目录：{error}"))
+        })?;
+        let trash_relative = format!("projects/.trash/{name}.json");
+        let trash_path = trash_dir.join(format!("{name}.json"));
+        if trash_path.exists() {
+            std::fs::remove_file(&trash_path).map_err(|error| {
+                StudioError::bad_request(format!("无法替换回收站中的同名项目：{error}"))
+            })?;
+        }
+        std::fs::rename(&path, &trash_path).map_err(|error| {
+            StudioError::bad_request(format!("移入回收站失败：{error}"))
         })?;
         self.add_log(
             LogEntry::new(
                 "info",
-                "project.delete",
-                format!("已删除项目 {relative}（不影响当前会话）"),
+                "project.trash",
+                format!("已将项目 {relative} 移入回收站 {trash_relative}（可恢复；不影响当前会话）"),
             )
             .with_revision(self.store.revision())
             .with_generation(self.store.generation()),
         );
-        self.persist_now("project.delete");
-        Ok(json!({ "ok": true, "name": name, "path": relative }))
+        self.persist_now("project.trash");
+        Ok(json!({
+            "ok": true,
+            "name": name,
+            "path": relative,
+            "trashPath": trash_relative,
+            "trashed": true,
+        }))
+    }
+
+    /// P2-24: restore `projects/.trash/<name>.json` → `projects/<name>.json`.
+    /// Never overwrites an existing live project; missing trash entries are 400s.
+    pub fn restore_project_file(&mut self, name: &str) -> Result<Value, StudioError> {
+        let relative = format!("projects/{name}.json");
+        let target = self.config.engine_root.join(&relative);
+        if target.exists() {
+            return Err(StudioError::bad_request(format!("目标项目已存在：{name}"))
+                .hint("先重命名或删除现有同名项目，再恢复回收站项目"));
+        }
+        let trash_path = self.config.engine_root.join("projects").join(".trash").join(format!("{name}.json"));
+        if !trash_path.is_file() {
+            return Err(StudioError::bad_request(format!("回收站没有项目：{name}"))
+                .hint("GET /api/trash-projects 列出回收站项目"));
+        }
+        std::fs::rename(&trash_path, &target).map_err(|error| {
+            StudioError::bad_request(format!("恢复项目失败：{error}"))
+        })?;
+        let trash_relative = format!("projects/.trash/{name}.json");
+        self.add_log(
+            LogEntry::new(
+                "info",
+                "project.restore",
+                format!("已从回收站恢复 {trash_relative} → {relative}（不影响当前会话）"),
+            )
+            .with_revision(self.store.revision())
+            .with_generation(self.store.generation()),
+        );
+        self.persist_now("project.restore");
+        Ok(json!({
+            "ok": true,
+            "name": name,
+            "path": relative,
+            "title": scene_title(&relative),
+        }))
+    }
+
+    /// P2-24: create a new project from `examples/nx/blank_scene.json`
+    /// (camera + sun + ground, revision 0) and write `projects/<name>.json`.
+    /// Never overwrites an existing project; the caller can then open it.
+    pub fn new_project_file(&mut self, name: &str) -> Result<Value, StudioError> {
+        let relative = format!("projects/{name}.json");
+        let target = self.config.engine_root.join(&relative);
+        if target.exists() {
+            return Err(StudioError::bad_request(format!("项目已存在：{name}"))
+                .hint("换一个项目名，或先打开 / 删除已有项目"));
+        }
+        let template_path = self.config.engine_root.join("examples").join("nx").join("blank_scene.json");
+        let text = std::fs::read_to_string(&template_path).map_err(|error| {
+            StudioError::bad_request(format!("无法读取空白场景模板：{error}"))
+                .hint("需要 examples/nx/blank_scene.json")
+        })?;
+        let scene = Scene::from_json_str(&text).map_err(|error| {
+            StudioError::bad_request(format!("空白场景模板校验失败：{error}"))
+        })?;
+        let pretty = serde_json::to_string_pretty(&scene).map_err(|error| {
+            StudioError::bad_request(format!("无法序列化空白场景：{error}"))
+        })?;
+        std::fs::create_dir_all(self.config.engine_root.join("projects")).map_err(|error| {
+            StudioError::bad_request(format!("无法创建 projects 目录：{error}"))
+        })?;
+        std::fs::write(&target, format!("{pretty}\n")).map_err(|error| {
+            StudioError::bad_request(format!("写入新项目失败：{error}"))
+        })?;
+        let entities = scene.entities.len();
+        let materials = scene.materials.len();
+        self.add_log(
+            LogEntry::new(
+                "info",
+                "project.new",
+                format!("已新建空白项目 {relative}（camera + sun + ground，revision 0；模板 examples/nx/blank_scene.json）"),
+            )
+            .with_revision(self.store.revision())
+            .with_generation(self.store.generation()),
+        );
+        self.persist_now("project.new");
+        Ok(json!({
+            "ok": true,
+            "name": name,
+            "path": relative,
+            "title": scene_title(&relative),
+            "entities": entities,
+            "materials": materials,
+        }))
     }
 
     fn open_scene_in_dir(&mut self, relative: &str, dir: &str) -> Result<Value, StudioError> {

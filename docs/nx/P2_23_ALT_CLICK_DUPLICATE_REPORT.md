@@ -1,5 +1,9 @@
 # P2-23 Report — Alt+click duplicate: duplicate just the clicked entity in place (spawn + select + undo)
 
+> **Follow-up:** P2-24 turns project delete into recoverable trash + restore and
+> adds new blank project creation; all 21 E2Es pass. See
+> `P2_24_TRASH_RESTORE_AND_NEW_BLANK_PROJECT_REPORT.md` and RFC 0036.
+
 - Date: 2026-12-20
 - Baseline: P2-22 code `8513c8d` / docs `ffc6262` (Rust 573 / 5 ignored; server
   147; MCP 10; 19 Studio E2Es 328 checks; mock 332; CI run `50618255315` 5/5)

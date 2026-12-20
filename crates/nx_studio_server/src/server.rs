@@ -505,6 +505,18 @@ fn route_api(req: &HttpRequest, shared: &Shared) -> Result<HttpResponse, StudioE
             require_method(method, "POST")?;
             handle_delete_project(req, shared)
         }
+        "/api/trash-projects" => {
+            require_method(method, "GET")?;
+            handle_trash_projects(shared)
+        }
+        "/api/restore-project" => {
+            require_method(method, "POST")?;
+            handle_restore_project(req, shared)
+        }
+        "/api/new-project" => {
+            require_method(method, "POST")?;
+            handle_new_project(req, shared)
+        }
         _ => Err(StudioError::not_found(format!("未知 API 路由：{method} {path}")).hint(API_ENDPOINTS_HINT)),
     }
 }
@@ -977,6 +989,73 @@ fn handle_delete_project(req: &HttpRequest, shared: &Shared) -> Result<HttpRespo
     let payload = {
         let mut guard = lock_state(&shared.state);
         guard.delete_project_file(&name)?
+    };
+    Ok(HttpResponse::json(200, &payload))
+}
+
+/// `GET /api/trash-projects`: projects in `projects/.trash/*.json` (P2-24).
+fn handle_trash_projects(shared: &Shared) -> Result<HttpResponse, StudioError> {
+    let root = shared.config.engine_root.join("projects").join(".trash");
+    let mut items: Vec<Value> = Vec::new();
+    if let Ok(entries) = std::fs::read_dir(&root) {
+        for entry in entries.flatten() {
+            let path = entry.path();
+            if path.extension().and_then(|extension| extension.to_str()) != Some("json") {
+                continue;
+            }
+            let Some(stem) = path.file_stem().and_then(|stem| stem.to_str()) else {
+                continue;
+            };
+            let Ok(text) = std::fs::read_to_string(&path) else {
+                continue;
+            };
+            let Ok(scene) = Scene::from_json_str(&text) else {
+                continue;
+            };
+            let metadata = entry.metadata().ok();
+            let bytes = metadata.as_ref().map(|meta| meta.len()).unwrap_or(text.len() as u64);
+            let deleted_unix = metadata
+                .and_then(|meta| meta.modified().ok())
+                .and_then(|time| time.duration_since(std::time::UNIX_EPOCH).ok())
+                .map(|duration| duration.as_secs())
+                .unwrap_or(0);
+            items.push(json!({
+                "name": stem,
+                "file": format!("{stem}.json"),
+                "path": format!("projects/.trash/{stem}.json"),
+                "title": crate::state::scene_title(&format!("projects/{stem}.json")),
+                "entities": scene.entities.len(),
+                "materials": scene.materials.len(),
+                "bytes": bytes,
+                "deleted_unix": deleted_unix,
+            }));
+        }
+    }
+    items.sort_by(|a, b| {
+        b["deleted_unix"].as_u64().cmp(&a["deleted_unix"].as_u64())
+            .then_with(|| a["name"].as_str().cmp(&b["name"].as_str()))
+    });
+    Ok(HttpResponse::json(200, &json!({ "directory": "projects/.trash", "projects": items })))
+}
+
+/// `POST /api/restore-project {name}`: move a trashed project back.
+fn handle_restore_project(req: &HttpRequest, shared: &Shared) -> Result<HttpResponse, StudioError> {
+    let value = parse_json_body(&req.body)?;
+    let name = parse_project_name_body(value.as_ref())?;
+    let payload = {
+        let mut guard = lock_state(&shared.state);
+        guard.restore_project_file(&name)?
+    };
+    Ok(HttpResponse::json(200, &payload))
+}
+
+/// `POST /api/new-project {name}`: write a blank project from the template.
+fn handle_new_project(req: &HttpRequest, shared: &Shared) -> Result<HttpResponse, StudioError> {
+    let value = parse_json_body(&req.body)?;
+    let name = parse_project_name_body(value.as_ref())?;
+    let payload = {
+        let mut guard = lock_state(&shared.state);
+        guard.new_project_file(&name)?
     };
     Ok(HttpResponse::json(200, &payload))
 }
