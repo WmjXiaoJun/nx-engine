@@ -62,6 +62,7 @@
 | Scene picker E2E | 11/11 |
 | Node mock smoke | 332/332 |
 | Rust 12-package suite / server / MCP | unchanged 568 / 5 ignored · server 142 · MCP 10 |
+| GitHub Actions `nx-ci` | run `50591025355` (commit `88cdfcc`): **5/5 jobs success** — core Ubuntu + Windows, Bevy integration crates, wasm32 check, Studio mock smoke 332 |
 
 Multi-select E2E covers: single selection/primary/overlay; Shift-click ice+steel
 → 3 selected, primary steel, 2 secondary markers; Ctrl+click visible hero point
