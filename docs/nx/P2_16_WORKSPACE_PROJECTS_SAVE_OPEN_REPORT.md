@@ -86,6 +86,7 @@
 | Node mock smoke | 332/332 |
 | Rust 12-package suite | **572 passed / 0 failed / 5 ignored** (+1 parser test) |
 | `nx_studio_server --lib` / `nx_mcp` | **146** / 10 |
+| GitHub Actions `nx-ci` | run `50600751153` (commit `a3ffb77`): **5/5 jobs success** — core Ubuntu + Windows, Bevy integration crates, wasm32 check, Studio mock smoke 332 |
 
 Artifacts: `out/studio/verify/projects-e2e/` (result JSON + save-as/opened/
 invalid-name screenshots). Note: the Alt/group E2E's first drag now polls until
