@@ -6260,3 +6260,151 @@ body.modal-open {
   font-size: 9.5px;
   color: #9e9e9e;
 }
+
+/* P2-21 Output Log / Jobs */
+.logs-body {
+  padding: 8px 12px 14px;
+  overflow: auto;
+  min-height: 0;
+}
+.log-summary {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  margin-bottom: 8px;
+}
+.log-stats {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+.log-stat {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 92px;
+  padding: 5px 8px;
+  border: 1px solid #333;
+  border-radius: 4px;
+  background: #1c1c1c;
+}
+.log-stat-label {
+  font-size: 9px;
+  color: #8b96a5;
+  text-transform: uppercase;
+  letter-spacing: 0.02em;
+}
+.log-stat-value {
+  font-size: 11.5px;
+  color: #e3e3e3;
+  font-weight: 600;
+  white-space: nowrap;
+}
+.log-filters {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-bottom: 6px;
+}
+#log-level {
+  height: 26px;
+  border: 1px solid #3c3c3c;
+  border-radius: 4px;
+  background: #1e1e1e;
+  color: #dcdcdc;
+  padding: 0 6px;
+  font: inherit;
+  font-size: 11px;
+}
+#log-search {
+  height: 26px;
+  flex: 1 1 220px;
+  min-width: 160px;
+  max-width: 420px;
+  border: 1px solid #3c3c3c;
+  border-radius: 4px;
+  background: #1e1e1e;
+  color: #dcdcdc;
+  padding: 0 8px;
+  font: inherit;
+  font-size: 11px;
+}
+.log-count {
+  margin-left: auto;
+  font-size: 10px;
+  color: #8b96a5;
+}
+.log-list {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+.log-row {
+  display: flex;
+  align-items: baseline;
+  gap: 7px;
+  padding: 4px 7px;
+  border: 1px solid #2e2e2e;
+  border-left-width: 2px;
+  border-radius: 3px;
+  background: #1b1b1b;
+  font-size: 10.5px;
+  line-height: 1.45;
+}
+.log-row.is-warn {
+  border-left-color: #d6a23c;
+}
+.log-row.is-error {
+  border-left-color: #d66161;
+  background: #241a1a;
+}
+.log-row.is-info {
+  border-left-color: #3d5878;
+}
+.log-seq {
+  flex: 0 0 auto;
+  color: #6b7480;
+  font-size: 9.5px;
+}
+.log-level {
+  flex: 0 0 40px;
+  font-size: 9px;
+  text-transform: uppercase;
+  color: #8b96a5;
+}
+.log-level-warn {
+  color: #d6a23c;
+}
+.log-level-success {
+  color: #7fc98f;
+}
+.log-level-error {
+  color: #e28181;
+}
+.log-time {
+  flex: 0 0 auto;
+  color: #6b7480;
+  font-size: 9.5px;
+}
+.log-event {
+  flex: 0 0 auto;
+  max-width: 200px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: #72aeff;
+  font-size: 9.5px;
+}
+.log-msg {
+  flex: 1 1 auto;
+  min-width: 0;
+  color: #d2d2d2;
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+.log-rev {
+  flex: 0 0 auto;
+  color: #6b7480;
+  font-size: 9px;
+}

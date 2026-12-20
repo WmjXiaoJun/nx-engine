@@ -178,6 +178,8 @@ const SCENE_TABS = ['entities', 'materials', 'settings', 'assets'];
     statusBody: $('#status-body'),
     sequencerBody: $('#sequencer-body'),
     sequencerMeta: $('#sequencer-meta'),
+    logsBody: $('#logs-body'),
+    logsMeta: $('#logs-meta'),
     statusModeChip: $('#status-mode-chip'),
   };
 
@@ -201,6 +203,8 @@ const SCENE_TABS = ['entities', 'materials', 'settings', 'assets'];
     projectDeleteArmed: null,
     keymap: { move: 'w', rotate: 'e', scale: 'r', select: 'q', space: 'x', frame: 'f' },
     sequencer: { clipId: null, trackIndex: 0, keyIndex: null },
+    logLevel: 'all',
+    logQuery: '',
     sceneOpening: null,
     busy: null, // null | 'prompt' | 'apply' | 'edit' | 'undo' | 'redo' | 'restore' | 'checkpoint' | 'model' | 'refresh'
     pending: null, // { promptText, batch, preview, receivedAt, ... }
@@ -1085,11 +1089,12 @@ const SCENE_TABS = ['entities', 'materials', 'settings', 'assets'];
   }
 
   function setDrawerTab(tab, { expand = true } = {}) {
-    if (!['prompt', 'review', 'status', 'sequencer'].includes(tab)) return;
+    if (!['prompt', 'review', 'status', 'sequencer', 'logs'].includes(tab)) return;
     state.drawerTab = tab;
     if (expand) state.drawerCollapsed = false;
     applyDrawerState();
     if (tab === 'sequencer') renderSequencer();
+    if (tab === 'logs') renderLogs();
   }
 
   function toggleDrawer(force) {
@@ -1336,6 +1341,7 @@ const SCENE_TABS = ['entities', 'materials', 'settings', 'assets'];
         { label: '重置视口播放', action: 'resetView' },
       ],
       window: [
+        { label: '输出 / 作业（日志）', action: 'drawer:logs' },
         { label: 'Sequencer · 时间线', action: 'drawer:sequencer' },
         { label: '提示 / 控制台', action: 'drawer:prompt' },
         { label: '变更审核', action: 'drawer:review' },
@@ -2746,6 +2752,139 @@ const SCENE_TABS = ['entities', 'materials', 'settings', 'assets'];
     const newIndex = newKeys.findIndex((key) => Number(key.at) === at && key.value === value);
     const index = newIndex >= 0 ? newIndex : newKeys.findIndex((key) => Math.abs(Number(key.at) - at) < 1e-9);
     await sequencerCommitKeys(newKeys, index, `已在 ${at.toFixed(2)} s 添加 ${track.target} · ${String(track.property).replace('transform.', '')} 关键帧（当前作者值 [${value.map((item) => Number(item).toFixed(2)).join(', ')}]）· apply 可 undo`);
+  }
+
+  // ── P2-21 Output Log / Jobs (server log + runtime counters) ────────────────
+
+  function logTimeLabel(at) {
+    const date = new Date(String(at ?? ''));
+    if (Number.isNaN(date.getTime())) return String(at ?? '—');
+    return date.toLocaleTimeString('zh-CN', { hour12: false });
+  }
+
+  function filteredLogs() {
+    const logs = Array.isArray(state.server?.log) ? state.server.log : [];
+    const level = String(state.logLevel ?? 'all');
+    const query = String(state.logQuery ?? '').trim().toLowerCase();
+    const list = logs.filter((entry) => {
+      if (!isPlainObject(entry)) return false;
+      if (level !== 'all' && String(entry.level ?? 'info') !== level) return false;
+      if (!query) return true;
+      return [entry.seq, entry.event, entry.message, entry.level, entry.revision]
+        .some((value) => String(value ?? '').toLowerCase().includes(query));
+    });
+    return { all: logs, list };
+  }
+
+  function renderLogRows() {
+    const listNode = els.logsBody?.querySelector('#log-list');
+    if (!listNode) return;
+    const { all, list } = filteredLogs();
+    const newest = list.slice().reverse().slice(0, 200);
+    listNode.replaceChildren();
+    if (newest.length === 0) {
+      listNode.append(el('p', {
+        class: 'field-note', id: 'log-empty',
+        text: all.length === 0 ? '服务端暂无日志。' : '没有匹配当前级别 / 搜索的日志。',
+      }));
+    }
+    for (const entry of newest) {
+      const level = String(entry.level ?? 'info');
+      listNode.append(el(
+        'div',
+        {
+          class: `log-row is-${level}`,
+          'data-log-seq': String(entry.seq ?? ''),
+          'data-log-event': String(entry.event ?? 'log'),
+          title: `#${entry.seq ?? '?'} · ${entry.at ?? '?'}${entry.revision !== undefined && entry.revision !== null ? ` · revision ${entry.revision}` : ''}`,
+        },
+        el('span', { class: 'log-seq mono', text: `#${entry.seq ?? '?'}` }),
+        el('span', { class: `log-level log-level-${level} mono`, text: level }),
+        el('span', { class: 'log-time mono', text: logTimeLabel(entry.at) }),
+        el('span', { class: 'log-event mono', text: String(entry.event ?? 'log') }),
+        el('span', { class: 'log-msg', text: String(entry.message ?? '') }),
+        entry.revision !== undefined && entry.revision !== null ? el('span', { class: 'log-rev mono', text: `r${entry.revision}` }) : null,
+      ));
+    }
+    const count = els.logsBody?.querySelector('#log-count');
+    if (count) count.textContent = `显示 ${newest.length} / 共 ${all.length} 条`;
+    if (els.logsMeta) {
+      els.logsMeta.textContent = `${all.length} 条 · apply ${Number(state.server?.metrics?.applies ?? 0)} · undo ${Number(state.server?.metrics?.undos ?? 0)}`;
+    }
+  }
+
+  function renderLogs() {
+    const body = els.logsBody;
+    if (!body) return;
+    const logs = Array.isArray(state.server?.log) ? state.server.log : [];
+    body.replaceChildren();
+    const metrics = state.server?.metrics ?? {};
+    const runtime = state.runtime;
+    const frames = runtime?.frames?.length ?? runtime?.frame_count ?? 0;
+    const runtimeLabel = !runtime
+      ? '未获取'
+      : runtime.available
+        ? (frames > 0
+          ? `${frames} 帧${runtime.preview_ms !== null && runtime.preview_ms !== undefined ? ` · ${Math.round(Number(runtime.preview_ms))} ms` : ''}${runtime.dirty ? ' · 需重烘焙' : ''}`
+          : '不可用')
+        : '未烘焙';
+    const stat = (name, label, value, note = '') => el(
+      'div',
+      { class: 'log-stat', 'data-stat': name, 'data-value': String(value), title: note },
+      el('span', { class: 'log-stat-label mono', text: label }),
+      el('strong', { class: 'log-stat-value', text: String(value) }),
+    );
+    const summary = el(
+      'div',
+      { class: 'log-summary', id: 'log-summary' },
+      el(
+        'div',
+        { class: 'log-stats' },
+        stat('applies', 'applies', Number(metrics.applies ?? 0), '已应用命令批次数（自服务启动）'),
+        stat('undos', 'undos', Number(metrics.undos ?? 0), '已执行撤销次数'),
+        stat('redos', 'redos', Number(metrics.redos ?? 0), '已执行重做次数'),
+        stat('restores', 'restores', Number(metrics.restores ?? 0), '已执行检查点恢复次数'),
+        stat('last_apply', '最近 apply', typeof metrics.last_apply_ms === 'number' ? `${metrics.last_apply_ms} ms` : '—', '最近一次 apply 耗时'),
+        stat('runtime', '运行时预览', runtimeLabel, '当前运行时预览帧烘焙状态（非实时循环）'),
+        stat('logs', '日志条数', logs.length, '服务端审计日志总条数'),
+      ),
+      el('p', {
+        class: 'field-note',
+        text: 'Jobs = 服务端运行计数（apply / undo / redo / restore、最近 apply 耗时、运行时预览烘焙状态）。Output Log = /api/state.log 服务端审计日志；仅展示，不是持久化作业队列。',
+      }),
+    );
+    body.append(summary);
+    const levelSelect = el('select', { id: 'log-level', 'aria-label': '日志级别' });
+    for (const [value, label] of [['all', '全部级别'], ['info', 'info'], ['success', 'success'], ['warn', 'warn'], ['error', 'error']]) {
+      levelSelect.append(el('option', { value, text: label }));
+    }
+    levelSelect.value = String(state.logLevel ?? 'all');
+    levelSelect.addEventListener('change', () => {
+      state.logLevel = levelSelect.value;
+      renderLogRows();
+    });
+    const searchInput = el('input', {
+      type: 'search', id: 'log-search', placeholder: '搜索 event / message / revision…',
+      'aria-label': '搜索日志', autocomplete: 'off', spellcheck: 'false',
+    });
+    searchInput.value = String(state.logQuery ?? '');
+    searchInput.addEventListener('input', () => {
+      state.logQuery = searchInput.value;
+      renderLogRows();
+    });
+    const refreshButton = el('button', {
+      type: 'button', class: 'btn btn-sm btn-ghost', id: 'logs-refresh',
+      title: '重新读取 /api/state（含日志与运行计数）',
+      onclick: async () => { if (state.busy) return; await refreshStateQuiet(); renderLogs(); },
+    }, '↻ 刷新日志');
+    body.append(el(
+      'div',
+      { class: 'log-filters' },
+      levelSelect, searchInput, refreshButton,
+      el('span', { class: 'log-count mono', id: 'log-count' }),
+    ));
+    body.append(el('div', { class: 'log-list', id: 'log-list' }));
+    renderLogRows();
   }
 
   function bindMenus() {
@@ -5968,6 +6107,7 @@ const SCENE_TABS = ['entities', 'materials', 'settings', 'assets'];
   renderReview();
   renderStatus();
   renderSequencer();
+  renderLogs();
   syncComposer();
     renderActions();
     renderScenePanel(false);

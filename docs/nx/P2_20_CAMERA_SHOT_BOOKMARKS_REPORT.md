@@ -1,5 +1,8 @@
 # P2-20 Report — Camera shot bookmarks: record current camera, shot strip/list, jump (apply+undo), prev/next step, delete, localStorage persistence
 
+> **Follow-up:** P2-21 adds the 输出 / 作业 drawer (audit log + run counters);
+> all 18 E2Es pass. See `P2_21_OUTPUT_LOG_JOBS_PANEL_REPORT.md` and RFC 0033.
+
 - Date: 2026-12-20
 - Baseline: P2-19 code `4a5f717` / docs `3eddd74` (Rust 573 / 5 ignored; server
   147; MCP 10; 16 Studio E2Es 282 checks; mock 332; CI run `50608787026` 5/5)

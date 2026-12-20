@@ -267,6 +267,7 @@
                 <button type="button" role="tab" class="drawer-tab" data-drawer-tab="review" aria-selected="false">变更审核</button>
                 <button type="button" role="tab" class="drawer-tab" data-drawer-tab="status" aria-selected="false">状态</button>
                 <button type="button" role="tab" class="drawer-tab" data-drawer-tab="sequencer" aria-selected="false">Sequencer</button>
+                <button type="button" role="tab" class="drawer-tab" data-drawer-tab="logs" aria-selected="false">输出 / 作业</button>
               </div>
               <span class="drawer-spacer"></span>
               <span class="drawer-hint mono">DRAWER</span>
@@ -391,6 +392,22 @@
                   <p class="scene-hint">正在读取场景动画…</p>
                 </div>
               </section>
+
+              <!-- 06 输出 / 作业：审计日志 + 运行计数 -->
+              <section class="zone zone-logs drawer-panel" data-drawer-panel="logs" aria-labelledby="logs-title" hidden>
+                <header class="zone-head">
+                  <div class="zone-title">
+                    <span class="zone-index mono" aria-hidden="true">06</span>
+                    <h1 id="logs-title">输出 / 作业 <span class="zone-cn">Output Log · Jobs</span></h1>
+                  </div>
+                  <div class="zone-meta">
+                    <span class="chip chip-soft mono" id="logs-meta">—</span>
+                  </div>
+                </header>
+                <div class="logs-body" id="logs-body" aria-live="polite">
+                  <p class="scene-hint">正在读取服务端日志…</p>
+                </div>
+              </section>
             </div>
           </section>
         </div>
@@ -426,6 +443,7 @@
           <button type="button" class="statusbar-btn" data-drawer-tab="review" title="打开变更审核">审核</button>
           <button type="button" class="statusbar-btn" data-drawer-tab="status" title="打开状态">状态</button>
           <button type="button" class="statusbar-btn" data-drawer-tab="sequencer" title="打开 Sequencer 动画时间线">时间线</button>
+          <button type="button" class="statusbar-btn" data-drawer-tab="logs" title="打开输出 / 作业（审计日志与运行计数）">输出</button>
           <span class="statusbar-sep" aria-hidden="true"></span>
           <span class="statusbar-line mono" id="statusbar-playline">Authoring</span>
         </div>
