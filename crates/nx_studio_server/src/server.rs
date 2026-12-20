@@ -29,6 +29,7 @@ use serde_json::{json, Value};
 
 use crate::body::{
     parse_apply_body, parse_checkpoint_body, parse_model_body, parse_pick_body, parse_pick_box_body,
+    parse_project_name_body,
     parse_open_scene_body, parse_prompt_body, parse_restore_body, parse_runtime_control_body,
     parse_runtime_preview_body,
 };
@@ -484,6 +485,18 @@ fn route_api(req: &HttpRequest, shared: &Shared) -> Result<HttpResponse, StudioE
             require_method(method, "POST")?;
             handle_open_scene(req, shared)
         }
+        "/api/projects" => {
+            require_method(method, "GET")?;
+            handle_projects(shared)
+        }
+        "/api/save-project" => {
+            require_method(method, "POST")?;
+            handle_save_project(req, shared)
+        }
+        "/api/open-project" => {
+            require_method(method, "POST")?;
+            handle_open_project(req, shared)
+        }
         _ => Err(StudioError::not_found(format!("未知 API 路由：{method} {path}")).hint(API_ENDPOINTS_HINT)),
     }
 }
@@ -861,6 +874,77 @@ fn handle_open_scene(req: &HttpRequest, shared: &Shared) -> Result<HttpResponse,
     let payload = {
         let mut guard = lock_state(&shared.state);
         guard.open_scene_file(&path)?
+    };
+    Ok(HttpResponse::json(200, &payload))
+}
+
+/// `GET /api/projects`: saved scenes in `projects/*.json` (P2-16 workspace).
+/// Read-only; each entry carries name/path/title/counts/bytes/modified_unix.
+/// Invalid JSON files are skipped rather than breaking the listing.
+fn handle_projects(shared: &Shared) -> Result<HttpResponse, StudioError> {
+    let root = shared.config.engine_root.join("projects");
+    let mut items: Vec<Value> = Vec::new();
+    if let Ok(entries) = std::fs::read_dir(&root) {
+        for entry in entries.flatten() {
+            let path = entry.path();
+            if path.extension().and_then(|extension| extension.to_str()) != Some("json") {
+                continue;
+            }
+            let Some(stem) = path.file_stem().and_then(|stem| stem.to_str()) else {
+                continue;
+            };
+            let Ok(text) = std::fs::read_to_string(&path) else {
+                continue;
+            };
+            let Ok(scene) = Scene::from_json_str(&text) else {
+                continue;
+            };
+            let metadata = entry.metadata().ok();
+            let bytes = metadata.as_ref().map(|meta| meta.len()).unwrap_or(text.len() as u64);
+            let modified_unix = metadata
+                .and_then(|meta| meta.modified().ok())
+                .and_then(|time| time.duration_since(std::time::UNIX_EPOCH).ok())
+                .map(|duration| duration.as_secs())
+                .unwrap_or(0);
+            items.push(json!({
+                "name": stem,
+                "file": format!("{stem}.json"),
+                "path": format!("projects/{stem}.json"),
+                "title": crate::state::scene_title(&format!("projects/{stem}.json")),
+                "entities": scene.entities.len(),
+                "materials": scene.materials.len(),
+                "bytes": bytes,
+                "modified_unix": modified_unix,
+            }));
+        }
+    }
+    items.sort_by(|a, b| {
+        b["modified_unix"].as_u64().cmp(&a["modified_unix"].as_u64())
+            .then_with(|| a["name"].as_str().cmp(&b["name"].as_str()))
+    });
+    Ok(HttpResponse::json(200, &json!({ "directory": "projects", "projects": items })))
+}
+
+/// `POST /api/save-project`: write the current scene to `projects/<name>.json`
+/// (Save As; independent copy, does not change revision/history).
+fn handle_save_project(req: &HttpRequest, shared: &Shared) -> Result<HttpResponse, StudioError> {
+    let value = parse_json_body(&req.body)?;
+    let name = parse_project_name_body(value.as_ref())?;
+    let payload = {
+        let mut guard = lock_state(&shared.state);
+        guard.save_project_file(&name)?
+    };
+    Ok(HttpResponse::json(200, &payload))
+}
+
+/// `POST /api/open-project`: open `projects/<name>.json` as a new Studio
+/// session (fresh revision 0, cleared history/checkpoints/preview, bootstrap).
+fn handle_open_project(req: &HttpRequest, shared: &Shared) -> Result<HttpResponse, StudioError> {
+    let value = parse_json_body(&req.body)?;
+    let name = parse_project_name_body(value.as_ref())?;
+    let payload = {
+        let mut guard = lock_state(&shared.state);
+        guard.open_project_file(&name)?
     };
     Ok(HttpResponse::json(200, &payload))
 }

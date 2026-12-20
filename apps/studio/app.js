@@ -58,10 +58,19 @@ const SCENE_TABS = ['entities', 'materials', 'settings', 'assets'];
     toolbarImportBtn: $('#toolbar-import-btn'),
     toolbarSettingsBtn: $('#toolbar-settings-btn'),
     toolbarSceneBtn: $('#toolbar-scene-btn'),
+    toolbarProjectBtn: $('#toolbar-project-btn'),
     sceneModal: $('#scene-modal'),
     sceneModalClose: $('#scene-modal-close'),
     sceneModalError: $('#scene-modal-error'),
     sceneList: $('#scene-list'),
+    projectModal: $('#project-modal'),
+    projectModalClose: $('#project-modal-close'),
+    projectModalError: $('#project-modal-error'),
+    projectList: $('#project-list'),
+    projectSaveForm: $('#project-save-form'),
+    projectNameInput: $('#project-name-input'),
+    projectSaveBtn: $('#project-save-btn'),
+    projectSaveStatus: $('#project-save-status'),
     drawer: $('#drawer'),
     drawerToggle: $('#drawer-toggle'),
     drawerResizer: $('#drawer-resizer'),
@@ -171,6 +180,7 @@ const SCENE_TABS = ['entities', 'materials', 'settings', 'assets'];
     startCardDismissed: false,
     startCardForced: false,
     scenesCache: null,
+    projectsCache: null,
     sceneOpening: null,
     busy: null, // null | 'prompt' | 'apply' | 'edit' | 'undo' | 'redo' | 'restore' | 'checkpoint' | 'model' | 'refresh'
     pending: null, // { promptText, batch, preview, receivedAt, ... }
@@ -1273,6 +1283,7 @@ const SCENE_TABS = ['entities', 'materials', 'settings', 'assets'];
     const defs = {
       file: [
         { label: '打开场景…', hint: 'Ctrl+O', action: 'openScene' },
+        { label: '项目 / 工作区…', action: 'projects' },
         { label: '刷新状态', hint: 'F5', action: 'refresh' },
         { label: '打开资产浏览器', action: 'assets' },
         { label: '聚焦提示输入', action: 'focusPrompt' },
@@ -1349,6 +1360,7 @@ const SCENE_TABS = ['entities', 'materials', 'settings', 'assets'];
   function runMenuAction(action) {
     if (!action) return;
     if (action === 'openScene') void openSceneModal();
+    else if (action === 'projects') void openProjectModal();
     else if (action === 'refresh') els.refreshBtn?.click();
     else if (action === 'undo') els.undoBtn?.click();
     else if (action === 'redo') els.redoBtn?.click();
@@ -1498,6 +1510,171 @@ const SCENE_TABS = ['entities', 'materials', 'settings', 'assets'];
       if ((event.ctrlKey || event.metaKey) && String(event.key || '').toLowerCase() === 'o') {
         event.preventDefault();
         if (els.sceneModal?.hidden !== false) void openSceneModal();
+      }
+    });
+  }
+
+  // ── P2-16 workspace / projects modal ──────────────────────────────────────
+
+  function projectModalError(message) {
+    if (!els.projectModalError) return;
+    els.projectModalError.hidden = !message;
+    els.projectModalError.textContent = message || '';
+  }
+
+  function projectSaveStatus(message) {
+    if (els.projectSaveStatus) els.projectSaveStatus.textContent = message || '';
+  }
+
+  function renderProjectList(projects) {
+    if (!els.projectList) return;
+    els.projectList.replaceChildren();
+    if (!Array.isArray(projects) || projects.length === 0) {
+      els.projectList.append(el('p', {
+        class: 'project-list-empty',
+        text: '还没有保存的项目。在上方输入项目名并点击「另存为项目」，场景会写入 projects/<name>.json。',
+      }));
+      return;
+    }
+    const currentId = String(state.server?.scene_summary?.id ?? '');
+    for (const item of projects) {
+      const isCurrent = currentId === item.path || currentId === `projects/${item.file}`;
+      const card = el(
+        'button',
+        {
+          type: 'button',
+          class: `scene-card project-card${isCurrent ? ' is-current' : ''}`,
+          'data-project-name': item.name,
+          'data-project-path': item.path,
+          title: `打开项目 ${item.name}（新会话，revision 0）`,
+          onclick: (event) => void openSavedProject(item.name, event.currentTarget),
+        },
+        el(
+          'div',
+          { class: 'scene-card-top' },
+          el('span', { class: 'scene-card-badge mono', text: 'PROJECT' }),
+          isCurrent ? el('span', { class: 'scene-card-badge mono is-flagship', text: 'CURRENT' }) : null,
+        ),
+        el('strong', { class: 'scene-card-title', text: item.name }),
+        el('span', { class: 'scene-card-desc', text: `${item.title} · projects/${item.file}` }),
+        el(
+          'span',
+          { class: 'scene-card-meta mono' },
+          `${item.entities} entities · ${item.materials} materials · ${(Number(item.bytes || 0) / 1024).toFixed(1)} KB`,
+        ),
+        el('span', { class: 'scene-card-state mono', text: isCurrent ? '当前项目 · 点击重新打开' : '打开项目（新会话，revision 0）→' }),
+      );
+      els.projectList.append(card);
+    }
+  }
+
+  async function refreshProjectList() {
+    if (!els.projectList) return;
+    try {
+      const data = await api('GET', '/api/projects');
+      state.projectsCache = Array.isArray(data?.projects) ? data.projects : [];
+      renderProjectList(state.projectsCache);
+    } catch (error) {
+      projectModalError(error instanceof ApiError ? `${error.message}${error.hint ? `（${error.hint}）` : ''}` : String(error?.message || error));
+      els.projectList.replaceChildren(el('p', { class: 'scene-modal-loading', text: '无法读取项目列表。' }));
+    }
+  }
+
+  async function openProjectModal() {
+    if (!els.projectModal || state.sceneOpening) return;
+    closeMenus();
+    if (els.sceneModal && !els.sceneModal.hidden) els.sceneModal.hidden = true;
+    els.projectModal.hidden = false;
+    document.body.classList.add('modal-open');
+    projectModalError('');
+    projectSaveStatus('');
+    if (!state.projectsCache) {
+      els.projectList?.replaceChildren(el('p', { class: 'scene-modal-loading', text: '正在读取 /api/projects…' }));
+    } else {
+      renderProjectList(state.projectsCache);
+    }
+    await refreshProjectList();
+    els.projectNameInput?.focus();
+  }
+
+  function closeProjectModal() {
+    if (!els.projectModal || state.sceneOpening) return;
+    els.projectModal.hidden = true;
+    document.body.classList.remove('modal-open');
+    projectModalError('');
+  }
+
+  async function saveCurrentProject() {
+    if (state.sceneOpening) return;
+    if (state.busy) {
+      projectModalError('正在处理上一个请求，请稍候再另存为项目。');
+      return;
+    }
+    const raw = String(els.projectNameInput?.value ?? '').trim();
+    if (!raw) {
+      projectModalError('请输入项目名（1–48 字符）。');
+      els.projectNameInput?.focus();
+      return;
+    }
+    projectModalError('');
+    projectSaveStatus('正在另存为项目…');
+    if (els.projectSaveBtn) els.projectSaveBtn.disabled = true;
+    try {
+      const payload = await api('POST', '/api/save-project', { name: raw });
+      const savedName = String(payload?.name ?? raw);
+      projectSaveStatus(`已保存 ${payload?.path ?? `projects/${savedName}.json`} · ${payload?.bytes ?? '?'} B · 当前 revision/历史未变`);
+      if (els.projectNameInput) els.projectNameInput.value = savedName;
+      appendSystem('success', `已另存为项目 ${payload?.path ?? savedName}：${payload?.entities ?? '?'} 实体 / ${payload?.materials ?? '?'} 材质；当前场景 revision 未变 · 可在「项目…」中打开。`);
+      await refreshProjectList();
+    } catch (error) {
+      projectSaveStatus('');
+      projectModalError(error instanceof ApiError ? `${error.message}${error.hint ? `（${error.hint}）` : ''}` : String(error?.message || error));
+    } finally {
+      if (els.projectSaveBtn) els.projectSaveBtn.disabled = false;
+    }
+  }
+
+  async function openSavedProject(name, button) {
+    if (state.sceneOpening) return;
+    state.sceneOpening = `project:${name}`;
+    projectModalError('');
+    const cards = Array.from(els.projectList?.querySelectorAll('.project-card') ?? []);
+    for (const card of cards) card.disabled = true;
+    const stateNode = button?.querySelector?.('.scene-card-state');
+    if (button) button.classList.add('is-opening');
+    if (stateNode) stateNode.textContent = '正在打开项目并渲染初始 before/after…（数秒）';
+    try {
+      await api('POST', '/api/open-project', { name });
+      // A project is a new Studio session: reload resets client state/history/
+      // checkpoints/runtime frames from the server's new state.
+      window.location.reload();
+    } catch (error) {
+      state.sceneOpening = null;
+      for (const card of cards) card.disabled = false;
+      if (button) button.classList.remove('is-opening');
+      if (stateNode) stateNode.textContent = '打开项目（新会话，revision 0）→';
+      projectModalError(error instanceof ApiError ? `${error.message}${error.hint ? `（${error.hint}）` : ''}` : String(error?.message || error));
+    }
+  }
+
+  function bindProjectModal() {
+    els.toolbarProjectBtn?.addEventListener('click', () => void openProjectModal());
+    els.projectModalClose?.addEventListener('click', closeProjectModal);
+    els.projectModal?.addEventListener('click', (event) => {
+      if (event.target === els.projectModal) closeProjectModal();
+    });
+    els.projectSaveForm?.addEventListener('submit', (event) => {
+      event.preventDefault();
+      void saveCurrentProject();
+    });
+    els.projectNameInput?.addEventListener('input', () => {
+      projectSaveStatus('');
+      projectModalError('');
+    });
+    window.addEventListener('keydown', (event) => {
+      if (event.key === 'Escape' && els.projectModal && !els.projectModal.hidden) {
+        event.preventDefault();
+        closeProjectModal();
       }
     });
   }
@@ -8529,6 +8706,7 @@ const SCENE_TABS = ['entities', 'materials', 'settings', 'assets'];
     bindMenus();
     bindDrawer();
     bindSceneModal();
+    bindProjectModal();
     bindGizmoToolbar();
     setInterval(() => {
       if (!document.hidden) void refreshSimQuiet();

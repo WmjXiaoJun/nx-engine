@@ -113,7 +113,8 @@
 
         <div class="toolbar-group toolbar-right">
           <span class="toolbar-project" id="toolbar-project-name">—</span>
-          <button type="button" class="btn btn-sm btn-ghost btn-toolbar" id="toolbar-scene-btn" title="打开内置场景（数字孪生 / 泵房 / 动画 / 展台…）；文件 → 打开场景…">场景…</button>
+                <button type="button" class="btn btn-sm btn-ghost btn-toolbar" id="toolbar-scene-btn" title="打开内置场景（数字孪生 / 泵房 / 动画 / 展台…）；文件 → 打开场景…">场景…</button>
+                <button type="button" class="btn btn-sm btn-ghost btn-toolbar" id="toolbar-project-btn" title="项目 / 工作区：另存为项目、打开已保存项目；文件 → 项目 / 工作区…">项目…</button>
           <button type="button" class="btn btn-sm btn-ghost btn-toolbar" id="toolbar-settings-btn" title="打开右侧设置页（相机/灯光/渲染/运行时）">设置 ⚙</button>
         </div>
       </div>
@@ -438,6 +439,30 @@
           <p class="scene-modal-error" id="scene-modal-error" hidden></p>
           <div class="scene-grid" id="scene-list">
             <p class="scene-modal-loading">正在读取 /api/scenes…</p>
+          </div>
+        </div>
+      </div>
+
+      <div class="scene-modal" id="project-modal" role="dialog" aria-modal="true" aria-labelledby="project-modal-title" hidden>
+        <div class="scene-modal-card">
+          <header class="scene-modal-head">
+            <div>
+              <span class="eyebrow mono">WORKSPACE · PROJECTS</span>
+              <h2 id="project-modal-title">项目 / 工作区</h2>
+            </div>
+            <button type="button" class="scene-modal-close" id="project-modal-close" aria-label="关闭项目对话框">×</button>
+          </header>
+          <p class="scene-modal-note">把当前场景另存为独立项目 <code>projects/&lt;name&gt;.json</code>；另存为不会改变当前 revision / undo 历史。打开项目会开始新会话（revision 0，历史 / 检查点 / 预览清空，重新生成初始 before/after）。</p>
+          <p class="scene-modal-error" id="project-modal-error" hidden></p>
+          <form class="project-save-form" id="project-save-form">
+            <label class="project-name-label" for="project-name-input">项目名</label>
+            <input id="project-name-input" name="project-name" type="text" maxlength="48" autocomplete="off" spellcheck="false" placeholder="my-project" aria-describedby="project-name-note">
+            <button type="submit" class="btn btn-sm btn-primary" id="project-save-btn">另存为项目</button>
+            <span class="field-note" id="project-name-note">1–48 字符；可含空格 / 中文，不能含路径分隔符或 / \ : * ? " &lt; &gt; |</span>
+            <span class="field-note mono" id="project-save-status" role="status"></span>
+          </form>
+          <div class="project-list" id="project-list">
+            <p class="scene-modal-loading">正在读取 /api/projects…</p>
           </div>
         </div>
       </div>

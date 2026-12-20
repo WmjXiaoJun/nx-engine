@@ -1,5 +1,10 @@
 # P2-15 Report — SURFACE snapping to picked world hit points + rotate-ring far-half fade
 
+> **Follow-up:** P2-16 adds workspace projects (Save As → projects/*.json,
+> project list/current mark, open project into a fresh rev-0 session); all
+> regressions pass. See `P2_16_WORKSPACE_PROJECTS_SAVE_OPEN_REPORT.md` and RFC
+> 0028.
+
 - Date: 2026-12-20
 - Baseline: P2-14 code `5addf56` / docs `3f33fef` (Rust 570 / 5 ignored; server
   144; MCP 10; alt/group E2E 13/13; camera 14/14; ergonomics 15/15; box/handles

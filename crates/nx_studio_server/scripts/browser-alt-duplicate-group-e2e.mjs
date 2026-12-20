@@ -146,6 +146,22 @@ async function waitIdle(cdp) {
 async function axisSegment(cdp) {
   return cdp.evaluate(`(() => { const l = document.querySelector('#gizmo-axis-x'); const ir = document.querySelector('#viewport-interact').getBoundingClientRect(); if (!l) return null; return { x1: ir.left + Number(l.getAttribute('x1')), y1: ir.top + Number(l.getAttribute('y1')), x2: ir.left + Number(l.getAttribute('x2')), y2: ir.top + Number(l.getAttribute('y2')) }; })()`);
 }
+async function waitStableGeometry(cdp) {
+  let previous = null;
+  for (let attempt = 0; attempt < 25; attempt += 1) {
+    await sleep(200);
+    const current = await cdp.evaluate(`(() => { const l = document.querySelector('#gizmo-axis-x'); const r = document.querySelector('#gizmo-move-view-ring'); const ir = document.querySelector('#viewport-interact').getBoundingClientRect(); if (!l || !r) return null; return { axis: [Number(l.getAttribute('x1')), Number(l.getAttribute('y1')), Number(l.getAttribute('x2')), Number(l.getAttribute('y2'))], ring: [Number(r.getAttribute('data-hit-x')), Number(r.getAttribute('data-hit-y'))], ir: [ir.left, ir.top, ir.width, ir.height] }; })()`);
+    if (!current) { previous = null; continue; }
+    if (previous
+      && current.axis.every((value, index) => Math.abs(value - previous.axis[index]) < 0.75)
+      && current.ring.every((value, index) => Math.abs(value - previous.ring[index]) < 0.75)
+      && current.ir.every((value, index) => Math.abs(value - previous.ir[index]) < 0.75)) {
+      return current;
+    }
+    previous = current;
+  }
+  throw new Error('gizmo geometry did not stabilise');
+}
 async function selectionIds(cdp) {
   return cdp.evaluate(`Array.from(document.querySelectorAll('#entity-list .entity-row.is-selected')).map((row) => row.dataset.entityId)`);
 }
@@ -187,9 +203,17 @@ try {
   const hero0 = base.scene.entities.hero_cube.transform;
 
   // ── Alt+drag duplicate on X axis ──────────────────────────────────────────
-  let axis = await axisSegment(cdp);
-  const ax = axis.x1 + (axis.x2 - axis.x1) * 0.6;
-  const ay = axis.y1 + (axis.y2 - axis.y1) * 0.6;
+  const stable = await waitStableGeometry(cdp);
+  const axis = {
+    x1: stable.ir[0] + stable.axis[0],
+    y1: stable.ir[1] + stable.axis[1],
+    x2: stable.ir[0] + stable.axis[2],
+    y2: stable.ir[1] + stable.axis[3],
+  };
+  // 0.42 of the (8 px shortened) 78 px arrow ≈ 29 px from the origin, safely
+  // inside the r=60 view-ring annulus even if the stage has just resized.
+  const ax = axis.x1 + (axis.x2 - axis.x1) * 0.42;
+  const ay = axis.y1 + (axis.y2 - axis.y1) * 0.42;
   await cdp.mouseDrag(ax, ay, ax + 44, ay + 2, 10, 1);
   const altDup = await waitScene((scene) => scene.revision >= 1 && !!scene.scene.entities.hero_cube_copy, 'Alt-drag duplicate apply', 60000);
   await waitIdle(cdp);

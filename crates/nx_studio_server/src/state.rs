@@ -1708,23 +1708,87 @@ impl StudioState {
     /// the new scene into persistence and returns a small summary. The old
     /// state stays untouched if validation or the initial render fails.
     pub fn open_scene_file(&mut self, relative: &str) -> Result<Value, StudioError> {
-        let scenes_root = std::fs::canonicalize(self.config.engine_root.join("demos").join("scenes"))
+        self.open_scene_in_dir(relative, "demos/scenes")
+    }
+
+    /// P2-16: open a saved project (`projects/<name>.json`) as a new Studio
+    /// session, reusing the built-in scene open path (validation, fresh
+    /// revision 0, new bootstrap renders, cleared history/preview frames).
+    pub fn open_project_file(&mut self, name: &str) -> Result<Value, StudioError> {
+        let relative = format!("projects/{name}.json");
+        self.open_scene_in_dir(&relative, "projects")
+    }
+
+    /// P2-16: Save As — write the current scene (pretty JSON) to
+    /// `projects/<name>.json`. Does not change the live revision/history; the
+    /// file is an independent copy that can be reopened as a new session.
+    pub fn save_project_file(&mut self, name: &str) -> Result<Value, StudioError> {
+        let dir = self.config.engine_root.join("projects");
+        std::fs::create_dir_all(&dir).map_err(|error| {
+            StudioError::bad_request(format!("无法创建项目目录 projects/：{error}"))
+        })?;
+        let relative = format!("projects/{name}.json");
+        let path = dir.join(format!("{name}.json"));
+        let (text, entities, materials) = {
+            let scene = self.store.scene();
+            let text = serde_json::to_string_pretty(scene).map_err(|error| {
+                StudioError::bad_request(format!("序列化当前场景失败：{error}"))
+            })?;
+            (format!("{text}\n"), scene.entities.len(), scene.materials.len())
+        };
+        let tmp = dir.join(format!(".{name}.saving.tmp"));
+        std::fs::write(&tmp, text.as_bytes()).map_err(|error| {
+            StudioError::bad_request(format!("写入项目临时文件失败：{error}"))
+        })?;
+        if path.exists() {
+            let _ = std::fs::remove_file(&path);
+        }
+        std::fs::rename(&tmp, &path).map_err(|error| {
+            let _ = std::fs::remove_file(&tmp);
+            StudioError::bad_request(format!("写入项目文件失败：{error}"))
+        })?;
+        let bytes = text.len();
+        self.add_log(
+            LogEntry::new(
+                "info",
+                "project.save",
+                format!(
+                    "已另存为项目 {relative}：{entities} 实体 / {materials} 材质 / {bytes} 字节（不改变当前 revision/历史）。"
+                ),
+            )
+            .with_revision(self.store.revision())
+            .with_generation(self.store.generation()),
+        );
+        self.persist_now("project.save");
+        Ok(json!({
+            "ok": true,
+            "name": name,
+            "path": relative,
+            "title": scene_title(&relative),
+            "entities": entities,
+            "materials": materials,
+            "bytes": bytes,
+        }))
+    }
+
+    fn open_scene_in_dir(&mut self, relative: &str, dir: &str) -> Result<Value, StudioError> {
+        let scenes_root = std::fs::canonicalize(self.config.engine_root.join(dir))
             .map_err(|error| {
-                StudioError::bad_request(format!("无法读取内置场景目录：{error}"))
+                StudioError::bad_request(format!("无法读取场景目录：{error}"))
             })?;
         let full = std::fs::canonicalize(self.config.engine_root.join(relative)).map_err(|_| {
-            StudioError::bad_request(format!("内置场景不存在：{relative}"))
+            StudioError::bad_request(format!("场景不存在：{relative}"))
                 .hint("GET /api/scenes 列出可打开的场景")
         })?;
         if full.parent() != Some(scenes_root.as_path()) {
-            return Err(StudioError::bad_request("只能打开 demos/scenes/ 下的内置场景")
+            return Err(StudioError::bad_request("只能打开场景目录下的 JSON 场景")
                 .hint("GET /api/scenes 列出可打开的场景"));
         }
         let text = std::fs::read_to_string(&full).map_err(|error| {
-            StudioError::bad_request(format!("无法读取内置场景：{error}"))
+            StudioError::bad_request(format!("无法读取场景：{error}"))
         })?;
         let scene = Scene::from_json_str(&text).map_err(|error| {
-            StudioError::bad_request(format!("内置场景校验失败：{error}"))
+            StudioError::bad_request(format!("场景校验失败：{error}"))
         })?;
         let entities = scene.entities.len();
         let materials = scene.materials.len();
@@ -1738,7 +1802,7 @@ impl StudioState {
                 "info",
                 "scene.open",
                 format!(
-                    "已打开内置场景 {relative}：{entities} 实体 / {materials} 材质；新会话 revision 0，历史/检查点已清空。"
+                    "已打开场景 {relative}：{entities} 实体 / {materials} 材质；新会话 revision 0，历史/检查点已清空。"
                 ),
             )
             .with_revision(0)

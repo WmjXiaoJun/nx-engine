@@ -390,6 +390,49 @@ pub fn parse_open_scene_body(value: Option<&Value>) -> Result<String, StudioErro
     Ok(path.to_string())
 }
 
+/// P2-16 project name for `POST /api/save-project` / `POST /api/open-project`:
+/// `{name}` only. Names are trimmed, 1..=48 chars, may contain spaces / CJK but
+/// never path separators, Windows-reserved filename characters, control chars,
+/// leading/trailing dots or `..`. The file is always `projects/<name>.json`.
+pub fn parse_project_name_body(value: Option<&Value>) -> Result<String, StudioError> {
+    let Some(value) = value else {
+        return Err(StudioError::bad_request("缺少请求体；期望 {\"name\":\"my-project\"}")
+            .hint("项目会保存为 projects/<name>.json"));
+    };
+    let object = value.as_object().ok_or_else(|| {
+        StudioError::bad_request("project 请求体必须是 JSON 对象")
+            .hint("{\"name\":\"my-project\"}")
+    })?;
+    if let Some(key) = object.keys().find(|key| key.as_str() != "name") {
+        return Err(StudioError::bad_request(format!(
+            "project 不接受字段 '{key}'"
+        ))
+        .hint("只接受 name"));
+    }
+    let raw = object
+        .get("name")
+        .and_then(Value::as_str)
+        .ok_or_else(|| StudioError::bad_request("缺少字符串字段 name"))?
+        .trim();
+    let count = raw.chars().count();
+    if count == 0 || count > 48 {
+        return Err(StudioError::bad_request("name 必须为 1..=48 个字符"));
+    }
+    if raw.starts_with('.') || raw.ends_with('.') || raw.contains("..") {
+        return Err(StudioError::bad_request("name 不能以点开头/结尾，也不能包含 .."));
+    }
+    if raw.chars().any(|ch| {
+        ch.is_control()
+            || matches!(ch, '/' | '\\' | ':' | '*' | '?' | '"' | '<' | '>' | '|')
+    }) {
+        return Err(StudioError::bad_request("name 不能包含路径分隔符或文件名保留字符 / \\ : * ? \" < > |"));
+    }
+    if raw.ends_with(' ') {
+        return Err(StudioError::bad_request("name 不能以空格结尾"));
+    }
+    Ok(raw.to_string())
+}
+
 /// P2-11 box-selection request: normalized image rectangle corners + optional time.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct PickBoxRequest {
@@ -927,6 +970,35 @@ mod tests {
             assert_eq!(error.status, 400, "value: {bad}");
         }
         assert!(parse_open_scene_body(None).is_err());
+    }
+
+    #[test]
+    fn project_name_accepts_safe_names_and_rejects_paths() {
+        assert_eq!(parse_project_name_body(Some(&json!({"name":"  My Demo_1  "}))).unwrap(), "My Demo_1");
+        assert_eq!(parse_project_name_body(Some(&json!({"name":"泵房 项目-01"}))).unwrap(), "泵房 项目-01");
+        for bad in [
+            json!({}),
+            json!({"name": ""}),
+            json!({"name": "   "}),
+            json!({"name": "a/b"}),
+            json!({"name": "a\\b"}),
+            json!({"name": ".."}),
+            json!({"name": ".hidden"}),
+            json!({"name": "name."}),
+            json!({"name": "a..b"}),
+            json!({"name": "a:b"}),
+            json!({"name": "a?b"}),
+            json!({"name": "a\nb"}),
+            json!({"name": 3}),
+            json!({"name": "ok", "extra": 1}),
+            json!(null),
+            json!([]),
+            json!({"name": "x".repeat(49)}),
+        ] {
+            let error = parse_project_name_body(Some(&bad)).unwrap_err();
+            assert_eq!(error.status, 400, "value: {bad}");
+        }
+        assert!(parse_project_name_body(None).is_err());
     }
 
     #[test]
