@@ -1,5 +1,9 @@
 # P2-14 Report — Alt+drag duplicate, Ctrl+D group duplicate, two-step Delete group delete, Move view-plane ring
 
+> **Follow-up:** P2-15 adds SURFACE snapping (`/api/pick` exclude + world point)
+> and rotate-ring far-half dimming; all regressions pass. See
+> `P2_15_SURFACE_SNAPPING_RING_FADE_REPORT.md` and RFC 0027.
+
 - Date: 2026-12-20
 - Baseline: P2-13 code `90f239b` / docs `5231df0` (Rust 570 / 5 ignored; server
   144; MCP 10; camera E2E 14/14; ergonomics 15/15; box/handles 11/11;

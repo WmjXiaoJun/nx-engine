@@ -771,7 +771,7 @@ fn handle_pick(req: &HttpRequest, shared: &Shared) -> Result<HttpResponse, Studi
             guard.config.engine_root.clone(),
         )
     };
-    let payload = crate::pick::pick_scene(&scene, pick.x, pick.y, pick.time_s, &engine_root);
+  let payload = crate::pick::pick_scene_excluding(&scene, pick.x, pick.y, pick.time_s, &engine_root, &pick.exclude);
     Ok(HttpResponse::json(200, &payload))
 }
 

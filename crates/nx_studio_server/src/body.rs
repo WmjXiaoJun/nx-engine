@@ -459,14 +459,17 @@ pub fn parse_pick_box_body(value: Option<&Value>) -> Result<PickBoxRequest, Stud
 
 /// P2-6 viewport pick request: normalized image coordinates (`x` right, `y`
 /// down, both 0..=1 across the rendered image) and an optional sample time.
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct PickRequest {
     pub x: f32,
     pub y: f32,
     pub time_s: f32,
+    /// P2-15: entity ids skipped by the pick (used by surface snapping so the
+    /// dragged selection does not snap onto itself).
+    pub exclude: Vec<String>,
 }
 
-/// Strict parser for `POST /api/pick`: `{x, y, time_s?}` only.
+/// Strict parser for `POST /api/pick`: `{x, y, time_s?, exclude?}` only.
 pub fn parse_pick_body(value: Option<&Value>) -> Result<PickRequest, StudioError> {
     let Some(value) = value else {
         return Err(StudioError::bad_request("缺少请求体；期望 {\"x\":0.5,\"y\":0.5}")
@@ -478,12 +481,12 @@ pub fn parse_pick_body(value: Option<&Value>) -> Result<PickRequest, StudioError
     })?;
     if let Some(key) = object
         .keys()
-        .find(|key| !matches!(key.as_str(), "x" | "y" | "time_s"))
+        .find(|key| !matches!(key.as_str(), "x" | "y" | "time_s" | "exclude"))
     {
         return Err(StudioError::bad_request(format!(
             "pick 不接受字段 '{key}'"
         ))
-        .hint("只接受 x, y, time_s"));
+        .hint("只接受 x, y, time_s, exclude"));
     }
     let number = |name: &str| -> Result<f32, StudioError> {
         let raw = object.get(name).ok_or_else(|| {
@@ -515,7 +518,29 @@ pub fn parse_pick_body(value: Option<&Value>) -> Result<PickRequest, StudioError
         }
         Some(_) => return Err(StudioError::bad_request("time_s 必须是数字")),
     };
-    Ok(PickRequest { x, y, time_s })
+    let exclude = match object.get("exclude") {
+        None | Some(Value::Null) => Vec::new(),
+        Some(Value::Array(items)) => {
+            if items.len() > 256 {
+                return Err(StudioError::bad_request("exclude 最多 256 个实体 id"));
+            }
+            let mut ids = Vec::new();
+            for item in items {
+                let Some(id) = item.as_str() else {
+                    return Err(StudioError::bad_request("exclude 必须是实体 id 字符串数组"));
+                };
+                if id.is_empty() || id.len() > 128 {
+                    return Err(StudioError::bad_request("exclude 中的实体 id 长度必须在 1..=128"));
+                }
+                if !ids.iter().any(|existing: &String| existing == id) {
+                    ids.push(id.to_string());
+                }
+            }
+            ids
+        }
+        Some(_) => return Err(StudioError::bad_request("exclude 必须是字符串数组")),
+    };
+    Ok(PickRequest { x, y, time_s, exclude })
 }
 
 /// One P2-5 fixed-step runtime control action (`POST /api/runtime/control`).
@@ -927,7 +952,9 @@ mod tests {
     #[test]
     fn pick_body_accepts_normalized_xy_and_rejects_bad_ranges() {
         let parsed = parse_pick_body(Some(&json!({"x": 0.5, "y": 0.25}))).unwrap();
-        assert_eq!(parsed, PickRequest { x: 0.5, y: 0.25, time_s: 0.0 });
+        assert_eq!(parsed, PickRequest { x: 0.5, y: 0.25, time_s: 0.0, exclude: vec![] });
+        let excluded = parse_pick_body(Some(&json!({"x": 0.5, "y": 0.25, "exclude": ["hero", "hero", "back_cube"]}))).unwrap();
+        assert_eq!(excluded.exclude, vec!["hero".to_string(), "back_cube".to_string()]);
         let timed = parse_pick_body(Some(&json!({"x": 0, "y": 1, "time_s": 1.5}))).unwrap();
         assert_eq!(timed.time_s, 1.5);
         for bad in [
@@ -936,6 +963,9 @@ mod tests {
             json!({"x": "0.5", "y": 0.5}),
             json!({"x": 0.5}),
             json!({"x": 0.5, "y": 0.5, "extra": 1}),
+            json!({"x": 0.5, "y": 0.5, "exclude": "hero"}),
+            json!({"x": 0.5, "y": 0.5, "exclude": [1]}),
+            json!({"x": 0.5, "y": 0.5, "exclude": [""]}),
             json!({"x": 0.5, "y": 0.5, "time_s": -1}),
             json!(null),
             json!([]),

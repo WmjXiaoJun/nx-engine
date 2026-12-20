@@ -166,6 +166,20 @@ fn walk_node(
 /// Cast a ray from the active camera through normalized image coordinates
 /// (`x` right, `y` down, both in `0..=1`) and return the nearest drawn entity.
 pub fn pick_scene(scene: &Scene, x: f32, y: f32, time_s: f32, engine_root: &Path) -> serde_json::Value {
+    pick_scene_excluding(scene, x, y, time_s, engine_root, &[])
+}
+
+/// P2-15: same as `pick_scene` but skips entity ids in `exclude` (surface
+/// snapping drags a selection without letting it snap onto itself) and also
+/// returns the world-space hit `point` (for snapping) alongside `distance`.
+pub fn pick_scene_excluding(
+    scene: &Scene,
+    x: f32,
+    y: f32,
+    time_s: f32,
+    engine_root: &Path,
+    exclude: &[String],
+) -> serde_json::Value {
     let Some((camera_id, camera_entity)) = scene.active_camera() else {
         return serde_json::json!({"hit": null, "reason": "scene has no active camera", "tested": 0});
     };
@@ -192,6 +206,9 @@ pub fn pick_scene(scene: &Scene, x: f32, y: f32, time_s: f32, engine_root: &Path
     let mut tested = 0usize;
     for (id, entity) in &scene.entities {
         if entity.hidden {
+            continue;
+        }
+        if exclude.iter().any(|excluded| excluded == id) {
             continue;
         }
         let Some(bounds) = (|| {
@@ -236,11 +253,17 @@ pub fn pick_scene(scene: &Scene, x: f32, y: f32, time_s: f32, engine_root: &Path
                 .get(&id)
                 .and_then(|entity| entity.name.clone())
                 .unwrap_or_else(|| id.clone());
+            let point = camera_position + direction * distance;
             serde_json::json!({
                 "hit": id,
                 "name": name,
                 "kind": kind,
                 "distance": (distance * 1000.0).round() / 1000.0,
+                "point": [
+                    (point.x * 10000.0).round() / 10000.0,
+                    (point.y * 10000.0).round() / 10000.0,
+                    (point.z * 10000.0).round() / 10000.0,
+                ],
                 "tested": tested,
                 "time_s": time_s,
                 "x": x,
@@ -425,6 +448,30 @@ mod tests {
         // x=1.5 at z=0 from camera z=5; ndc x = 1.5 / (5*tan30*aspect) ≈ 0.292 → x≈0.646
         let right = pick_scene(&scene, 0.65, 0.5, 0.0, root);
         assert_eq!(right["hit"], "target", "{right}");
+    }
+
+    #[test]
+    fn pick_excluding_skips_ids_and_reports_world_hit_point() {
+        let scene = scene_with_two_cubes();
+        let root = Path::new(".");
+        let front = pick_scene(&scene, 0.5, 0.5, 0.0, root);
+        assert_eq!(front["hit"], "hero", "{front}");
+        let point = front["point"].as_array().expect("point array");
+        assert_eq!(point.len(), 3);
+        assert!((point[2].as_f64().unwrap() - 0.5).abs() < 1e-3, "{front}");
+        let back = pick_scene_excluding(&scene, 0.5, 0.5, 0.0, root, &["hero".to_string()]);
+        assert_eq!(back["hit"], "back_cube", "{back}");
+        assert!((back["point"][2].as_f64().unwrap() - (-1.5)).abs() < 1e-3, "{back}");
+        let none = pick_scene_excluding(
+            &scene,
+            0.5,
+            0.5,
+            0.0,
+            root,
+            &["hero".to_string(), "back_cube".to_string()],
+        );
+        assert_eq!(none["hit"], serde_json::Value::Null, "{none}");
+        assert_eq!(none["tested"], 0, "{none}");
     }
 
     #[test]

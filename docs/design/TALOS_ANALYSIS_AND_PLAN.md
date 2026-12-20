@@ -8,7 +8,7 @@
   NX 已有 SceneStore 事务/图像 diff/Studio/严格 schema 等很好的底座，接下来要补齐 **Agent 接口层、资产浏览器、
   交互式 viewport/sequencer、项目与工作区、质量/性能反馈**。
 
-> **实施状态（2026-12-20，P2-3 → P2-14）**：P0-A `nx-mcp` 已落地（**20 tools**，真实后端
+> **实施状态（2026-12-20，P2-3 → P2-15）**：P0-A `nx-mcp` 已落地（**20 tools**，真实后端
 > smoke 33/33）；P0-B 泵房旗舰已落地并追加 `settings.cinematic`（SSR/SSAO/程序化 IBL/
 > 体积雾/DOF/色散/暗角）、`scene.overlays` 动态 HUD 文字和 `Material.alpha_mode`；
 > P0-C 资产浏览器首版已落地（`/api/assets` + `/api/asset-file` + Studio `资产` 页签，
@@ -59,9 +59,14 @@
 > Delete / 编辑→删除 对 2+ 选中为两步确认（4s，跳过锁定，活动相机顺延），一次 apply/undo；
 > Move 新增 r=60px 屏幕朝向视图环（`#gizmo-move-view-ring`，自由相机平面移动、无吸附、环命中优先于轴）。
 > alt/group E2E **13/13**。
+> **P2-15 SURFACE 吸附 + 旋转环远半淡化**：SURFACE chip（总开关门控、Ctrl 反转）；`/api/pick`
+> 新增可选 `exclude` 与 world `point`；Move 轴/平面/视图环拖动时异步拾取（排除选中，序号防过期），
+> 枢轴与全部目标移到命中点（覆盖轴/网格），hint/消息显示 ground+点，一次 apply/undo；
+> 旋转环记录视深，远半环透明度 0.24 + 近半 `-front` 不透明覆盖。surface/ring E2E **12/12**，Rust **571**。
 > **仍未做**：真正的实时渲染循环/逐帧 60 fps 视口与帧流式传输
 > （当前 tick 只推进模拟/遥测，不逐帧出图；编辑器视口仍是 PNG）、套索/替换式框选、层级/父子、
-> 中心枢轴、移动中心环、surface/vertex 吸附、Alt 点击复制/实例化/层级复制、
+> 中心枢轴、移动中心环、vertex/edge 吸附与法线对齐（当前 SURFACE 为 AABB 命中、枢轴贴点无 resting offset）、
+> 环的真实几何遮挡（当前仅深度淡化，暗半仍可拖）、Alt 点击复制/实例化/层级复制、
 > 实时相机预览/滚轮逐事件重渲染延迟、光标枢轴/碰撞/俯仰限制/正交相机/聚焦全部、
 > 圆环远半遮挡、分项吸附值菜单（当前 Shift+点击循环）、
 > 锁定持久化/删除保护、子网格拾取、sequencer、workspace/projects、
@@ -77,7 +82,8 @@
 > `docs/nx/P2_11_BOX_SELECT_MOVE_PLANES_UNIFORM_SCALE_REPORT.md`、
 > `docs/nx/P2_12_EDITOR_ERGONOMICS_REPORT.md`、
 > `docs/nx/P2_13_VIEWPORT_CAMERA_NAVIGATION_REPORT.md`、
-> `docs/nx/P2_14_ALT_DUPLICATE_GROUP_OPS_MOVE_VIEW_RING_REPORT.md`、RFC 0015–0026。
+> `docs/nx/P2_14_ALT_DUPLICATE_GROUP_OPS_MOVE_VIEW_RING_REPORT.md`、
+> `docs/nx/P2_15_SURFACE_SNAPPING_RING_FADE_REPORT.md`、RFC 0015–0027。
 
 ## 1. 资料来源与阅读范围
 

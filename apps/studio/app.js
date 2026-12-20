@@ -104,6 +104,7 @@ const SCENE_TABS = ['entities', 'materials', 'settings', 'assets'];
     gizmoSnapToggle: $('#gizmo-snap-toggle'),
     gizmoSnapLabel: $('#gizmo-snap-label'),
     gizmoSnapChips: $$('[data-snap-type]'),
+    gizmoSnapSurface: $('#gizmo-snap-surface'),
     playBtn: $('#play-btn'),
     playIcon: $('#play-icon'),
     playLabel: $('#play-label'),
@@ -219,12 +220,13 @@ const SCENE_TABS = ['entities', 'materials', 'settings', 'assets'];
       boxDrag: null,
       hoverKey: null,
       cameraDrag: null,
+      surfaceSeq: 0,
     },
     // P2-8 transform tools (W move, E rotate, R scale, Q select/none) + space/snap
     gizmoTool: 'move',
     gizmoSpace: 'world',
     gizmoSnap: true,
-    gizmoSnapModes: { grid: true, angle: true, scale: true },
+    gizmoSnapModes: { grid: true, angle: true, scale: true, surface: false },
     lockedEntities: new Set(),
     sceneTab: 'entities',
     sceneSelection: { entityId: null, materialId: null },
@@ -1101,6 +1103,11 @@ const SCENE_TABS = ['entities', 'materials', 'settings', 'assets'];
     else if (type === 'angle') chip.textContent = `ANGLE ${GIZMO_ANGLE_SNAP_DEG}°`;
     else if (type === 'scale') chip.textContent = `SCALE ${GIZMO_SCALE_SNAP}×`;
   }
+  if (els.gizmoSnapSurface) {
+    const on = state.gizmoSnap !== false && state.gizmoSnapModes?.surface === true;
+    els.gizmoSnapSurface.classList.toggle('is-on', on);
+    els.gizmoSnapSurface.setAttribute('aria-pressed', String(on));
+  }
   if (els.gizmoSnapLabel) {
     els.gizmoSnapLabel.textContent = `${GIZMO_SNAP_M} m · ${GIZMO_ANGLE_SNAP_DEG}° · ${GIZMO_SCALE_SNAP}×`;
   }
@@ -1127,7 +1134,7 @@ const SCENE_TABS = ['entities', 'materials', 'settings', 'assets'];
   }
 
   function toggleSnapMode(type) {
-    if (!['grid', 'angle', 'scale'].includes(type)) return;
+    if (!['grid', 'angle', 'scale', 'surface'].includes(type)) return;
     state.gizmoSnapModes[type] = state.gizmoSnapModes?.[type] === false;
     syncGizmoToolbar();
     updateViewportInteraction();
@@ -1161,6 +1168,7 @@ const SCENE_TABS = ['entities', 'materials', 'settings', 'assets'];
         else toggleSnapMode(type);
       });
     }
+    els.gizmoSnapSurface?.addEventListener('click', () => toggleSnapMode('surface'));
     window.addEventListener('keydown', (event) => {
       if (event.defaultPrevented || event.ctrlKey || event.metaKey || event.altKey) return;
       const target = event.target;
@@ -2234,19 +2242,31 @@ const SCENE_TABS = ['entities', 'materials', 'settings', 'assets'];
             if (pxPerWorld < 0.2) continue;
             const worldRadius = 64 / pxPerWorld;
             const points = [];
+            const pivotDepth = qRotate(qConj(cam.rotation), v3sub(originWorld, cam.position))[2];
             let ok = true;
             for (let i = 0; i < 48; i += 1) {
               const theta = (Math.PI * 2 * i) / 48;
               const world = v3add(originWorld, v3add(v3scale(b1, Math.cos(theta) * worldRadius), v3scale(b2, Math.sin(theta) * worldRadius)));
               const projected = projectWorld(cam, world);
               if (!projected) { ok = false; break; }
-              points.push({ x: projected.x * rect.width, y: projected.y * rect.height });
+              const depth = qRotate(qConj(cam.rotation), v3sub(world, cam.position))[2];
+              points.push({ x: projected.x * rect.width, y: projected.y * rect.height, depth });
             }
             if (!ok || points.length < 24) continue;
             const dragging = vg.dragging?.axis === name;
             const hovering = vg.hoverKey === `ring:${name}`;
             const color = dragging || hovering ? '#ffe066' : GIZMO_COLORS[name];
             const d = points.map((p, index) => `${index === 0 ? 'M' : 'L'}${p.x.toFixed(2)},${p.y.toFixed(2)}`).join(' ') + ' Z';
+            // P2-15: the far half of the ring is dimmed; the near half is
+            // redrawn opaque on top (Talos far-half fade/occlusion).
+            let frontD = '';
+            for (let i = 0; i < points.length; i += 1) {
+              const a = points[i];
+              const b = points[(i + 1) % points.length];
+              if ((a.depth + b.depth) * 0.5 <= pivotDepth) {
+                frontD += `M${a.x.toFixed(2)},${a.y.toFixed(2)} L${b.x.toFixed(2)},${b.y.toFixed(2)} `;
+              }
+            }
             const path = svgNode('path', {
               id: `gizmo-ring-${name}`,
               'data-axis': name,
@@ -2257,9 +2277,22 @@ const SCENE_TABS = ['entities', 'materials', 'settings', 'assets'];
               fill: 'none',
               stroke: color,
               'stroke-width': dragging ? 3.4 : 2.4,
+              'stroke-opacity': 0.24,
               'pointer-events': 'none',
             });
             svg.append(path);
+            if (frontD.trim().length > 0) {
+              svg.append(svgNode('path', {
+                id: `gizmo-ring-${name}-front`,
+                'data-axis': name,
+                class: 'gizmo-ring-line gizmo-ring-front',
+                d: frontD,
+                fill: 'none',
+                stroke: color,
+                'stroke-width': dragging ? 3.4 : 2.4,
+                'pointer-events': 'none',
+              }));
+            }
             const text = svgNode('text', {
               x: points[0].x + 8,
               y: points[0].y - 7,
@@ -2365,6 +2398,12 @@ const SCENE_TABS = ['entities', 'materials', 'settings', 'assets'];
     }
     if (state.viewportGizmo.cameraDrag) {
       hint.textContent = state.viewportGizmo.cameraDrag.hint || '相机导航 · 松手后重渲染（PNG 视口，非实时）';
+    }
+    if (vg.dragging?.surfaceWanted) {
+      const hit = vg.dragging.surfaceHit;
+      hint.textContent = hit
+        ? `表面吸附 · ${hit.id} (${hit.point.map((value) => value.toFixed(2)).join(', ')}) · 枢轴贴到命中点 · Esc 取消`
+        : '表面吸附 · 正在拾取光标下的表面… · Esc 取消';
     }
   }
 
@@ -2608,6 +2647,37 @@ const SCENE_TABS = ['entities', 'materials', 'settings', 'assets'];
     updateViewportInteraction();
   }
 
+  // P2-15 surface snapping: while moving, asynchronously pick the surface under
+  // the pointer (excluding the selected ids) and place the pivot at its world
+  // hit point. The last request wins; stale responses are ignored.
+  function scheduleSurfacePick(drag, event) {
+    const rect = viewportImageRect();
+    if (!rect || rect.width < 1 || rect.height < 1) return;
+    const nx = (event.clientX - rect.left) / rect.width;
+    const ny = (event.clientY - rect.top) / rect.height;
+    if (nx < 0 || nx > 1 || ny < 0 || ny > 1) return;
+    const seq = ++state.viewportGizmo.surfaceSeq;
+    drag.surfaceSeq = seq;
+    const exclude = selectedEntityIds();
+    void api('POST', '/api/pick', { x: nx, y: ny, exclude }).then((payload) => {
+      if (state.viewportGizmo.dragging !== drag || drag.surfaceSeq !== seq) return;
+      if (!payload?.hit || !Array.isArray(payload.point) || payload.point.length < 3) {
+        drag.surfaceHit = null;
+        updateViewportInteraction();
+        return;
+      }
+      const point = payload.point.slice(0, 3).map(Number);
+      if (point.some((value) => !Number.isFinite(value))) return;
+      drag.surfaceHit = { id: payload.hit, point, distance: Number(payload.distance ?? 0) };
+      const delta = v3sub(point, drag.origin);
+      drag.ghost = v3add(drag.origin, delta).map((n) => Number(n.toFixed(4)));
+      for (const target of drag.targets) {
+        target.ghostT = v3add(target.originT, delta).map((n) => Number(n.toFixed(4)));
+      }
+      updateViewportInteraction();
+    }).catch(() => {});
+  }
+
   function updateGizmoDrag(event) {
     const drag = state.viewportGizmo.dragging;
     if (!drag) return;
@@ -2615,6 +2685,16 @@ const SCENE_TABS = ['entities', 'materials', 'settings', 'assets'];
     const rect = viewportImageRect();
     if (!cam || !rect) return;
     const ray = screenRay(cam, (event.clientX - rect.left) / rect.width, (event.clientY - rect.top) / rect.height);
+    if (['move', 'move-plane', 'move-view'].includes(drag.kind) && gizmoSnapActive(event, 'surface')) {
+      drag.surfaceWanted = true;
+      scheduleSurfacePick(drag, event);
+      event.preventDefault();
+      return;
+    }
+    if (drag.surfaceWanted) {
+      drag.surfaceWanted = false;
+      drag.surfaceHit = null;
+    }
     if (drag.kind === 'move') {
       const snap = gizmoSnapActive(event, 'grid');
       const denom = v3dot(drag.normal, ray.dir);
@@ -2872,6 +2952,10 @@ const SCENE_TABS = ['entities', 'materials', 'settings', 'assets'];
       message = n === 1
         ? `已缩放 ${drag.entityId}：${drag.axis.toUpperCase()} ×${Number(drag.factor ?? 1).toFixed(2)} → ${Number(drag.ghost[idx]).toFixed(2)} · ${GIZMO_SCALE_SNAP}× 吸附 · apply 可 undo`
         : `已缩放 ${n} 个实体（枢轴 ${drag.entityId}）：${drag.axis.toUpperCase()} ×${Number(drag.factor ?? 1).toFixed(2)} · ${GIZMO_SCALE_SNAP}× 吸附 · apply 可 undo`;
+    }
+    if (drag.surfaceHit && ['move', 'move-plane', 'move-view'].includes(drag.kind)) {
+      const targetText = n === 1 ? drag.entityId : `${n} 个实体（枢轴 ${drag.entityId}）`;
+      message = `已表面吸附 ${targetText} → ${drag.surfaceHit.id} (${drag.surfaceHit.point.map((value) => value.toFixed(2)).join(', ')}) · 自由表面移动（覆盖轴/网格约束） · apply 可 undo`;
     }
     updateViewportInteraction();
     void applySceneOps(ops, {
