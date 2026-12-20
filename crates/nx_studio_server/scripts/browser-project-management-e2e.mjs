@@ -261,6 +261,7 @@ try {
   screenshots.saved = await cdp.screenshot('projects-saved-clean.png');
 
   // ── rename current A → D ───────────────────────────────────────────────────
+  await cdp.evaluate(`localStorage.setItem('nx.studio.shots.v1', JSON.stringify({ version: 1, scenes: { 'projects/${A}.json': [{ id: 'migrate-shot', name: '迁移镜头', cameraId: 'camera', translation: [1, 2, 3], rotation: [0, 0, 0] }] } }))`);
   await click(cdp, '#toolbar-project-btn');
   await waitFor(cdp, 'project modal for current rename', `!!document.querySelector('.project-card[data-project-name="${A}"]')`, 12000);
   await click(cdp, `[data-project-action="rename"][data-project-name="${A}"]`);
@@ -275,6 +276,8 @@ try {
   const afterRename = await readScene();
   const renameStatus = await cdp.evaluate(`document.querySelector('#project-save-status')?.textContent.trim()`);
   check('renaming the current project updates file, title, summary id (projects/D.json), rev stays 1 and clean', fs.existsSync(projectFile(D)) && !fs.existsSync(projectFile(A)) && idD === `projects/${D}.json` && afterRename.revision === 1 && renameStatus.includes('当前项目标题/路径已更新') && await cdp.evaluate(`!document.querySelector('#toolbar-save-state')?.textContent.includes('项目未保存')`), JSON.stringify({ idD, renameStatus, rev: afterRename.revision }));
+  const migratedShots = await cdp.evaluate(`(() => { try { return JSON.parse(localStorage.getItem('nx.studio.shots.v1') || 'null'); } catch { return null; } })()`);
+  check('camera shot list is migrated from projects/A.json to projects/D.json when the current project is renamed', migratedShots?.scenes?.[`projects/${D}.json`]?.[0]?.name === '迁移镜头' && !migratedShots?.scenes?.[`projects/${A}.json`], JSON.stringify(migratedShots));
   screenshots.currentRenamed = await cdp.screenshot('projects-current-renamed.png');
 
   // ── cannot delete current project (API + disabled button) ─────────────────

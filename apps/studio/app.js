@@ -1750,6 +1750,7 @@ const SCENE_TABS = ['entities', 'materials', 'settings', 'assets'];
   async function submitProjectRename() {
     const name = state.projectRenameTarget;
     if (!name) return;
+    const oldShotKey = sceneShotKey();
     const newName = String(els.projectRenameInput?.value ?? '').trim();
     if (!newName) {
       projectModalError('请输入新项目名（1–48 字符）。');
@@ -1763,6 +1764,7 @@ const SCENE_TABS = ['entities', 'materials', 'settings', 'assets'];
       state.projectDeleteArmed = null;
       if (payload?.current) {
         await refreshStateQuiet();
+        migrateSceneShots(oldShotKey, sceneShotKey());
         renderAll();
       }
       projectSaveStatus(`已重命名 ${name} → ${payload?.newName ?? newName} · ${payload?.path ?? `projects/${newName}.json`}${payload?.current ? ' · 当前项目标题/路径已更新（revision/历史不变）' : ''}`);
@@ -2191,6 +2193,290 @@ const SCENE_TABS = ['entities', 'materials', 'settings', 'assets'];
     await requestRuntimePreview('scrub', Math.max(0, Math.round(clamped * fps)));
   }
 
+  // ── P2-20 camera shot bookmarks (localStorage, per scene) ───────────────────
+
+  function sceneShotKey() {
+    return String(state.server?.scene_summary?.id ?? state.server?.scene_summary?.title ?? 'scene');
+  }
+
+  function loadShotsStore() {
+    try {
+      const raw = JSON.parse(window.localStorage?.getItem(SHOTS_STORAGE_KEY) || 'null');
+      if (isPlainObject(raw) && isPlainObject(raw.scenes)) {
+        return { version: 1, scenes: raw.scenes };
+      }
+    } catch {}
+    return { version: 1, scenes: {} };
+  }
+
+  function saveShotsStore(store) {
+    try {
+      window.localStorage?.setItem(SHOTS_STORAGE_KEY, JSON.stringify(store));
+      return true;
+    } catch {
+      return false;
+    }
+  }
+
+  function isValidCameraShot(shot) {
+    if (!isPlainObject(shot)) return false;
+    const vector = (value) => Array.isArray(value) && value.length === 3 && value.every((item) => Number.isFinite(Number(item)));
+    return typeof shot.id === 'string' && shot.id.length > 0
+      && typeof shot.name === 'string' && shot.name.length > 0
+      && typeof shot.cameraId === 'string' && shot.cameraId.length > 0
+      && vector(shot.translation) && vector(shot.rotation);
+  }
+
+  function loadSceneShots() {
+    const store = loadShotsStore();
+    const list = store.scenes[sceneShotKey()];
+    return Array.isArray(list) ? list.filter(isValidCameraShot) : [];
+  }
+
+  function saveSceneShots(shots) {
+    const store = loadShotsStore();
+    if (Array.isArray(shots) && shots.length > 0) store.scenes[sceneShotKey()] = shots;
+    else delete store.scenes[sceneShotKey()];
+    return saveShotsStore(store);
+  }
+
+  function migrateSceneShots(oldKey, newKey) {
+    if (!oldKey || !newKey || oldKey === newKey) return;
+    const store = loadShotsStore();
+    if (!store.scenes[oldKey]) return;
+    if (!store.scenes[newKey]) {
+      store.scenes[newKey] = store.scenes[oldKey];
+      delete store.scenes[oldKey];
+      saveShotsStore(store);
+    }
+  }
+
+  function activeCameraEntity() {
+    const entities = sceneData()?.entities ?? {};
+    const cameras = Object.entries(entities).filter(([, entity]) => isPlainObject(entity?.camera));
+    return cameras.find(([, entity]) => entity.camera.active === true) ?? cameras[0] ?? null;
+  }
+
+  function cameraTransformOf(entity) {
+    const tf = entity?.transform ?? {};
+    const take = (value) => {
+      if (!Array.isArray(value) || value.length < 3) return null;
+      const numbers = value.slice(0, 3).map(Number);
+      return numbers.every((item) => Number.isFinite(item)) ? numbers : null;
+    };
+    const translation = take(tf.translation);
+    const rotation = take(tf.rotation_euler_deg);
+    return translation && rotation ? { translation, rotation } : null;
+  }
+
+  function cameraShotMatchesCurrent(shot, active, activeTransform) {
+    if (!shot || !active || !activeTransform || shot.cameraId !== active[0]) return false;
+    return shot.translation.every((value, index) => Math.abs(Number(value) - activeTransform.translation[index]) < 0.001)
+      && shot.rotation.every((value, index) => Math.abs(Number(value) - activeTransform.rotation[index]) < 0.001);
+  }
+
+  function shotError(message) {
+    const node = els.sequencerBody?.querySelector('#shot-error');
+    if (!node) return;
+    node.hidden = !message;
+    node.textContent = message || '';
+  }
+
+  function recordCameraShot(rawName) {
+    const active = activeCameraEntity();
+    if (!active) {
+      shotError('当前场景没有相机实体，无法记录镜头。');
+      return;
+    }
+    const tf = cameraTransformOf(active[1]);
+    if (!tf) {
+      shotError(`相机 ${active[0]} 缺少 translation / rotation_euler_deg。`);
+      return;
+    }
+    const shots = loadSceneShots();
+    if (shots.length >= CAMERA_SHOT_LIMIT) {
+      shotError(`镜头数量已达上限 ${CAMERA_SHOT_LIMIT}；先删除不再需要的镜头。`);
+      return;
+    }
+    let name = String(rawName ?? '').trim().slice(0, 32);
+    if (!name) {
+      let index = shots.length + 1;
+      while (shots.some((shot) => shot.name === `镜头 ${index}`)) index += 1;
+      name = `镜头 ${index}`;
+    }
+    const shot = {
+      id: `shot-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`,
+      name,
+      cameraId: active[0],
+      translation: tf.translation,
+      rotation: tf.rotation,
+      createdAt: new Date().toISOString(),
+    };
+    shots.push(shot);
+    if (!saveSceneShots(shots)) {
+      shotError('无法写入 localStorage（镜头库未变更）。');
+      return;
+    }
+    appendSystem('success', `已记录镜头「${name}」：${active[0]} · pos [${tf.translation.map((value) => Number(value).toFixed(2)).join(', ')}] · 本机镜头库（不写场景、不增加 revision）`);
+    renderSequencer();
+  }
+
+  function deleteCameraShot(id) {
+    const shots = loadSceneShots();
+    const shot = shots.find((item) => item.id === id);
+    if (!shot) return;
+    const remaining = shots.filter((item) => item.id !== id);
+    if (!saveSceneShots(remaining)) {
+      shotError('无法写入 localStorage（镜头未删除）。');
+      return;
+    }
+    appendSystem('info', `已删除镜头「${shot.name}」（本机镜头库；不影响场景）`);
+    renderSequencer();
+  }
+
+  async function jumpCameraShot(id) {
+    if (state.busy) {
+      shotError('正在处理上一个请求，请稍候再跳转镜头。');
+      return false;
+    }
+    const shots = loadSceneShots();
+    const shot = shots.find((item) => item.id === id);
+    if (!shot) {
+      shotError('镜头不存在（可能已被删除）。');
+      return false;
+    }
+    const entities = sceneData()?.entities ?? {};
+    const target = entities[shot.cameraId];
+    if (!isPlainObject(target?.camera)) {
+      shotError(`镜头「${shot.name}」引用的相机 ${shot.cameraId} 已不存在。`);
+      return false;
+    }
+    const ops = [
+      { op: 'set', path: `entities.${shot.cameraId}.transform.translation`, value: shot.translation.slice(0, 3) },
+      { op: 'set', path: `entities.${shot.cameraId}.transform.rotation_euler_deg`, value: shot.rotation.slice(0, 3) },
+    ];
+    const activeIds = Object.entries(entities)
+      .filter(([, entity]) => isPlainObject(entity?.camera) && entity.camera.active === true)
+      .map(([entityId]) => entityId);
+    if (!(activeIds.length === 1 && activeIds[0] === shot.cameraId)) {
+      for (const [entityId, entity] of Object.entries(entities)) {
+        if (isPlainObject(entity?.camera)) {
+          ops.push({ op: 'set', path: `entities.${entityId}.camera.active`, value: entityId === shot.cameraId });
+        }
+      }
+    }
+    const ok = await applySceneOps(ops, {
+      source: 'edit',
+      successMessage: `已跳转镜头「${shot.name}」：${shot.cameraId} · pos [${shot.translation.map((value) => Number(value).toFixed(2)).join(', ')}] · apply 可 undo`,
+    });
+    if (!ok) shotError('镜头跳转失败（详情见提示 / 控制台）。');
+    return ok;
+  }
+
+  async function stepCameraShot(delta) {
+    const shots = loadSceneShots();
+    if (shots.length === 0) {
+      shotError('还没有镜头；先点击「记录当前视角」。');
+      return;
+    }
+    if (shots.length === 1) {
+      shotError('只有一个镜头，无法切换。');
+      return;
+    }
+    const active = activeCameraEntity();
+    const tf = active ? cameraTransformOf(active[1]) : null;
+    let current = shots.findIndex((shot) => cameraShotMatchesCurrent(shot, active, tf));
+    const next = current >= 0 ? (current + delta + shots.length) % shots.length : (delta > 0 ? 0 : shots.length - 1);
+    await jumpCameraShot(shots[next].id);
+  }
+
+  function renderCameraShotsSection() {
+    const section = el('section', { class: 'shot-section', 'aria-label': '相机镜头' });
+    const shots = loadSceneShots();
+    const active = activeCameraEntity();
+    const currentTransform = active ? cameraTransformOf(active[1]) : null;
+    section.append(el(
+      'div',
+      { class: 'shot-head' },
+      el('strong', { text: '相机镜头' }),
+      el('span', { class: 'field-note', text: '记录当前活动相机的 translation / rotation；点击镜头或标尺跳转（一次 apply，可 undo）；保存在本机 localStorage，不写入场景/项目。空镜头库只影响本机。' }),
+    ));
+    const nameInput = el('input', {
+      type: 'text', id: 'shot-name-input', maxlength: '32', autocomplete: 'off', spellcheck: 'false',
+      placeholder: `镜头名（可选，默认 镜头 ${shots.length + 1}）`, 'aria-label': '镜头名称',
+    });
+    const recordButton = el('button', {
+      type: 'button', class: 'btn btn-sm btn-primary', id: 'shot-record',
+      title: '把当前活动相机的 translation / rotation 记为镜头（仅 localStorage）',
+      onclick: () => recordCameraShot(nameInput.value),
+    }, '＋ 记录当前视角');
+    nameInput.addEventListener('keydown', (event) => {
+      if (event.key === 'Enter') {
+        event.preventDefault();
+        recordCameraShot(nameInput.value);
+      }
+    });
+    section.append(el(
+      'div',
+      { class: 'shot-toolbar' },
+      nameInput,
+      recordButton,
+      el('button', {
+        type: 'button', class: 'btn btn-sm btn-ghost', id: 'shot-prev', title: '跳到上一个镜头',
+        onclick: () => void stepCameraShot(-1),
+      }, '⏮ 上一镜头'),
+      el('button', {
+        type: 'button', class: 'btn btn-sm btn-ghost', id: 'shot-next', title: '跳到下一个镜头',
+        onclick: () => void stepCameraShot(1),
+      }, '下一镜头 ⏭'),
+    ));
+    section.append(el('p', { class: 'scene-error', id: 'shot-error', hidden: true }));
+    if (shots.length === 0) {
+      section.append(el('p', { class: 'field-note', id: 'shot-empty', text: '还没有镜头。调整好相机视角后点击「记录当前视角」；镜头只存在本机浏览器 localStorage（nx.studio.shots.v1）。' }));
+      return section;
+    }
+    const strip = el('div', { class: 'shot-strip', 'aria-label': '镜头时间线' });
+    shots.forEach((shot, index) => {
+      const isCurrent = cameraShotMatchesCurrent(shot, active, currentTransform);
+      strip.append(el(
+        'div',
+        { class: 'shot-strip-cell' },
+        el('button', {
+          type: 'button', class: `shot-marker${isCurrent ? ' is-current' : ''}`, 'data-shot-id': shot.id,
+          title: `镜头 ${index + 1}：${shot.name} · ${shot.cameraId} · pos [${shot.translation.map((value) => Number(value).toFixed(2)).join(', ')}] · 点击跳转`,
+          'aria-label': `镜头 ${index + 1} ${shot.name}`,
+          onclick: () => void jumpCameraShot(shot.id),
+        }, el('span', { class: 'mono', text: String(index + 1) })),
+        el('span', { class: 'shot-strip-name', text: shot.name }),
+      ));
+    });
+    section.append(strip);
+    const list = el('div', { class: 'shot-list' });
+    shots.forEach((shot, index) => {
+      const isCurrent = cameraShotMatchesCurrent(shot, active, currentTransform);
+      list.append(el(
+        'div',
+        { class: `shot-item${isCurrent ? ' is-current' : ''}`, 'data-shot-id': shot.id },
+        el('button', {
+          type: 'button', class: 'shot-jump', 'data-shot-id': shot.id,
+          title: `跳转到镜头「${shot.name}」（${shot.cameraId}）`,
+          onclick: () => void jumpCameraShot(shot.id),
+        },
+          el('strong', { text: `${index + 1}. ${shot.name}` }),
+          el('span', { class: 'mono', text: `${shot.cameraId} · pos [${shot.translation.map((value) => Number(value).toFixed(2)).join(', ')}] · rot [${shot.rotation.map((value) => Number(value).toFixed(1)).join(', ')}]` }),
+        ),
+        isCurrent ? el('span', { class: 'chip chip-soft mono', text: 'CURRENT' }) : null,
+        el('button', {
+          type: 'button', class: 'btn btn-xs btn-ghost shot-delete', 'data-shot-id': shot.id,
+          title: `删除镜头「${shot.name}」（仅本机镜头库，不动场景）`,
+          onclick: () => deleteCameraShot(shot.id),
+        }, '删除'),
+      ));
+    });
+    section.append(list);
+    return section;
+  }
+
   function renderSequencer() {
     const body = els.sequencerBody;
     if (!body) return;
@@ -2198,12 +2484,21 @@ const SCENE_TABS = ['entities', 'materials', 'settings', 'assets'];
     const animations = isPlainObject(scene?.animations) ? scene.animations : {};
     const ids = Object.keys(animations);
     body.replaceChildren();
-    if (!scene || ids.length === 0) {
-      if (els.sequencerMeta) els.sequencerMeta.textContent = '无动画片段';
-      body.append(el('p', {
+    if (!scene) {
+      if (els.sequencerMeta) els.sequencerMeta.textContent = '无场景';
+      body.append(el('p', { class: 'scene-hint', text: '正在读取场景…' }));
+      return;
+    }
+    if (ids.length === 0) {
+      const shots = loadSceneShots();
+      if (els.sequencerMeta) els.sequencerMeta.textContent = `0 片段 · ${shots.length} 镜头`;
+      const root = el('div', { class: 'sequencer-root' });
+      root.append(el('p', {
         class: 'scene-hint',
-        text: '当前场景没有 animations 片段。打开 Animation Showcase（场景…）可查看/编辑关键帧时间线。',
+        text: '当前场景没有 animations 片段。打开 Animation Showcase（场景…）可查看/编辑关键帧时间线；下方「相机镜头」仍可记录/跳转本机镜头。',
       }));
+      root.append(renderCameraShotsSection());
+      body.append(root);
       return;
     }
     const ctx = sequencerContext();
@@ -2383,6 +2678,7 @@ const SCENE_TABS = ['entities', 'materials', 'settings', 'assets'];
     } else {
       root.append(el('p', { class: 'field-note', text: '点击轨道空白处定位播放头，点击菱形选择关键帧。' }));
     }
+    root.append(renderCameraShotsSection());
     body.append(root);
     syncSequencerPlayhead();
   }
@@ -2738,6 +3034,9 @@ const SCENE_TABS = ['entities', 'materials', 'settings', 'assets'];
   const GIZMO_SNAP_SCALE_STEPS = [0.05, 0.1, 0.25, 0.5, 1];
   // P2-17 preferences (localStorage only; never written to the scene/project).
   const PREFS_STORAGE_KEY = 'nx.studio.prefs.v1';
+  // P2-20 camera shot bookmarks: per-scene, browser-profile localStorage only.
+  const SHOTS_STORAGE_KEY = 'nx.studio.shots.v1';
+  const CAMERA_SHOT_LIMIT = 24;
   const DEFAULT_KEYMAP = Object.freeze({ move: 'w', rotate: 'e', scale: 'r', select: 'q', space: 'x', frame: 'f' });
   const KEYMAP_ACTIONS = [
     { key: 'move', label: '移动工具' },

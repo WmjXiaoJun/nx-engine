@@ -6141,3 +6141,122 @@ body.modal-open {
 .sequencer-field select {
   width: 83px;
 }
+
+/* P2-20 camera shot bookmarks (localStorage, per scene) */
+.shot-section {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin-top: 10px;
+  padding-top: 10px;
+  border-top: 1px solid #383838;
+}
+.shot-head {
+  display: flex;
+  align-items: baseline;
+  flex-wrap: wrap;
+  gap: 10px;
+  font-size: 11.5px;
+}
+.shot-toolbar {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+#shot-name-input {
+  height: 26px;
+  min-width: 190px;
+  flex: 0 1 250px;
+  padding: 0 8px;
+  border: 1px solid #3c3c3c;
+  border-radius: 4px;
+  background: #1e1e1e;
+  color: #dcdcdc;
+  font: inherit;
+  font-size: 11px;
+}
+.shot-strip {
+  display: flex;
+  align-items: flex-start;
+  gap: 4px;
+  overflow-x: auto;
+  padding: 5px;
+  border: 1px solid #303030;
+  border-radius: 4px;
+  background: #1a1a1a;
+}
+.shot-strip-cell {
+  flex: 1 1 0;
+  min-width: 86px;
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+.shot-marker {
+  height: 27px;
+  border: 1px solid #3c4e64;
+  border-radius: 3px;
+  background: #26364a;
+  color: #cfe4ff;
+  font-size: 10px;
+  cursor: pointer;
+}
+.shot-marker:hover {
+  background: #354c68;
+}
+.shot-marker.is-current {
+  background: #f0a030;
+  border-color: #ffe0a8;
+  color: #1a1a1a;
+}
+.shot-strip-name {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  text-align: center;
+  font-size: 9.5px;
+  color: #9e9e9e;
+}
+.shot-list {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+.shot-item {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 4px 6px;
+  border: 1px solid #333;
+  border-radius: 4px;
+  background: #1d1d1d;
+}
+.shot-item.is-current {
+  border-color: #7a5a22;
+  background: #262117;
+}
+.shot-jump {
+  flex: 1 1 auto;
+  min-width: 0;
+  display: flex;
+  align-items: baseline;
+  gap: 10px;
+  padding: 2px;
+  border: none;
+  background: transparent;
+  color: #dcdcdc;
+  text-align: left;
+  cursor: pointer;
+}
+.shot-jump strong {
+  white-space: nowrap;
+  font-size: 11px;
+}
+.shot-jump .mono {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 9.5px;
+  color: #9e9e9e;
+}

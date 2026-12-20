@@ -1,5 +1,9 @@
 # P2-19 Report — Project rename/delete, Ctrl+S save current project, unsaved dirty indicator + beforeunload guard
 
+> **Follow-up:** P2-20 adds camera shot bookmarks in Sequencer (localStorage,
+> per scene; shot list survives current-project rename) and all 17 E2Es pass. See
+> `P2_20_CAMERA_SHOT_BOOKMARKS_REPORT.md` and RFC 0032.
+
 - Date: 2026-12-20
 - Baseline: P2-18 code `76077fb` / docs `9e5b446` (Rust 572 / 5 ignored; server
   146; MCP 10; Sequencer E2E 15/15; preferences 17/17; projects 15/15; surface
