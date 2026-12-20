@@ -5752,3 +5752,19 @@ body.modal-open {
     grid-template-columns: minmax(0, 1fr);
   }
 }
+
+/* P2-10 multi-selection: all selected rows share the blue fill; the primary /
+   pivot row (last selected) gets an orange left bar matching the viewport. */
+.entity-row.is-selected.is-primary {
+  box-shadow: inset 2px 0 0 #f0a030;
+}
+.secondary-selection-marker {
+  fill: none;
+  stroke: #f0a030;
+  stroke-width: 1.8px;
+  pointer-events: none;
+  filter: drop-shadow(0 0 3px rgba(240, 160, 48, 0.6));
+}
+.multi-selection-marker {
+  pointer-events: none;
+}

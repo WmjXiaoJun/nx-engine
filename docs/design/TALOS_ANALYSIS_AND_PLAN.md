@@ -8,7 +8,7 @@
   NX 已有 SceneStore 事务/图像 diff/Studio/严格 schema 等很好的底座，接下来要补齐 **Agent 接口层、资产浏览器、
   交互式 viewport/sequencer、项目与工作区、质量/性能反馈**。
 
-> **实施状态（2026-12-20，P2-3 → P2-9）**：P0-A `nx-mcp` 已落地（**20 tools**，真实后端
+> **实施状态（2026-12-20，P2-3 → P2-10）**：P0-A `nx-mcp` 已落地（**20 tools**，真实后端
 > smoke 33/33）；P0-B 泵房旗舰已落地并追加 `settings.cinematic`（SSR/SSAO/程序化 IBL/
 > 体积雾/DOF/色散/暗角）、`scene.overlays` 动态 HUD 文字和 `Material.alpha_mode`；
 > P0-C 资产浏览器首版已落地（`/api/assets` + `/api/asset-file` + Studio `资产` 页签，
@@ -36,10 +36,15 @@
 > 工具栏 `场景…` / 文件→打开场景… / Ctrl+O；8 个 demo 场景，打开为新会话并渲染初始
 > before/after，泵房约 11 s）；泵房默认选中 `pump_hall` 而非相机，≥20 实体密集场景默认隐藏
 > Getting-started 卡片。scene picker E2E **11/11**、gallery 验收 **42/42**、Rust **568 / 5 ignored**
-> （server 142）。
+> （server 142）。**P2-10 多选 + 成组变换**（按 Talos *Several entities / Space and pivot*）：
+> Shift/Ctrl 点击 Outliner 或渲染图添加/切换选中，Ctrl+A 全选；最后选中者为 primary/枢轴，
+> 其他成员橙色小环 + `N selected · pivot`；成组 Move（同 Δ）、Rotate（相同 qΔ 转朝向，位置绕枢轴
+> 旋转）、Scale（各自局部轴 scale × 因子，位置沿枢轴局部轴展开）；W/E/R/Q/世界·局部/吸附沿用；
+> 一次拖动=一个多 op apply/一次 undo（精确恢复），保留组选择。multi-select E2E **17/17**。
 > **仍未做**：真正的实时渲染循环/逐帧 60 fps 视口与帧流式传输
-> （当前 tick 只推进模拟/遥测，不逐帧出图；编辑器视口仍是 PNG）、多选/框选/成组变换、
-> 移动平面/中心环/统一缩放/枢轴、surface/vertex 吸附、视口相机导航、旋转/缩放圆环的
+> （当前 tick 只推进模拟/遥测，不逐帧出图；编辑器视口仍是 PNG）、框选/套索、层级/父子、
+> Alt 拖拽复制、中心枢轴、移动平面/中心环/统一缩放、surface/vertex 吸附、锁定、
+> 视口相机导航、旋转/缩放圆环的
 > hover/遮挡、子网格拾取、sequencer、workspace/projects、
 > jobs/evidence、真实外部数据源、authored HDRI 等（P1/P2）；Talos 的 Preferences/
 > 快捷键/Jobs/Output Log/项目文件/实时视口仍是差距。详见
@@ -48,7 +53,8 @@
 > `docs/nx/P2_6_EDITOR_VIEWPORT_PICKING_AND_GIZMO_REPORT.md`、
 > `docs/nx/P2_7_TALOS_EDITOR_SHELL_AND_THEME_REPORT.md`、
 > `docs/nx/P2_8_EDITOR_TRANSFORM_TOOLS_ROTATE_SCALE_REPORT.md`、
-> `docs/nx/P2_9_DIGITAL_TWIN_GALLERY_AND_SCENE_PICKER_REPORT.md`、RFC 0015–0021。
+> `docs/nx/P2_9_DIGITAL_TWIN_GALLERY_AND_SCENE_PICKER_REPORT.md`、
+> `docs/nx/P2_10_MULTISELECT_AND_GROUP_TRANSFORMS_REPORT.md`、RFC 0015–0022。
 
 ## 1. 资料来源与阅读范围
 

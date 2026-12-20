@@ -221,6 +221,9 @@ const SCENE_TABS = ['entities', 'materials', 'settings', 'assets'];
     gizmoSnap: true,
     sceneTab: 'entities',
     sceneSelection: { entityId: null, materialId: null },
+    // P2-10 multi-selection (ordered ids; the last one is the primary / pivot
+    // and equals sceneSelection.entityId). Empty until ensureSceneSelection.
+    selectedEntityIds: [],
     sceneFilter: { query: '', type: 'all' },
     sceneFormDirty: false,
     sceneError: null, // { message, code, hint } | null
@@ -1176,8 +1179,11 @@ const SCENE_TABS = ['entities', 'materials', 'settings', 'assets'];
     if (els.viewportSelectionLabel) {
       const selectedId = state.sceneSelection?.entityId;
       if (selectedId && state.sceneInfo?.scene?.entities?.[selectedId]) {
+        const count = selectedEntityIds().length;
         els.viewportSelectionLabel.hidden = false;
-        els.viewportSelectionLabel.textContent = `selected · ${selectedId}`;
+        els.viewportSelectionLabel.textContent = count > 1
+          ? `${count} selected · pivot ${selectedId}`
+          : `selected · ${selectedId}`;
       } else {
         els.viewportSelectionLabel.hidden = true;
         els.viewportSelectionLabel.textContent = '';
@@ -1216,6 +1222,7 @@ const SCENE_TABS = ['entities', 'materials', 'settings', 'assets'];
       edit: [
         { label: '撤销', hint: 'Ctrl+Z', action: 'undo', disabled: els.undoBtn?.disabled },
         { label: '重做', hint: 'Ctrl+Y', action: 'redo', disabled: els.redoBtn?.disabled },
+        { label: '全选可见实体', hint: 'Ctrl+A', action: 'selectAll' },
         { label: '复制选中实体', hint: 'Ctrl+D', action: 'duplicate' },
         { label: '删除选中实体', action: 'delete' },
       ],
@@ -1287,6 +1294,7 @@ const SCENE_TABS = ['entities', 'materials', 'settings', 'assets'];
     else if (action === 'undo') els.undoBtn?.click();
     else if (action === 'redo') els.redoBtn?.click();
     else if (action === 'assets') setSceneTab('assets');
+    else if (action === 'selectAll') selectAllEntities();
     else if (action === 'focusPrompt') {
       setDrawerTab('prompt');
       els.promptInput?.focus();
@@ -1452,6 +1460,14 @@ const SCENE_TABS = ['entities', 'materials', 'settings', 'assets'];
     });
     window.addEventListener('keydown', (event) => {
       if (event.key === 'Escape' && state.menuOpen) closeMenus();
+      if ((event.ctrlKey || event.metaKey) && !event.altKey && String(event.key || '').toLowerCase() === 'a') {
+        const target = event.target;
+        const tag = target?.tagName?.toLowerCase?.() ?? '';
+        if (tag !== 'input' && tag !== 'textarea' && tag !== 'select' && !target?.isContentEditable) {
+          event.preventDefault();
+          selectAllEntities();
+        }
+      }
     });
   }
 
@@ -2091,6 +2107,31 @@ const SCENE_TABS = ['entities', 'materials', 'settings', 'assets'];
         }
       }
     }
+    // P2-10: secondary selected entities get small orange rings (ghost positions
+    // while a group drag is active). The primary entity keeps the full gizmo.
+    const selectedForMarkers = selectedEntityIds();
+    if (selectedForMarkers.length > 1 && cam) {
+      for (const sid of selectedForMarkers) {
+        if (sid === id) continue;
+        const markerEntity = scene.entities?.[sid];
+        if (!markerEntity || markerEntity.hidden === true) continue;
+        let tr = Array.isArray(markerEntity.transform?.translation) ? markerEntity.transform.translation : [0, 0, 0];
+        if (vg.dragging?.targets) {
+          const target = vg.dragging.targets.find((item) => item.id === sid);
+          if (target) tr = target.ghostT;
+        }
+        const projected = projectWorld(cam, tr);
+        if (!projected) continue;
+        const sx = projected.x * rect.width;
+        const sy = projected.y * rect.height;
+        const group = svgNode('g', { class: 'multi-selection-marker', 'data-entity-id': sid });
+        group.append(svgNode('circle', { class: 'secondary-selection-marker', cx: sx, cy: sy, r: 6 }));
+        const text = svgNode('text', { x: sx + 9, y: sy + 14, fill: '#f0b25a', 'font-size': 10 });
+        text.textContent = sid;
+        group.append(text);
+        svg.append(group);
+      }
+    }
     if (vg.dragging) {
       const drag = vg.dragging;
       const idx = GIZMO_AXIS_INDEX[drag.axis] ?? 0;
@@ -2108,14 +2149,14 @@ const SCENE_TABS = ['entities', 'materials', 'settings', 'assets'];
       if (tool === 'select') {
         hint.textContent = '选择工具（Q）· W 移动 · E 旋转 · R 缩放 · 单击模型选择';
       } else if (tool === 'move') {
-        hint.textContent = `移动 · ${state.gizmoSpace === 'world' ? '世界' : '局部'}轴 · 0.1 m 吸附 · W/E/R 切换 · Esc 取消`;
+        hint.textContent = `移动 · ${state.gizmoSpace === 'world' ? '世界' : '局部'}轴 · 0.1 m 吸附 · Shift/Ctrl 多选 · Esc 取消`;
       } else if (tool === 'rotate') {
-        hint.textContent = `旋转 · ${state.gizmoSpace === 'world' ? '世界' : '局部'}轴 / 视图环 · ${GIZMO_ANGLE_SNAP_DEG}° 吸附 · Esc 取消`;
+        hint.textContent = `旋转 · ${state.gizmoSpace === 'world' ? '世界' : '局部'}轴 / 视图环 · ${GIZMO_ANGLE_SNAP_DEG}° 吸附 · Shift/Ctrl 多选 · Esc 取消`;
       } else {
         hint.textContent = `缩放 · 局部轴（始终）· ${GIZMO_SCALE_SNAP}× 吸附 · 拖动方柄 · Esc 取消`;
       }
     } else {
-      hint.textContent = '单击模型选择实体 · W 移动 · E 旋转 · R 缩放';
+      hint.textContent = '单击模型选择实体 · Shift/Ctrl 多选 · W 移动 · E 旋转 · R 缩放';
     }
   }
 
@@ -2153,30 +2194,52 @@ const SCENE_TABS = ['entities', 'materials', 'settings', 'assets'];
 
   function beginGizmoDrag(handle, event) {
     const scene = sceneData();
-    const id = state.sceneSelection.entityId;
-    const entity = id ? scene?.entities?.[id] : null;
     const cam = viewportCamera(scene);
     const rect = viewportImageRect();
-    if (!entity || !cam || !rect) return;
+    const primaryId = state.sceneSelection.entityId;
+    const primaryEntity = primaryId ? scene?.entities?.[primaryId] : null;
+    if (!scene || !primaryEntity || !cam || !rect) return;
     const tool = state.gizmoTool;
     if (tool === 'select') return;
-    const tf = entity.transform ?? {};
-    const origin = Array.isArray(tf.translation) ? tf.translation.slice(0, 3) : [0, 0, 0];
-    const originRotation = Array.isArray(tf.rotation_euler_deg) ? tf.rotation_euler_deg.slice(0, 3) : [0, 0, 0];
-    const originScale = Array.isArray(tf.scale) ? tf.scale.slice(0, 3) : [1, 1, 1];
-    while (origin.length < 3) origin.push(0);
-    while (originRotation.length < 3) originRotation.push(0);
-    while (originScale.length < 3) originScale.push(1);
+    const selected = selectedEntityIds();
+    if (!selected.includes(primaryId)) selected.push(primaryId);
+    const ordered = [...selected.filter((id) => id !== primaryId), primaryId];
+    const toArr3 = (value, fallback) => {
+      const arr = Array.isArray(value) ? value.slice(0, 3) : fallback.slice();
+      while (arr.length < 3) arr.push(fallback[arr.length]);
+      return arr.map(Number);
+    };
+    const targets = ordered.map((id) => {
+      const tf = scene.entities[id]?.transform ?? {};
+      const originT = toArr3(tf.translation, [0, 0, 0]);
+      const originR = toArr3(tf.rotation_euler_deg, [0, 0, 0]);
+      const originS = toArr3(tf.scale, [1, 1, 1]);
+      return {
+        id,
+        originT,
+        originR,
+        originS,
+        ghostT: originT.slice(),
+        ghostR: originR.slice(),
+        ghostS: originS.slice(),
+      };
+    });
+    const primary = targets[targets.length - 1];
+    const origin = primary.originT;
+    const originRotation = primary.originR;
+    const originScale = primary.originS;
     const cameraForward = qRotate(cam.rotation, [0, 0, -1]);
     const ray = screenRay(cam, (event.clientX - rect.left) / rect.width, (event.clientY - rect.top) / rect.height);
     const base = {
-      entityId: id,
+      entityId: primaryId,
       kind: tool,
       axis: handle.axis,
       origin,
       originRotation,
       originScale,
       pointerId: event.pointerId,
+      targets,
+      pivot: origin.slice(),
     };
     let drag;
     if (tool === 'move') {
@@ -2264,18 +2327,24 @@ const SCENE_TABS = ['entities', 'materials', 'settings', 'assets'];
       const delta = along - drag.startAxis;
       if (!Number.isFinite(delta)) return;
       const idx = GIZMO_AXIS_INDEX[drag.axis];
-      const ghost = drag.origin.slice();
+      let applied = delta;
       if (snap) {
         if (state.gizmoSpace === 'world') {
-          ghost[idx] = Number((Math.round((drag.origin[idx] + delta) / GIZMO_SNAP_M) * GIZMO_SNAP_M).toFixed(4));
+          const snapped = Math.round((drag.origin[idx] + delta) / GIZMO_SNAP_M) * GIZMO_SNAP_M;
+          applied = snapped - drag.origin[idx];
         } else {
-          ghost[idx] = Number((drag.origin[idx] + Math.round(delta / GIZMO_SNAP_M) * GIZMO_SNAP_M).toFixed(4));
+          applied = Math.round(delta / GIZMO_SNAP_M) * GIZMO_SNAP_M;
         }
-      } else {
-        ghost[idx] = Number((drag.origin[idx] + delta).toFixed(4));
       }
+      const ghost = drag.origin.slice();
+      ghost[idx] = Number((drag.origin[idx] + applied).toFixed(4));
       drag.ghost = ghost;
-      drag.rawDelta = delta;
+      drag.appliedDelta = applied;
+      for (const target of drag.targets) {
+        const next = target.originT.slice();
+        next[idx] = Number((target.originT[idx] + applied).toFixed(4));
+        target.ghostT = next;
+      }
     } else if (drag.kind === 'rotate') {
       const denom = v3dot(drag.axisVec, ray.dir);
       if (Math.abs(denom) < 1e-5) return;
@@ -2286,10 +2355,15 @@ const SCENE_TABS = ['entities', 'materials', 'settings', 'assets'];
       let deltaDeg = (angleNormalize(angle - drag.startAngle) * 180) / Math.PI;
       if (snap) deltaDeg = Math.round(deltaDeg / GIZMO_ANGLE_SNAP_DEG) * GIZMO_ANGLE_SNAP_DEG;
       const qDelta = qFromAxisAngle(drag.axisVec, (deltaDeg * Math.PI) / 180);
-      const q0 = qFromEulerYXZ(drag.originRotation);
-      const useLocal = state.gizmoSpace === 'local' && drag.axis !== 'view';
-      const qNew = useLocal ? qMul(q0, qDelta) : qMul(qDelta, q0);
-      drag.ghost = eulerYXZFromQuat(qNew).map(normalizeDeg);
+      for (const target of drag.targets) {
+        const q0 = qFromEulerYXZ(target.originR);
+        target.ghostR = eulerYXZFromQuat(qMul(qDelta, q0)).map(normalizeDeg);
+        // Rotate positions around the pivot (primary entity origin).
+        const r = v3sub(target.originT, drag.pivot);
+        target.ghostT = v3add(drag.pivot, qRotate(qDelta, r)).map((n) => Number(n.toFixed(4)));
+        target.ghostS = target.originS.slice();
+      }
+      drag.ghost = drag.targets[drag.targets.length - 1].ghostR;
       drag.deltaDeg = deltaDeg;
     } else if (drag.kind === 'scale') {
       const denom = v3dot(drag.normal, ray.dir);
@@ -2302,9 +2376,17 @@ const SCENE_TABS = ['entities', 'materials', 'settings', 'assets'];
       if (snap) factor = Math.max(GIZMO_SCALE_SNAP, Math.round(factor / GIZMO_SCALE_SNAP) * GIZMO_SCALE_SNAP);
       else factor = Math.max(0.01, factor);
       const idx = GIZMO_AXIS_INDEX[drag.axis];
-      const ghost = drag.originScale.slice();
-      ghost[idx] = Number((drag.originScale[idx] * factor).toFixed(4));
-      drag.ghost = ghost;
+      for (const target of drag.targets) {
+        const s = target.originS.slice();
+        s[idx] = Number((target.originS[idx] * factor).toFixed(4));
+        target.ghostS = s;
+        // Spread positions from the pivot along the local gizmo axis.
+        const r = v3sub(target.originT, drag.pivot);
+        const alongAxis = v3dot(r, drag.axisVec);
+        target.ghostT = v3add(target.originT, v3scale(drag.axisVec, alongAxis * (factor - 1))).map((n) => Number(n.toFixed(4)));
+        target.ghostR = target.originR.slice();
+      }
+      drag.ghost = drag.targets[drag.targets.length - 1].ghostS;
       drag.factor = factor;
     }
     updateViewportInteraction();
@@ -2321,56 +2403,71 @@ const SCENE_TABS = ['entities', 'materials', 'settings', 'assets'];
       updateViewportInteraction();
       return;
     }
-    const entity = sceneData()?.entities?.[drag.entityId];
-    if (!entity) {
+    const scene = sceneData();
+    if (!scene) {
       updateViewportInteraction();
       return;
     }
-    const tf = entity.transform ?? {};
+    const changed = (current, next) => {
+      const length = Math.max(current?.length ?? 0, next?.length ?? 0, 3);
+      for (let i = 0; i < length; i += 1) {
+        if (Math.abs(Number(current?.[i] ?? 0) - Number(next?.[i] ?? 0)) > 1e-6) return true;
+      }
+      return false;
+    };
+    const ops = [];
+    let changedCount = 0;
+    for (const target of drag.targets) {
+      const entity = scene.entities?.[target.id];
+      if (!entity) continue;
+      const tf = entity.transform ?? {};
+      const tChanged = changed(tf.translation, target.ghostT);
+      const rChanged = changed(tf.rotation_euler_deg, target.ghostR);
+      const sChanged = changed(tf.scale, target.ghostS);
+      if (drag.kind === 'move') {
+        if (tChanged) ops.push({ op: 'set', path: `entities.${target.id}.transform.translation`, value: target.ghostT });
+      } else if (drag.kind === 'rotate') {
+        if (tChanged) ops.push({ op: 'set', path: `entities.${target.id}.transform.translation`, value: target.ghostT });
+        if (rChanged) ops.push({ op: 'set', path: `entities.${target.id}.transform.rotation_euler_deg`, value: target.ghostR });
+      } else {
+        if (tChanged) ops.push({ op: 'set', path: `entities.${target.id}.transform.translation`, value: target.ghostT });
+        if (sChanged) ops.push({ op: 'set', path: `entities.${target.id}.transform.scale`, value: target.ghostS });
+      }
+      if (tChanged || rChanged || sChanged) changedCount += 1;
+    }
+    if (ops.length === 0 || changedCount === 0) {
+      updateViewportInteraction();
+      return;
+    }
+    const n = changedCount;
     const idx = GIZMO_AXIS_INDEX[drag.axis] ?? 0;
-    let path;
-    let value;
-    let current;
     let message;
     if (drag.kind === 'move') {
-      path = `entities.${drag.entityId}.transform.translation`;
-      value = drag.ghost;
-      current = Array.isArray(tf.translation) ? tf.translation : [0, 0, 0];
       const delta = drag.ghost[idx] - drag.origin[idx];
-      message = `已移动 ${drag.entityId}：${drag.axis.toUpperCase()} ${delta >= 0 ? '+' : ''}${delta.toFixed(2)} m · 0.1 m 吸附${state.gizmoSnap ? '（Ctrl 关闭）' : ''} · apply 可 undo`;
+      message = n === 1
+        ? `已移动 ${drag.entityId}：${drag.axis.toUpperCase()} ${delta >= 0 ? '+' : ''}${delta.toFixed(2)} m · 0.1 m 吸附${state.gizmoSnap ? '（Ctrl 关闭）' : ''} · apply 可 undo`
+        : `已移动 ${n} 个实体（枢轴 ${drag.entityId}）：${drag.axis.toUpperCase()} ${delta >= 0 ? '+' : ''}${delta.toFixed(2)} m · 0.1 m 吸附 · apply 可 undo`;
     } else if (drag.kind === 'rotate') {
-      path = `entities.${drag.entityId}.transform.rotation_euler_deg`;
-      value = drag.ghost;
-      current = Array.isArray(tf.rotation_euler_deg) ? tf.rotation_euler_deg : [0, 0, 0];
       const label = drag.axis === 'view' ? 'VIEW' : drag.axis.toUpperCase();
-      message = `已旋转 ${drag.entityId}：绕 ${label} ${Number(drag.deltaDeg ?? 0) >= 0 ? '+' : ''}${Number(drag.deltaDeg ?? 0).toFixed(0)}° · ${GIZMO_ANGLE_SNAP_DEG}° 吸附${state.gizmoSnap ? '（Ctrl 关闭）' : ''} · apply 可 undo`;
+      const deg = Number(drag.deltaDeg ?? 0);
+      message = n === 1
+        ? `已旋转 ${drag.entityId}：绕 ${label} ${deg >= 0 ? '+' : ''}${deg.toFixed(0)}° · ${GIZMO_ANGLE_SNAP_DEG}° 吸附${state.gizmoSnap ? '（Ctrl 关闭）' : ''} · apply 可 undo`
+        : `已旋转 ${n} 个实体（绕枢轴 ${drag.entityId}）：${label} ${deg >= 0 ? '+' : ''}${deg.toFixed(0)}° · ${GIZMO_ANGLE_SNAP_DEG}° 吸附 · apply 可 undo`;
     } else {
-      path = `entities.${drag.entityId}.transform.scale`;
-      value = drag.ghost;
-      current = Array.isArray(tf.scale) ? tf.scale : [1, 1, 1];
-      message = `已缩放 ${drag.entityId}：${drag.axis.toUpperCase()} ×${Number(drag.factor ?? 1).toFixed(2)} → ${Number(drag.ghost[idx]).toFixed(2)} · ${GIZMO_SCALE_SNAP}× 吸附 · apply 可 undo`;
-    }
-    let changed = false;
-    for (let i = 0; i < Math.max(value.length, current.length); i += 1) {
-      if (Math.abs(Number(value[i] ?? 0) - Number(current[i] ?? 0)) > 1e-6) {
-        changed = true;
-        break;
-      }
-    }
-    if (!changed) {
-      updateViewportInteraction();
-      return;
+      message = n === 1
+        ? `已缩放 ${drag.entityId}：${drag.axis.toUpperCase()} ×${Number(drag.factor ?? 1).toFixed(2)} → ${Number(drag.ghost[idx]).toFixed(2)} · ${GIZMO_SCALE_SNAP}× 吸附 · apply 可 undo`
+        : `已缩放 ${n} 个实体（枢轴 ${drag.entityId}）：${drag.axis.toUpperCase()} ×${Number(drag.factor ?? 1).toFixed(2)} · ${GIZMO_SCALE_SNAP}× 吸附 · apply 可 undo`;
     }
     updateViewportInteraction();
-    void applySceneOps([{ op: 'set', path, value }], {
+    void applySceneOps(ops, {
       source: 'edit',
       selectTab: 'entities',
-      selectEntityId: drag.entityId,
+      selectEntityIds: drag.targets.map((target) => target.id),
       successMessage: message,
     });
   }
 
-  async function viewportPickAt(clientX, clientY) {
+  async function viewportPickAt(clientX, clientY, sourceEvent = null) {
     const rect = viewportImageRect();
     if (!rect || state.viewportGizmo.busy) return;
     const x = (clientX - rect.left) / rect.width;
@@ -2386,7 +2483,8 @@ const SCENE_TABS = ['entities', 'materials', 'settings', 'assets'];
         els.viewportInteract.dataset.lastPickError = '';
       }
       if (payload?.hit && sceneData()?.entities?.[payload.hit]) {
-        selectEntity(payload.hit);
+        const additive = Boolean(sourceEvent?.shiftKey || sourceEvent?.ctrlKey || sourceEvent?.metaKey);
+        selectEntity(payload.hit, { additive });
         appendSystem('info', `视口拾取：${payload.hit}（${payload.kind ?? 'entity'} · ${Number(payload.distance ?? 0).toFixed(2)} m）`);
       }
     } catch (error) {
@@ -2409,7 +2507,7 @@ const SCENE_TABS = ['entities', 'materials', 'settings', 'assets'];
         beginGizmoDrag(handle, event);
         return;
       }
-      void viewportPickAt(event.clientX, event.clientY);
+      void viewportPickAt(event.clientX, event.clientY, event);
     });
     interact.addEventListener('pointermove', (event) => {
       if (!state.viewportGizmo.dragging) return;
@@ -4312,6 +4410,29 @@ const SCENE_TABS = ['entities', 'materials', 'settings', 'assets'];
     ensureSceneSelection();
   }
 
+  /** Ordered selected entity ids that still exist; primary is always last. */
+  function selectedEntityIds() {
+    const scene = sceneData();
+    if (!scene) return [];
+    const ids = [];
+    for (const id of state.selectedEntityIds ?? []) {
+      if (scene.entities?.[id] && !ids.includes(id)) ids.push(id);
+    }
+    const primary = state.sceneSelection.entityId;
+    if (primary && scene.entities?.[primary] && !ids.includes(primary)) ids.push(primary);
+    return ids;
+  }
+
+  function setEntitySelection(ids) {
+    const scene = sceneData();
+    const valid = [];
+    for (const id of ids ?? []) {
+      if (scene?.entities?.[id] && !valid.includes(id)) valid.push(id);
+    }
+    state.selectedEntityIds = valid;
+    state.sceneSelection.entityId = valid.length > 0 ? valid[valid.length - 1] : null;
+  }
+
   function ensureSceneSelection() {
     const scene = sceneData();
     if (!scene) return;
@@ -4326,6 +4447,13 @@ const SCENE_TABS = ['entities', 'materials', 'settings', 'assets'];
       });
       state.sceneSelection.entityId = preferred ?? firstDrawn ?? entityIds[0] ?? null;
     }
+    // Normalise the multi-selection: keep only existing ids and make the
+    // primary last; a stale/absent group collapses to the primary.
+    const existingSelected = (state.selectedEntityIds ?? []).filter((id) => entityIds.includes(id));
+    const primary = state.sceneSelection.entityId;
+    state.selectedEntityIds = primary
+      ? [...existingSelected.filter((id) => id !== primary), primary]
+      : existingSelected;
     const materialIds = Object.keys(scene.materials ?? {}).sort();
     if (!state.sceneSelection.materialId || !materialIds.includes(state.sceneSelection.materialId)) {
       state.sceneSelection.materialId = materialIds[0] ?? null;
@@ -4816,6 +4944,7 @@ const SCENE_TABS = ['entities', 'materials', 'settings', 'assets'];
       outcomeKind = 'edited',
       selectTab = undefined,
       selectEntityId = undefined,
+      selectEntityIds = undefined,
       selectMaterialId = undefined,
       successMessage = '',
       viewAfter = true,
@@ -4859,7 +4988,8 @@ const SCENE_TABS = ['entities', 'materials', 'settings', 'assets'];
       state.sceneFormDirty = false;
       await refreshSceneQuiet();
       if (selectTab && SCENE_TABS.includes(selectTab)) state.sceneTab = selectTab;
-      if (selectEntityId !== undefined) state.sceneSelection.entityId = selectEntityId;
+      if (selectEntityIds !== undefined) setEntitySelection(selectEntityIds);
+      else if (selectEntityId !== undefined) setEntitySelection([selectEntityId]);
       if (selectMaterialId !== undefined) state.sceneSelection.materialId = selectMaterialId;
       ensureSceneSelection();
       // The Node mock only has the demo render pair (before=rev 0 / after=rev 1);
@@ -5460,6 +5590,7 @@ const SCENE_TABS = ['entities', 'materials', 'settings', 'assets'];
     if (rows.length === 0) {
       return el('p', { class: 'scene-empty', text: '没有匹配的实体（可清空搜索 / 类型筛选）。' });
     }
+    const selectedIds = selectedEntityIds();
     return el(
       'ul',
       { class: 'entity-list', id: 'entity-list' },
@@ -5467,7 +5598,8 @@ const SCENE_TABS = ['entities', 'materials', 'settings', 'assets'];
         const type = entityType(entity);
         const tags = Array.isArray(entity.tags) ? entity.tags : [];
         const name = entity.name || id;
-        const selected = state.sceneSelection.entityId === id;
+        const selected = selectedIds.includes(id);
+        const primary = state.sceneSelection.entityId === id;
         const hidden = entity.hidden === true;
         return el(
           'li',
@@ -5476,11 +5608,11 @@ const SCENE_TABS = ['entities', 'materials', 'settings', 'assets'];
             'button',
             {
               type: 'button',
-              class: `entity-row${selected ? ' is-selected' : ''}${hidden ? ' is-hidden' : ''}`,
+              class: `entity-row${selected ? ' is-selected' : ''}${primary ? ' is-primary' : ''}${hidden ? ' is-hidden' : ''}`,
               'data-entity-id': id,
               'aria-pressed': String(selected),
               title: `${name} (${id}) · ${entityTypeLabel(entity)}${tags.length > 0 ? ` · tags: ${tags.join(', ')}` : ''}`,
-              onclick: () => selectEntity(id),
+              onclick: (event) => selectEntity(id, { additive: event.shiftKey || event.ctrlKey || event.metaKey }),
             },
             el('span', { class: 'entity-type', dataset: { type }, text: entityTypeLabel(entity) }),
             el(
@@ -5866,6 +5998,7 @@ const SCENE_TABS = ['entities', 'materials', 'settings', 'assets'];
   function buildSceneEntitiesTab() {
     const scene = sceneData();
     const entityCount = Object.keys(scene?.entities ?? {}).length;
+    const selectedCount = selectedEntityIds().length;
     const searchInput = inputNode(
       {
         type: 'search',
@@ -5927,7 +6060,10 @@ const SCENE_TABS = ['entities', 'materials', 'settings', 'assets'];
         'div',
         { class: 'details-strip' },
         el('span', { class: 'panel-strip-title', text: 'DETAILS' }),
-        el('span', { class: 'panel-strip-meta mono', text: state.sceneSelection.entityId || 'no selection' }),
+        el('span', {
+          class: 'panel-strip-meta mono',
+          text: selectedCount > 1 ? `${selectedCount} selected · ${state.sceneSelection.entityId}` : (state.sceneSelection.entityId || 'no selection'),
+        }),
       ),
       buildEntityEditor(state.sceneSelection.entityId),
     );
@@ -6801,10 +6937,23 @@ const SCENE_TABS = ['entities', 'materials', 'settings', 'assets'];
 
   // ── scene action handlers ──────────────────────────────────────────────────
 
-  function selectEntity(id) {
+  function selectEntity(id, { additive = false } = {}) {
     const scene = sceneData();
     if (!scene?.entities?.[id]) return;
-    state.sceneSelection.entityId = id;
+    if (additive) {
+      const current = selectedEntityIds();
+      const index = current.indexOf(id);
+      if (index >= 0) {
+        if (current.length > 1) {
+          current.splice(index, 1);
+          setEntitySelection(current);
+        }
+      } else {
+        setEntitySelection([...current, id]);
+      }
+    } else {
+      setEntitySelection([id]);
+    }
     state.sceneTab = 'entities';
     state.sceneError = null;
     state.sceneConfirmDelete = null;
@@ -6826,6 +6975,22 @@ const SCENE_TABS = ['entities', 'materials', 'settings', 'assets'];
         successMessage: `已${hidden ? '隐藏' : '显示'}实体 ${id} · apply 可 undo`,
       },
     );
+  }
+
+  function selectAllEntities() {
+    const scene = sceneData();
+    if (!scene) return;
+    const ids = Object.keys(scene.entities ?? {}).filter((id) => scene.entities[id]?.hidden !== true);
+    if (ids.length === 0) return;
+    setEntitySelection(ids);
+    state.sceneTab = 'entities';
+    state.sceneError = null;
+    state.sceneConfirmDelete = null;
+    state.sceneFormDirty = false;
+    renderScenePanel(true);
+    updateViewportInteraction();
+    renderEditorChrome();
+    appendSystem('info', `已全选 ${ids.length} 个实体 · 枢轴 = 最后选中 ${state.sceneSelection.entityId} · Shift/Ctrl 点击可增减`);
   }
 
   function selectMaterial(name) {

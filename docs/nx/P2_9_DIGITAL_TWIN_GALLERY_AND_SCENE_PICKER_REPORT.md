@@ -1,5 +1,9 @@
 # P2-9 Report — Digital Twin visible in the public gallery, in-Studio scene picker, flagship display polish
 
+> **Follow-up:** P2-10 adds multi-selection + group Move/Rotate/Scale around the
+> primary pivot (Shift/Ctrl click, Ctrl+A, one undo); regressions still pass.
+> See `P2_10_MULTISELECT_AND_GROUP_TRANSFORMS_REPORT.md` and RFC 0022.
+
 - Date: 2026-12-20
 - Baseline: P2-8 code `fe577be` / docs `d3cba81` (566 Rust passed / 5 ignored;
   transforms E2E 15/15; editor 13/13; shell 25/25; assets+SIM 18/18; legacy
