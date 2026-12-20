@@ -8,7 +8,7 @@
   NX 已有 SceneStore 事务/图像 diff/Studio/严格 schema 等很好的底座，接下来要补齐 **Agent 接口层、资产浏览器、
   交互式 viewport/sequencer、项目与工作区、质量/性能反馈**。
 
-> **实施状态（2026-12-20，P2-3 → P2-12）**：P0-A `nx-mcp` 已落地（**20 tools**，真实后端
+> **实施状态（2026-12-20，P2-3 → P2-13）**：P0-A `nx-mcp` 已落地（**20 tools**，真实后端
 > smoke 33/33）；P0-B 泵房旗舰已落地并追加 `settings.cinematic`（SSR/SSAO/程序化 IBL/
 > 体积雾/DOF/色散/暗角）、`scene.overlays` 动态 HUD 文字和 `Material.alpha_mode`；
 > P0-C 资产浏览器首版已落地（`/api/assets` + `/api/asset-file` + Studio `资产` 页签，
@@ -50,10 +50,15 @@
 > 0.01–100m / 1–90° / 0.05–1×；总开关保留、Ctrl 反转）；手柄 hover 高亮 #ffe066；
 > 右键取消拖动/框选（不写场景）；Outliner 会话级锁定（不写场景/undo；锁定 primary 无手柄、
 > 锁定非 primary 成员从成组拖动跳过）。ergonomics E2E **15/15**。
+> **P2-13 视口相机导航 + 聚焦**：中键拖拽环绕（绕选中 pivot，保距）、Shift+中键平移、
+> Ctrl/Alt+中键或滚轮推拉、F / 视图→聚焦选中（半径×4、lookAt，2 op）；右键/Esc 取消；
+> 松手后一次 apply+重渲染（PNG 视口，非实时；轮子逐事件）；undo 精确恢复相机 T/R。
+> camera E2E **14/14**。
 > **仍未做**：真正的实时渲染循环/逐帧 60 fps 视口与帧流式传输
 > （当前 tick 只推进模拟/遥测，不逐帧出图；编辑器视口仍是 PNG）、套索/替换式框选、层级/父子、
 > Alt 拖拽复制、中心枢轴、移动中心环/视图环拖动、surface/vertex 吸附、
-> 视口相机导航、圆环远半遮挡、分项吸附值菜单（当前 Shift+点击循环）、
+> 实时相机预览/滚轮逐事件重渲染延迟、光标枢轴/碰撞/俯仰限制/正交相机/聚焦全部、
+> 圆环远半遮挡、分项吸附值菜单（当前 Shift+点击循环）、
 > 锁定持久化/删除保护、子网格拾取、sequencer、workspace/projects、
 > jobs/evidence、真实外部数据源、authored HDRI 等（P1/P2）；Talos 的 Preferences/
 > 快捷键/Jobs/Output Log/项目文件/实时视口仍是差距。详见
@@ -65,7 +70,8 @@
 > `docs/nx/P2_9_DIGITAL_TWIN_GALLERY_AND_SCENE_PICKER_REPORT.md`、
 > `docs/nx/P2_10_MULTISELECT_AND_GROUP_TRANSFORMS_REPORT.md`、
 > `docs/nx/P2_11_BOX_SELECT_MOVE_PLANES_UNIFORM_SCALE_REPORT.md`、
-> `docs/nx/P2_12_EDITOR_ERGONOMICS_REPORT.md`、RFC 0015–0024。
+> `docs/nx/P2_12_EDITOR_ERGONOMICS_REPORT.md`、
+> `docs/nx/P2_13_VIEWPORT_CAMERA_NAVIGATION_REPORT.md`、RFC 0015–0025。
 
 ## 1. 资料来源与阅读范围
 

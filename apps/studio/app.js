@@ -218,6 +218,7 @@ const SCENE_TABS = ['entities', 'materials', 'settings', 'assets'];
       lastHint: '',
       boxDrag: null,
       hoverKey: null,
+      cameraDrag: null,
     },
     // P2-8 transform tools (W move, E rotate, R scale, Q select/none) + space/snap
     gizmoTool: 'move',
@@ -1167,9 +1168,13 @@ const SCENE_TABS = ['entities', 'materials', 'settings', 'assets'];
       const key = String(event.key || '').toLowerCase();
       if (key === 'w') setGizmoTool('move');
       else if (key === 'e') setGizmoTool('rotate');
-      else if (key === 'r') setGizmoTool('scale');
-      else if (key === 'q') setGizmoTool('select');
-      else if (key === 'x') toggleGizmoSpace();
+  else if (key === 'r') setGizmoTool('scale');
+  else if (key === 'q') setGizmoTool('select');
+  else if (key === 'x') toggleGizmoSpace();
+  else if (key === 'f') {
+    event.preventDefault();
+    frameSelectedEntity();
+  }
     });
   }
 
@@ -1271,6 +1276,7 @@ const SCENE_TABS = ['entities', 'materials', 'settings', 'assets'];
         { label: '删除选中实体', action: 'delete' },
       ],
       view: [
+        { label: '聚焦选中实体', hint: 'F', action: 'frameSelected' },
         { label: 'Before', action: 'view:before' },
         { label: 'After', action: 'view:after' },
         { label: 'Diff', action: 'view:diff' },
@@ -1339,6 +1345,7 @@ const SCENE_TABS = ['entities', 'materials', 'settings', 'assets'];
     else if (action === 'redo') els.redoBtn?.click();
     else if (action === 'assets') setSceneTab('assets');
     else if (action === 'selectAll') selectAllEntities();
+    else if (action === 'frameSelected') frameSelectedEntity();
     else if (action === 'focusPrompt') {
       setDrawerTab('prompt');
       els.promptInput?.focus();
@@ -2298,7 +2305,7 @@ const SCENE_TABS = ['entities', 'materials', 'settings', 'assets'];
       if (isEntityLocked(id)) {
         hint.textContent = `🔒 已锁定 ${id} · 点击 Outliner 锁图标解锁 · 不可变换`;
       } else if (tool === 'select') {
-        hint.textContent = '选择工具（Q）· W 移动 · E 旋转 · R 缩放 · 单击模型选择';
+        hint.textContent = '选择工具（Q）· W/E/R 变换 · MMB 环绕 / Shift+MMB 平移 / 滚轮推拉 · F 聚焦';
       } else if (tool === 'move') {
         hint.textContent = `移动 · ${state.gizmoSpace === 'world' ? '世界' : '局部'}轴 · 0.1 m 吸附 · Shift/Ctrl 多选 · Esc 取消`;
       } else if (tool === 'rotate') {
@@ -2308,6 +2315,9 @@ const SCENE_TABS = ['entities', 'materials', 'settings', 'assets'];
       }
     } else {
       hint.textContent = '单击模型选择实体 · Shift/Ctrl 多选 · W 移动 · E 旋转 · R 缩放';
+    }
+    if (state.viewportGizmo.cameraDrag) {
+      hint.textContent = state.viewportGizmo.cameraDrag.hint || '相机导航 · 松手后重渲染（PNG 视口，非实时）';
     }
   }
 
@@ -2765,6 +2775,190 @@ const SCENE_TABS = ['entities', 'materials', 'settings', 'assets'];
     }
   }
 
+  // ── P2-13 camera navigation (PNG viewport: commits + re-renders on release) ──
+
+  function cameraNavPivot(scene, cameraId) {
+    const selectedId = state.sceneSelection?.entityId;
+    if (selectedId && selectedId !== cameraId) {
+      const translation = scene?.entities?.[selectedId]?.transform?.translation;
+      if (Array.isArray(translation)) return translation.slice(0, 3).map(Number);
+    }
+    return [0, 0, 0];
+  }
+
+  function cameraNavContext() {
+    const scene = sceneData();
+    const cam = viewportCamera(scene);
+    const rect = viewportImageRect();
+    if (!scene || !cam || !rect) return null;
+    const entity = scene.entities?.[cam.id];
+    const tf = entity?.transform ?? {};
+    return {
+      cameraId: cam.id,
+      originT: (Array.isArray(tf.translation) ? tf.translation : [0, 0, 0]).slice(0, 3).map(Number),
+      originR: (Array.isArray(tf.rotation_euler_deg) ? tf.rotation_euler_deg : [0, 0, 0]).slice(0, 3).map(Number),
+      pivot: cameraNavPivot(scene, cam.id),
+      fovDeg: Number(cam.fovDeg ?? 45),
+      cam,
+      rect,
+    };
+  }
+
+  function startCameraDrag(event, mode) {
+    const ctx = cameraNavContext();
+    if (!ctx) return;
+    state.viewportGizmo.cameraDrag = {
+      mode,
+      pointerId: event.pointerId,
+      startX: event.clientX,
+      startY: event.clientY,
+      ...ctx,
+      newT: ctx.originT.slice(),
+      newR: ctx.originR.slice(),
+      hint: '',
+    };
+    state.viewportGizmo.hoverKey = null;
+    try { els.viewportInteract.setPointerCapture(event.pointerId); } catch {}
+    els.viewportInteract.classList.add('is-camera-nav');
+    event.preventDefault();
+    event.stopPropagation();
+    updateViewportInteraction();
+  }
+
+  function updateCameraDrag(event) {
+    const drag = state.viewportGizmo.cameraDrag;
+    if (!drag) return;
+    const dx = event.clientX - drag.startX;
+    const dy = event.clientY - drag.startY;
+    const q0 = qFromEulerYXZ(drag.originR);
+    if (drag.mode === 'orbit') {
+      const yaw = -dx * 0.008;
+      const pitch = -dy * 0.006;
+      const qYaw = qFromAxisAngle([0, 1, 0], yaw);
+      const right0 = qRotate(q0, [1, 0, 0]);
+      const qPitch = qFromAxisAngle(right0, pitch);
+      const qDelta = qMul(qPitch, qYaw);
+      drag.newT = v3add(drag.pivot, qRotate(qDelta, v3sub(drag.originT, drag.pivot))).map((n) => Number(n.toFixed(4)));
+      drag.newR = eulerYXZFromQuat(qMul(qDelta, q0)).map(normalizeDeg);
+      drag.yawDeg = (yaw * 180) / Math.PI;
+      drag.pitchDeg = (pitch * 180) / Math.PI;
+      drag.hint = `环绕相机 · Δyaw ${drag.yawDeg >= 0 ? '+' : ''}${drag.yawDeg.toFixed(0)}° / Δpitch ${drag.pitchDeg >= 0 ? '+' : ''}${drag.pitchDeg.toFixed(0)}° · 松手后重渲染（PNG 视口，非实时）`;
+    } else if (drag.mode === 'pan') {
+      const right = qRotate(q0, [1, 0, 0]);
+      const up = qRotate(q0, [0, 1, 0]);
+      const distance = Math.max(0.25, v3len(v3sub(drag.originT, drag.pivot)));
+      const worldPerPx = (2 * distance * Math.tan(((drag.fovDeg * Math.PI) / 180) / 2)) / Math.max(1, drag.rect.height);
+      const shift = v3add(v3scale(right, -dx * worldPerPx), v3scale(up, dy * worldPerPx));
+      drag.newT = v3add(drag.originT, shift).map((n) => Number(n.toFixed(4)));
+      drag.newR = drag.originR.slice();
+      drag.hint = `平移相机 · Δ ${shift[0] >= 0 ? '+' : ''}${shift[0].toFixed(2)} / ${shift[1] >= 0 ? '+' : ''}${shift[1].toFixed(2)} / ${shift[2] >= 0 ? '+' : ''}${shift[2].toFixed(2)} m · 松手后重渲染（PNG 视口，非实时）`;
+    } else {
+      const factor = Math.min(5, Math.max(0.2, Math.exp(dy * 0.008)));
+      drag.newT = v3add(drag.pivot, v3scale(v3sub(drag.originT, drag.pivot), factor)).map((n) => Number(n.toFixed(4)));
+      drag.newR = drag.originR.slice();
+      drag.factor = factor;
+      drag.hint = `推拉相机 · ×${factor.toFixed(2)} · 松手后重渲染（PNG 视口，非实时）`;
+    }
+    updateViewportInteraction();
+    event.preventDefault();
+  }
+
+  function finishCameraDrag(cancelled = false) {
+    const drag = state.viewportGizmo.cameraDrag;
+    if (!drag) return;
+    state.viewportGizmo.cameraDrag = null;
+    try { els.viewportInteract?.releasePointerCapture(drag.pointerId); } catch {}
+    els.viewportInteract?.classList.remove('is-camera-nav');
+    if (cancelled) {
+      updateViewportInteraction();
+      return;
+    }
+    const changed = (a, b) => a.some((value, index) => Math.abs(Number(value) - Number(b?.[index] ?? 0)) > 1e-4);
+    const tChanged = changed(drag.newT, drag.originT);
+    const rChanged = changed(drag.newR, drag.originR);
+    if (!tChanged && !rChanged) {
+      updateViewportInteraction();
+      return;
+    }
+    const ops = [];
+    if (tChanged) ops.push({ op: 'set', path: `entities.${drag.cameraId}.transform.translation`, value: drag.newT });
+    if (rChanged) ops.push({ op: 'set', path: `entities.${drag.cameraId}.transform.rotation_euler_deg`, value: drag.newR });
+    const label = drag.mode === 'orbit' ? '环绕' : drag.mode === 'pan' ? '平移' : '推拉';
+    const detail = drag.mode === 'orbit'
+      ? `Δyaw ${drag.yawDeg >= 0 ? '+' : ''}${Number(drag.yawDeg ?? 0).toFixed(0)}° / Δpitch ${drag.pitchDeg >= 0 ? '+' : ''}${Number(drag.pitchDeg ?? 0).toFixed(0)}°`
+      : drag.mode === 'pan'
+        ? '视口平移'
+        : `×${Number(drag.factor ?? 1).toFixed(2)}`;
+    updateViewportInteraction();
+    void applySceneOps(ops, {
+      source: 'edit',
+      successMessage: `相机${label} ${detail} · 松手后重渲染（PNG 视口，非实时）· apply 可 undo`,
+    });
+  }
+
+  function cameraDollyAt(clientX, clientY, deltaY) {
+    if (!viewportInteractionEnabled() || state.busy || state.viewportGizmo.dragging || state.viewportGizmo.boxDrag || state.viewportGizmo.cameraDrag) return;
+    const ctx = cameraNavContext();
+    if (!ctx) return;
+    const factor = Math.min(5, Math.max(0.2, Math.exp(Number(deltaY || 0) * 0.0015)));
+    if (!Number.isFinite(factor) || Math.abs(factor - 1) < 1e-4) return;
+    const newT = v3add(ctx.pivot, v3scale(v3sub(ctx.originT, ctx.pivot), factor)).map((n) => Number(n.toFixed(4)));
+    if (newT.every((value, index) => Math.abs(value - ctx.originT[index]) < 1e-4)) return;
+    void applySceneOps(
+      [{ op: 'set', path: `entities.${ctx.cameraId}.transform.translation`, value: newT }],
+      { source: 'edit', successMessage: `相机推拉 ×${factor.toFixed(2)} · 松手后重渲染（PNG 视口，非实时）· apply 可 undo` },
+    );
+  }
+
+  function entityFrameRadius(entity) {
+    const scale = (Array.isArray(entity?.transform?.scale) ? entity.transform.scale : [1, 1, 1]).map((value) => Math.abs(Number(value) || 1));
+    let half = [0.5, 0.5, 0.5];
+    if (entity?.model) {
+      // No asset AABB on the client yet; use a conservative generic model radius.
+      half = [4, 3, 4];
+    } else {
+      const primitive = entity?.mesh?.primitive ?? 'cube';
+      if (primitive === 'plane') half = [0.5, 0.01, 0.5];
+      else if (primitive === 'torus') half = [0.5, 0.15, 0.5];
+      else if (primitive === 'capsule') half = [0.25, 0.5, 0.25];
+    }
+    return Math.hypot(half[0] * scale[0], half[1] * scale[1], half[2] * scale[2]);
+  }
+
+  function frameSelectedEntity() {
+    if (state.busy) return;
+    const scene = sceneData();
+    const ctx = cameraNavContext();
+    const id = state.sceneSelection?.entityId;
+    if (!scene || !ctx || !id || !scene.entities?.[id]) {
+      appendSystem('info', '聚焦选中：请先选中一个实体');
+      return;
+    }
+    const entity = scene.entities[id];
+    const translation = entity.transform?.translation;
+    const pivot = id === ctx.cameraId || !Array.isArray(translation) ? [0, 0, 0] : translation.slice(0, 3).map(Number);
+    let direction = v3norm(v3sub(ctx.originT, pivot));
+    if (v3len(direction) < 0.01) direction = v3norm([0.65, 0.55, 1]);
+    const radius = entityFrameRadius(entity);
+    // 4× the bounding radius keeps the framed object about a third of the view.
+    // (The software render helper times out on screenshots when the camera gets
+    // extremely close to the hero cube, so do not tighten this below ~3.5×.)
+    const distance = Math.max(1.5, radius * 4.0);
+    const newT = v3add(pivot, v3scale(direction, distance)).map((n) => Number(n.toFixed(4)));
+    const forward = v3norm(v3sub(pivot, newT));
+    const pitch = (Math.asin(Math.max(-1, Math.min(1, forward[1]))) * 180) / Math.PI;
+    const yaw = (Math.atan2(-forward[0], -forward[2]) * 180) / Math.PI;
+    const newR = [Number(pitch.toFixed(4)), Number(yaw.toFixed(4)), 0];
+    const ops = [
+      { op: 'set', path: `entities.${ctx.cameraId}.transform.translation`, value: newT },
+      { op: 'set', path: `entities.${ctx.cameraId}.transform.rotation_euler_deg`, value: newR },
+    ];
+    void applySceneOps(ops, {
+      source: 'edit',
+      successMessage: `已聚焦 ${id}（F）：相机距离 ${distance.toFixed(2)} m · 松手后重渲染（PNG 视口）· apply 可 undo`,
+    });
+  }
+
   function startBoxDrag(event) {
     state.viewportGizmo.boxDrag = {
       startX: event.clientX,
@@ -2858,6 +3052,17 @@ const SCENE_TABS = ['entities', 'materials', 'settings', 'assets'];
           event.preventDefault();
           finishBoxDrag(null, true);
         }
+        if (state.viewportGizmo.cameraDrag) {
+          event.preventDefault();
+          finishCameraDrag(true);
+        }
+        return;
+      }
+      if (state.viewportGizmo.cameraDrag) return;
+      if (event.button === 1) {
+        if (!viewportInteractionEnabled() || state.viewportGizmo.cameraDrag) return;
+        const mode = event.shiftKey ? 'pan' : (event.ctrlKey || event.altKey ? 'dolly' : 'orbit');
+        startCameraDrag(event, mode);
         return;
       }
       if (event.button !== 0 || !viewportInteractionEnabled()) return;
@@ -2875,6 +3080,10 @@ const SCENE_TABS = ['entities', 'materials', 'settings', 'assets'];
       void viewportPickAt(event.clientX, event.clientY, event);
     });
     interact.addEventListener('pointermove', (event) => {
+      if (state.viewportGizmo.cameraDrag) {
+        updateCameraDrag(event);
+        return;
+      }
       if (state.viewportGizmo.boxDrag) {
         updateBoxDrag(event);
         return;
@@ -2898,6 +3107,11 @@ const SCENE_TABS = ['entities', 'materials', 'settings', 'assets'];
       }
     });
     interact.addEventListener('pointerup', (event) => {
+      if (state.viewportGizmo.cameraDrag) {
+        event.preventDefault();
+        finishCameraDrag(false);
+        return;
+      }
       if (state.viewportGizmo.boxDrag) {
         event.preventDefault();
         finishBoxDrag(event, false);
@@ -2908,22 +3122,36 @@ const SCENE_TABS = ['entities', 'materials', 'settings', 'assets'];
       finishGizmoDrag(false);
     });
     interact.addEventListener('pointercancel', (event) => {
+      if (state.viewportGizmo.cameraDrag) finishCameraDrag(true);
       if (state.viewportGizmo.boxDrag) finishBoxDrag(event, true);
       if (state.viewportGizmo.dragging) finishGizmoDrag(true);
     });
     interact.addEventListener('lostpointercapture', () => {
+      if (state.viewportGizmo.cameraDrag) finishCameraDrag(true);
       if (state.viewportGizmo.boxDrag) finishBoxDrag(null, true);
       if (state.viewportGizmo.dragging) finishGizmoDrag(true);
     });
     // P2-12: right-click during a drag cancels the whole drag (Talos behaviour).
     interact.addEventListener('contextmenu', (event) => event.preventDefault());
     window.addEventListener('contextmenu', (event) => {
-      if (!state.viewportGizmo.dragging && !state.viewportGizmo.boxDrag) return;
+      if (!state.viewportGizmo.dragging && !state.viewportGizmo.boxDrag && !state.viewportGizmo.cameraDrag) return;
       event.preventDefault();
       if (state.viewportGizmo.boxDrag) finishBoxDrag(null, true);
+      if (state.viewportGizmo.cameraDrag) finishCameraDrag(true);
       if (state.viewportGizmo.dragging) finishGizmoDrag(true);
     }, true);
+    interact.addEventListener('wheel', (event) => {
+      if (!viewportInteractionEnabled()) return;
+      event.preventDefault();
+      cameraDollyAt(event.clientX, event.clientY, event.deltaY);
+    }, { passive: false });
     window.addEventListener('keydown', (event) => {
+      if (event.key === 'Escape' && state.viewportGizmo.cameraDrag) {
+        event.preventDefault();
+        event.stopPropagation();
+        finishCameraDrag(true);
+        return;
+      }
       if (event.key === 'Escape' && state.viewportGizmo.boxDrag) {
         event.preventDefault();
         event.stopPropagation();

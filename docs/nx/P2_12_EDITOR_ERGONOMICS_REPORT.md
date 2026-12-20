@@ -1,5 +1,10 @@
 # P2-12 Report — Per-type snap chips, handle hover highlight, right-click drag cancel, session locks
 
+> **Follow-up:** P2-13 adds viewport camera navigation (middle-drag orbit,
+> Shift+middle pan, drag/wheel dolly) and F Frame Selected; commit-on-release
+> PNG re-render. Regressions still pass. See
+> `P2_13_VIEWPORT_CAMERA_NAVIGATION_REPORT.md` and RFC 0025.
+
 - Date: 2026-12-20
 - Baseline: P2-11 code `b62561a` / docs `ca97816` (Rust 570 / 5 ignored; server
   144; MCP 10; box/handles E2E 11/11; multi-select 17/17; shell 25/25; editor

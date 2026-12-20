@@ -5815,3 +5815,8 @@ body.modal-open {
 .entity-row.is-locked .entity-id {
   color: #c79a57;
 }
+
+/* P2-13 camera navigation: middle-drag / Shift+middle / wheel; commits on release */
+.viewport-interact.is-camera-nav {
+  cursor: grabbing;
+}
