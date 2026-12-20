@@ -67,6 +67,7 @@
 | Node mock smoke | 332/332 |
 | Rust 12-package suite | unchanged **572 passed / 5 ignored** |
 | `nx_studio_server --lib` / `nx_mcp` | 146 / 10 |
+| GitHub Actions `nx-ci` | run `50602212789` (commit `0973354`): **5/5 jobs success** — core Ubuntu + Windows, Bevy integration crates, wasm32 check, Studio mock smoke 332 |
 
 Artifacts: `out/studio/verify/preferences-e2e/` (result JSON + defaults/edited/
 duplicate-error screenshots). No server/binary rebuild needed for P2-17.
