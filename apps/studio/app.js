@@ -1175,6 +1175,12 @@ const SCENE_TABS = ['entities', 'materials', 'settings', 'assets'];
       tab.setAttribute('aria-pressed', String(selected));
       tab.classList.toggle('is-active', selected);
     }
+    if (!state.drawerCollapsed) {
+      const activeTab = Array.from(els.drawerTabs).find((tab) => tab.dataset.drawerTab === state.drawerTab);
+      if (activeTab) {
+        try { activeTab.scrollIntoView({ block: 'nearest', inline: 'nearest' }); } catch {}
+      }
+    }
     for (const panel of els.drawerPanels) {
       const visible = panel.dataset.drawerPanel === state.drawerTab && !state.drawerCollapsed;
       panel.hidden = !visible;
@@ -1253,8 +1259,20 @@ const SCENE_TABS = ['entities', 'materials', 'settings', 'assets'];
     updateViewportInteraction();
   }
 
+  function syncStartCardShortcuts() {
+    const setLine = (selector, parts) => {
+      const node = document.querySelector(selector);
+      if (!node) return;
+      node.replaceChildren(...parts.map((part) => (typeof part === 'string' ? document.createTextNode(part) : el('kbd', { text: part }))));
+    };
+    setLine('#start-card-line-1', ['单击模型选择 · ', keyHint('select'), ' 选择 · ', keyHint('move'), ' 移动 · ', keyHint('rotate'), ' 旋转 · ', keyHint('scale'), ' 缩放']);
+    setLine('#start-card-line-2', [keyHint('space'), ' 世界/局部 · ', keyHint('frame'), ' 聚焦选中 · ', keyHint('maximize'), ' 铺满视口 · 网格 0.1 m · 角度 10° · 缩放 0.25×']);
+    setLine('#start-card-line-4', [keyHint('duplicate'), ' 复制选中 · ', keyHint('undo'), ' 撤销 / ', keyHint('redo'), ' 重做 · ', keyHint('save'), ' 保存项目 · Ctrl+Z/Y/D/S 仍可用']);
+  }
+
   function updateStartCard() {
     if (!els.startCard) return;
+    syncStartCardShortcuts();
     const entityCount = Object.keys(state.sceneInfo?.scene?.entities ?? {}).length;
     // Flagship digital-twin scenes are dense: don't cover their HUD with the
     // getting-started card by default (Window menu can still show it).
@@ -1428,6 +1446,21 @@ const SCENE_TABS = ['entities', 'materials', 'settings', 'assets'];
       else if (action === 'frame') {
         event.preventDefault();
         frameSelectedEntity();
+      } else if (action === 'maximize') {
+        event.preventDefault();
+        toggleViewportMaximized();
+      } else if (action === 'duplicate') {
+        event.preventDefault();
+        duplicateSelectedEntities();
+      } else if (action === 'undo') {
+        event.preventDefault();
+        void undoLast();
+      } else if (action === 'redo') {
+        event.preventDefault();
+        void redoLast();
+      } else if (action === 'save') {
+        event.preventDefault();
+        void saveCurrentProjectFile();
       }
     });
   }
@@ -2465,7 +2498,10 @@ const SCENE_TABS = ['entities', 'materials', 'settings', 'assets'];
     const used = new Set();
     let valid = true;
     for (const { key } of KEYMAP_ACTIONS) {
-      const letter = String(source[key] ?? '').toLowerCase();
+      // P2-42: old saved prefs may only contain the original 6 actions — fill
+      // any missing action from DEFAULT_KEYMAP (still reject invalid/duplicate).
+      const raw = source[key];
+      const letter = raw === undefined || raw === null || raw === '' ? DEFAULT_KEYMAP[key] : String(raw).toLowerCase();
       if (!/^[a-z]$/.test(letter) || used.has(letter)) {
         valid = false;
         break;
@@ -2611,6 +2647,7 @@ const SCENE_TABS = ['entities', 'materials', 'settings', 'assets'];
     GIZMO_ANGLE_SNAP_DEG = prefs.angle;
     GIZMO_SCALE_SNAP = prefs.scale;
     state.keymap = { ...prefs.keymap };
+    syncStartCardShortcuts();
     const persisted = savePrefs();
     closePrefsModal();
     syncGizmoToolbar();
@@ -5614,7 +5651,7 @@ const SCENE_TABS = ['entities', 'materials', 'settings', 'assets'];
     'save-project': '保存项目',
   };
   const DRAFT_STORAGE_KEY = 'nx.studio.draft.v1';
-  const DEFAULT_KEYMAP = Object.freeze({ move: 'w', rotate: 'e', scale: 'r', select: 'q', space: 'x', frame: 'f' });
+  const DEFAULT_KEYMAP = Object.freeze({ move: 'w', rotate: 'e', scale: 'r', select: 'q', space: 'x', frame: 'f', maximize: 'm', duplicate: 'd', undo: 'z', redo: 'y', save: 's' });
   const KEYMAP_ACTIONS = [
     { key: 'move', label: '移动工具' },
     { key: 'rotate', label: '旋转工具' },
@@ -5622,6 +5659,11 @@ const SCENE_TABS = ['entities', 'materials', 'settings', 'assets'];
     { key: 'select', label: '选择工具' },
     { key: 'space', label: '世界 ⇄ 局部空间' },
     { key: 'frame', label: '聚焦选中实体' },
+    { key: 'maximize', label: '铺满视口' },
+    { key: 'duplicate', label: '复制选中实体' },
+    { key: 'undo', label: '撤销' },
+    { key: 'redo', label: '重做' },
+    { key: 'save', label: '保存项目' },
   ];
   const KEYMAP_ALPHABET = 'abcdefghijklmnopqrstuvwxyz'.split('');
   const GIZMO_COLORS = { x: '#ff6f6f', y: '#86e894', z: '#72aeff' };

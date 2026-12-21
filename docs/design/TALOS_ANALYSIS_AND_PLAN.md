@@ -8,7 +8,7 @@
   NX 已有 SceneStore 事务/图像 diff/Studio/严格 schema 等很好的底座，接下来要补齐 **Agent 接口层、资产浏览器、
   交互式 viewport/sequencer、项目与工作区、质量/性能反馈**。
 
-> **实施状态（2026-12-21，P2-3 → P2-41）**：P0-A `nx-mcp` 已落地（**20 tools**，真实后端
+> **实施状态（2026-12-21，P2-3 → P2-42）**：P0-A `nx-mcp` 已落地（**20 tools**，真实后端
 > smoke 33/33）；P0-B 泵房旗舰已落地并追加 `settings.cinematic`（SSR/SSAO/程序化 IBL/
 > 体积雾/DOF/色散/暗角）、`scene.overlays` 动态 HUD 文字和 `Material.alpha_mode`；
 > P0-C 资产浏览器首版已落地（`/api/assets` + `/api/asset-file` + Studio `资产` 页签，
@@ -175,7 +175,14 @@
 > 时间线、标尺播放头、点击关键帧查看值并定位（按需烘焙 runtime 预览）、播放/暂停/首帧、「在 Sequencer 编辑」共享
 > `state.sequencer` 选择打开选中关键帧表单；animator E2E **14/14**。**仅总览/定位，不是关键帧编辑器（编辑仍在 Sequencer）；
 > 无 F 曲线/曲线图/洋葱皮/轨道静音独奏/片段混合/自动关键帧/片段增删；播放为烘焙 runtime 预览而非实时 60 fps；
-> 14 个抽屉标签在 1440×900 下换行两行，无溢出菜单。**
+> 12 个抽屉标签在 1440×900 下曾换行两行（P2-41 报告误写为 14，已更正），P2-42 改为单行横向滚动。**
+> **P2-42 快捷键扩展 + 单行抽屉标签**：可重映射动作 6→11，新增 maximize=m（铺满视口）、duplicate=d、undo=z、
+> redo=y、save=s（旧 w/e/r/q/x/f 不变；固定 Ctrl+Z/Y/D/S/A 仍可用）；loadPrefs 为旧 6 动作偏好补齐新默认键
+> （保留旧自定义 g/h/j）；偏好 11 个下拉/重置/重复校验；快速上手卡片 `#start-card-line-1/2/4` 随 keyHint 动态更新；
+> `.drawer-tabs` 单行横向滚动（不收缩 nowrap + 细滚动条）、`applyDrawerState` 将当前标签 scrollIntoView；
+> shortcut-expansion E2E **24/24**。**仅单字母 a–z（无组合键/修饰键重映射）；固定 Ctrl/Delete/Escape 不可改；
+> 无单动作重置/按工作区 keymap；单键撤销/重做/复制/保存可能意外（输入/修饰键时已忽略）；prefs version 仍为 1；
+> 标签条无滚轮横滚/溢出菜单/箭头/拖拽滚动；1440×900 下部分标签需滚动（当前项会自动滚入）。**
 > **仍未做**：真正的实时渲染循环/逐帧 60 fps 视口与帧流式传输
 > （当前 tick 只推进模拟/遥测，不逐帧出图；编辑器视口仍是 PNG）、套索/替换式框选、层级/父子、
 > 移动中心环、vertex/edge 吸附与法线对齐（当前 SURFACE 为 AABB 命中、枢轴贴点无 resting offset）、AABB 盒角/面吸附与轮廓、动画 bounds、
@@ -224,7 +231,8 @@
 > `docs/nx/P2_38_ACTIVITY_TAB_REPORT.md`、
 > `docs/nx/P2_39_CONTENT_LIBRARY_REPORT.md`、
 > `docs/nx/P2_40_LIBRARY_TAB_REPORT.md`、
-> `docs/nx/P2_41_ANIMATOR_TAB_REPORT.md`、RFC 0015–0053。
+> `docs/nx/P2_41_ANIMATOR_TAB_REPORT.md`、
+> `docs/nx/P2_42_SHORTCUT_EXPANSION_REPORT.md`、RFC 0015–0054。
 
 ## 1. 资料来源与阅读范围
 

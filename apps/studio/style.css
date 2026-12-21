@@ -7257,3 +7257,19 @@ body.modal-open {
   color: #b8c8d8;
 }
 .animator-key-detail #animator-key-detail-text { overflow-wrap: anywhere; }
+
+/* P2-42 single-row scrollable drawer tabs (14 tabs no longer wrap to two rows) */
+.drawer-tabs {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow-x: auto;
+  overflow-y: hidden;
+  scrollbar-width: thin;
+}
+.drawer-tabs::-webkit-scrollbar { height: 4px; }
+.drawer-tabs::-webkit-scrollbar-thumb { background: #3a4656; border-radius: 2px; }
+.drawer-tab {
+  flex: 0 0 auto;
+  white-space: nowrap;
+}
+.drawer-bar .drawer-spacer { flex: 0 0 0; }

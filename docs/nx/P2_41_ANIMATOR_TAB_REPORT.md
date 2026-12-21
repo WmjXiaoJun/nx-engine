@@ -1,5 +1,10 @@
 # P2-41 Report — 动画 / Animator tab: clip overview, keyframe lanes, playhead, Sequencer bridge
 
+> **Follow-up:** P2-42 expands remappable shortcuts 6→11 and fixes the drawer
+> tab strip: the actual count is **12** tabs (this report's “14” was wrong), now
+> one horizontally scrollable row with the active tab scrolled into view. All
+> 39 E2Es pass. See `P2_42_SHORTCUT_EXPANSION_REPORT.md` and RFC 0054.
+
 - Date: 2026-12-21
 - Baseline: P2-40 code `0ee2df2` / docs `8588824` (Rust 573 / 5 ignored; server
   147; MCP 10; 37 Studio E2Es 546 checks; mock 332; CI run `50783921830` 5/5)
@@ -76,8 +81,9 @@ Artifacts: `out/studio/verify/animator-tab-e2e/` (result JSON,
   rename, per-clip speed/loop/weight, audio/events or multi-clip arrangement.
 - Playback is existing baked runtime preview (`/api/runtime/preview`, e.g. 24
   frames) — **not live 60 fps**; playhead = `runtimeFrame`/`sequencerFps()`.
-- 14 drawer tabs wrap to two rows at 1440×900 when expanded; no overflow
-  menu/scroll handling added.
+- 12 drawer tabs wrapped to two rows at 1440×900 when expanded (this report's
+  “14” was wrong); **fixed by P2-42** to a single scrollable row with the
+  active tab scrolled into view.
 - Full Talos parity still missing: hierarchy/parent-child, vertex/edge snapping,
   true ring occlusion, crossfade/frame-accurate shot playback, F-curves,
   autokey, live animation evaluation, live 60 fps viewport/frame streaming,

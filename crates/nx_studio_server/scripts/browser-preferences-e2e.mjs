@@ -144,7 +144,8 @@ async function readPrefs(cdp) {
 }
 async function openPrefs(cdp) {
   await pressKey(cdp, ',', { ctrlKey: true });
-  await waitFor(cdp, 'preferences modal open', `(() => { const m = document.querySelector('#prefs-modal'); return !!(m && !m.hidden && document.querySelectorAll('#prefs-keymap select').length === 6); })()`, 8000);
+  // P2-42 expanded remappable actions from 6 to 11.
+  await waitFor(cdp, 'preferences modal open', `(() => { const m = document.querySelector('#prefs-modal'); return !!(m && !m.hidden && document.querySelectorAll('#prefs-keymap select').length === 11); })()`, 8000);
   await sleep(120);
 }
 async function readChips(cdp) {
