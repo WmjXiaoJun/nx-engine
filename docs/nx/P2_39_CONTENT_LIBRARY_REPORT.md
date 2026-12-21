@@ -1,5 +1,9 @@
 # P2-39 Report — 内容库 / Content tab: read-only scenes / projects / assets library
 
+> **Follow-up:** P2-40 adds the 资源库 / Library tab (texture thumbnails/big
+> previews, model metadata cards, 24-per-page); all 37 E2Es pass. See
+> `P2_40_LIBRARY_TAB_REPORT.md` and RFC 0052.
+
 - Date: 2026-12-21
 - Baseline: P2-38 code `4469ed4` / docs `3156bfd` (Rust 573 / 5 ignored; server
   147; MCP 10; 35 Studio E2Es 517 checks; mock 332; CI run `50776637943` 5/5)

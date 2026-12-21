@@ -93,6 +93,8 @@ const SCENE_TABS = ['entities', 'materials', 'settings', 'assets'];
     activityMeta: $('#activity-meta'),
     contentBody: $('#content-body'),
     contentMeta: $('#content-meta'),
+    libraryBody: $('#library-body'),
+    libraryMeta: $('#library-meta'),
     prefsModal: $('#prefs-modal'),
     prefsModalClose: $('#prefs-modal-close'),
     prefsError: $('#prefs-error'),
@@ -254,6 +256,15 @@ const SCENE_TABS = ['entities', 'materials', 'settings', 'assets'];
     contentLoading: false,
     contentError: null,
     contentLoaded: false,
+    libraryAssets: [],
+    libraryAttempted: false,
+    libraryLoading: false,
+    libraryError: null,
+    libraryLoaded: false,
+    libraryKind: 'texture',
+    libraryQuery: '',
+    libraryPage: 0,
+    librarySelected: null,
     keymap: { move: 'w', rotate: 'e', scale: 'r', select: 'q', space: 'x', frame: 'f' },
     sequencer: { clipId: null, trackIndex: 0, keyIndex: null },
     shotPlayback: null,
@@ -1169,7 +1180,7 @@ const SCENE_TABS = ['entities', 'materials', 'settings', 'assets'];
   }
 
   function setDrawerTab(tab, { expand = true } = {}) {
-    if (!['prompt', 'review', 'status', 'sequencer', 'logs', 'jobs', 'history', 'activity', 'content', 'profiler'].includes(tab)) return;
+    if (!['prompt', 'review', 'status', 'sequencer', 'logs', 'jobs', 'history', 'activity', 'content', 'library', 'profiler'].includes(tab)) return;
     if (expand && state.viewportMaximized) {
       state.viewportMaximized = false;
       applyViewportMaximizeState();
@@ -1184,6 +1195,7 @@ const SCENE_TABS = ['entities', 'materials', 'settings', 'assets'];
     if (tab === 'history') renderHistory();
     if (tab === 'activity') renderActivity();
     if (tab === 'content') renderContent();
+    if (tab === 'library') renderLibrary();
     if (tab === 'profiler') renderProfiler();
   }
 
@@ -4868,6 +4880,216 @@ const SCENE_TABS = ['entities', 'materials', 'settings', 'assets'];
     }
   }
 
+  // ── P2-40 Library: visual texture previews + model metadata ───────────────
+
+  async function loadLibrary(force = false) {
+    if (state.libraryLoading) return;
+    if (!force && state.libraryLoaded) return;
+    state.libraryLoading = true;
+    state.libraryAttempted = true;
+    state.libraryError = null;
+    state.libraryLoaded = false;
+    if (state.drawerTab === 'library') renderLibrary();
+    try {
+      const payload = await api('GET', '/api/assets');
+      state.libraryAssets = Array.isArray(payload?.assets) ? payload.assets : [];
+      state.libraryLoaded = true;
+      if (state.librarySelected && !state.libraryAssets.some((item) => item.path === state.librarySelected)) state.librarySelected = null;
+    } catch (error) {
+      state.libraryError = error instanceof ApiError ? error.message : String(error?.message || error);
+    } finally {
+      state.libraryLoading = false;
+      if (state.drawerTab === 'library') renderLibrary();
+    }
+  }
+
+  function renderLibrary() {
+    const body = els.libraryBody;
+    if (!body) return;
+    const assets = Array.isArray(state.libraryAssets) ? state.libraryAssets : [];
+    const textures = assets.filter((item) => item.kind === 'texture').length;
+    const models = assets.filter((item) => item.kind === 'model').length;
+    if (els.libraryMeta) {
+      els.libraryMeta.textContent = state.libraryLoaded
+        ? `贴图 ${textures} · 模型 ${models} · 素材 ${assets.length}`
+        : (state.libraryLoading ? '读取中…' : '—');
+    }
+    if (!state.libraryLoaded) {
+      body.replaceChildren();
+      if (state.libraryLoading || !state.libraryAttempted) {
+        body.append(el('p', { class: 'scene-hint', id: 'library-loading', text: '正在读取 /api/assets…' }));
+        if (!state.libraryLoading && !state.libraryAttempted) void loadLibrary();
+      } else {
+        body.append(el('p', { class: 'scene-hint warn', id: 'library-error', text: `资源库不可用：${state.libraryError ?? '未知错误'}` }));
+        body.append(el('button', { type: 'button', class: 'btn btn-sm', id: 'library-retry', onclick: () => void loadLibrary(true) }, '重试读取'));
+      }
+      return;
+    }
+    body.replaceChildren();
+    const stat = (name, label, value) => el(
+      'div',
+      { class: 'log-stat library-stat', 'data-library-stat': name, 'data-value': String(value) },
+      el('span', { class: 'log-stat-label mono', text: label }),
+      el('strong', { class: 'log-stat-value', text: String(value) }),
+    );
+    body.append(el(
+      'div',
+      { class: 'library-summary', id: 'library-summary' },
+      el(
+        'div',
+        { class: 'log-stats library-stats' },
+        stat('textures', '贴图', textures),
+        stat('models', '模型', models),
+        stat('total', '素材合计', assets.length),
+      ),
+      el('p', {
+        class: 'field-note',
+        text: '资源库是本地 /api/assets 的只读可视化浏览：贴图用 /api/asset-file 显示缩略图与大图预览；模型只有元数据卡片（无 GLB 缩略图 / 3D 预览）；不上传、不导入、不编辑、不删除；不是 Talos 的共享库 / 云 cache；客户端分页每页 24。',
+      }),
+    ));
+    const kindDefs = [['all', `全部 ${assets.length}`], ['texture', `贴图 ${textures}`], ['model', `模型 ${models}`]];
+    const kind = kindDefs.some(([value]) => value === state.libraryKind) ? state.libraryKind : 'all';
+    if (state.libraryKind !== kind) state.libraryKind = kind;
+    const kindBar = el('div', { class: 'content-tabs library-kinds', role: 'tablist', 'aria-label': '资源类型' });
+    for (const [value, label] of kindDefs) {
+      const button = el('button', {
+        type: 'button', role: 'tab', class: `content-tab library-kind${kind === value ? ' is-on' : ''}`,
+        'data-library-kind': value, 'aria-selected': String(kind === value),
+      }, label);
+      button.addEventListener('click', () => {
+        state.libraryKind = value;
+        state.libraryPage = 0;
+        renderLibrary();
+      });
+      kindBar.append(button);
+    }
+    const searchInput = el('input', {
+      type: 'search', id: 'library-search', placeholder: '搜索文件名 / 路径…',
+      'aria-label': '搜索资源库', autocomplete: 'off', spellcheck: 'false',
+    });
+    searchInput.value = String(state.libraryQuery ?? '');
+    searchInput.addEventListener('input', () => {
+      state.libraryQuery = searchInput.value;
+      state.libraryPage = 0;
+      renderLibrary();
+      const next = document.querySelector('#library-search');
+      if (next) {
+        next.focus();
+        try { next.setSelectionRange(next.value.length, next.value.length); } catch {}
+      }
+    });
+    const toolbar = el(
+      'div',
+      { class: 'log-filters library-toolbar' },
+      kindBar, searchInput,
+      el('button', {
+        type: 'button', class: 'btn btn-sm btn-ghost', id: 'library-refresh',
+        title: '重新读取 /api/assets', disabled: state.libraryLoading,
+        onclick: () => void loadLibrary(true),
+      }, '↻ 刷新'),
+      el('span', { class: 'log-count mono', id: 'library-count' }),
+    );
+    body.append(toolbar);
+    const query = String(state.libraryQuery ?? '').trim().toLowerCase();
+    const filtered = assets.filter((item) => {
+      if (kind !== 'all' && String(item.kind ?? 'other') !== kind) return false;
+      if (!query) return true;
+      return [item.file_name, item.path].some((value) => String(value ?? '').toLowerCase().includes(query));
+    });
+    const pageSize = 24;
+    const pages = Math.max(1, Math.ceil(filtered.length / pageSize));
+    const page = Math.max(0, Math.min(pages - 1, Number(state.libraryPage) || 0));
+    state.libraryPage = page;
+    const shown = filtered.slice(page * pageSize, (page + 1) * pageSize);
+    const countEl = body.querySelector('#library-count');
+    if (countEl) countEl.textContent = `显示 ${shown.length} / 匹配 ${filtered.length} / 共 ${assets.length}`;
+    const prevBtn = el('button', {
+      type: 'button', class: 'btn btn-xs btn-ghost', id: 'library-prev', disabled: page <= 0,
+      title: '上一页', onclick: () => { state.libraryPage = Math.max(0, page - 1); renderLibrary(); },
+    }, '‹ 上一页');
+    const nextBtn = el('button', {
+      type: 'button', class: 'btn btn-xs btn-ghost', id: 'library-next', disabled: page >= pages - 1,
+      title: '下一页', onclick: () => { state.libraryPage = Math.min(pages - 1, page + 1); renderLibrary(); },
+    }, '下一页 ›');
+    body.append(el(
+      'div',
+      { class: 'library-pager' },
+      prevBtn,
+      el('span', { class: 'mono', id: 'library-page', text: `第 ${page + 1} / ${pages} 页 · 每页 ${pageSize}` }),
+      nextBtn,
+      el('span', { class: 'field-note', text: '贴图卡片使用 /api/asset-file 仅读取图片；点击卡片在右侧预览' }),
+    ));
+    if (shown.length === 0) {
+      body.append(el('p', { class: 'field-note', id: 'library-empty', text: '没有匹配的资源；清空搜索或切换类型后再试。' }));
+      return;
+    }
+    const kb = (bytes) => `${(Number(bytes || 0) / 1024).toFixed(1)} KB`;
+    const grid = el('div', { class: 'library-grid', id: 'library-grid' });
+    for (const item of shown) {
+      const isTexture = item.kind === 'texture';
+      const selected = state.librarySelected === item.path;
+      const card = el('button', {
+        type: 'button',
+        class: `library-card${isTexture ? ' is-texture' : ' is-model'}${selected ? ' is-selected' : ''}`,
+        'data-library-kind': String(item.kind ?? 'other'), 'data-library-path': item.path,
+        'data-library-title': item.file_name ?? item.path,
+        'aria-pressed': String(selected), title: item.path,
+        onclick: () => { state.librarySelected = item.path; renderLibrary(); },
+      });
+      if (isTexture) {
+        const img = el('img', {
+          class: 'library-thumb', alt: item.file_name ?? item.path,
+          loading: 'lazy', decoding: 'async',
+          src: `/api/asset-file?path=${encodeURIComponent(item.path)}`,
+        });
+        img.addEventListener('error', () => img.classList.add('is-broken'));
+        card.append(el('span', { class: 'library-thumb-wrap' }, img));
+      } else {
+        card.append(el('span', { class: 'library-thumb-wrap library-model-icon mono', text: '◈' }));
+      }
+      card.append(
+        el('span', { class: 'library-card-name', text: item.file_name ?? item.path }),
+        el('span', { class: 'library-card-meta mono', text: `${isTexture ? 'TEXTURE' : 'MODEL'} · ${kb(item.bytes)}` }),
+      );
+      grid.append(card);
+    }
+    const selected = assets.find((item) => item.path === state.librarySelected) ?? null;
+    const preview = el('aside', { class: 'library-preview', id: 'library-preview' });
+    if (!selected) {
+      preview.append(el('p', { class: 'field-note', id: 'library-preview-empty', text: '点击贴图或模型卡片查看预览。贴图显示大图；模型只显示元数据（无 GLB 缩略图 / 3D 预览）。' }));
+    } else {
+      preview.append(el(
+        'div',
+        { class: 'library-preview-head' },
+        el('strong', { class: 'library-preview-title', id: 'library-preview-title', text: selected.file_name ?? selected.path }),
+        el('span', { class: 'chip chip-soft mono', id: 'library-preview-kind', text: String(selected.kind ?? 'other') }),
+      ));
+      if (selected.kind === 'texture') {
+        preview.append(el('img', {
+          class: 'library-preview-image', id: 'library-preview-image',
+          alt: selected.file_name ?? selected.path,
+          src: `/api/asset-file?path=${encodeURIComponent(selected.path)}`,
+        }));
+      } else {
+        preview.append(el(
+          'div',
+          { class: 'library-preview-model', id: 'library-preview-model' },
+          el('span', { class: 'library-model-icon big mono', text: '◈' }),
+          el('span', { text: '模型不在此预览（无 GLB 缩略图 / 3D 预览）' }),
+        ));
+      }
+      const details = [`kind ${selected.kind ?? 'other'}`, selected.is_nx ? 'NX' : 'built-in', kb(selected.bytes)];
+      if (Number.isFinite(Number(selected.meshes))) details.push(`${selected.meshes} meshes`);
+      if (Number.isFinite(Number(selected.nodes))) details.push(`${selected.nodes} nodes`);
+      if (Number.isFinite(Number(selected.materials))) details.push(`${selected.materials} materials`);
+      preview.append(
+        el('p', { class: 'library-preview-meta mono', id: 'library-preview-meta', text: details.join(' · ') }),
+        el('p', { class: 'library-preview-path mono', id: 'library-preview-path', text: selected.path }),
+      );
+    }
+    body.append(el('div', { class: 'library-main' }, grid, preview));
+  }
+
   function bindMenus() {
     for (const button of els.menuButtons) {
       button.addEventListener('click', (event) => {
@@ -8216,6 +8438,7 @@ const SCENE_TABS = ['entities', 'materials', 'settings', 'assets'];
   if (state.drawerTab === 'history') renderHistory();
   if (state.drawerTab === 'activity') renderActivity();
   if (state.drawerTab === 'content') renderContent();
+  if (state.drawerTab === 'library') renderLibrary();
   if (state.drawerTab === 'profiler') renderProfiler();
   syncComposer();
     renderActions();
