@@ -53,6 +53,7 @@
 | Node mock smoke | 332/332 |
 | Rust 12-package suite | unchanged **573 passed / 0 failed / 5 ignored** |
 | `nx_studio_server --lib` / `nx_mcp` | 147 / 10 |
+| GitHub Actions `nx-ci` | run `50783921830` (commit `0ee2df2`): **5/5 jobs success** — core Ubuntu + Windows, Bevy integration crates, wasm32 check, Studio mock smoke 332 |
 
 Artifacts: `out/studio/verify/library-tab-e2e/` (result JSON,
 `library-texture-preview.png`, `library-model-preview.png`).
