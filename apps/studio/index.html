@@ -284,6 +284,7 @@
                 <button type="button" role="tab" class="drawer-tab" data-drawer-tab="activity" aria-selected="false">活动 / Activity</button>
                 <button type="button" role="tab" class="drawer-tab" data-drawer-tab="content" aria-selected="false">内容库 / Content</button>
                 <button type="button" role="tab" class="drawer-tab" data-drawer-tab="library" aria-selected="false">资源库 / Library</button>
+                <button type="button" role="tab" class="drawer-tab" data-drawer-tab="animator" aria-selected="false">动画 / Animator</button>
                 <button type="button" role="tab" class="drawer-tab" data-drawer-tab="profiler" aria-selected="false">性能 / Profiler</button>
               </div>
               <span class="drawer-spacer"></span>
@@ -506,11 +507,27 @@
                 </div>
               </section>
 
-              <!-- 12 性能：客户端请求耗时采样 + 服务端 metrics / runtime preview -->
-              <section class="zone zone-profiler drawer-panel" data-drawer-panel="profiler" aria-labelledby="profiler-title" hidden>
+              <!-- 12 动画：片段总览 + 关键帧时间线 + 播放头定位（编辑在 Sequencer） -->
+              <section class="zone zone-animator drawer-panel" data-drawer-panel="animator" aria-labelledby="animator-title" hidden>
                 <header class="zone-head">
                   <div class="zone-title">
                     <span class="zone-index mono" aria-hidden="true">12</span>
+                    <h1 id="animator-title">动画 <span class="zone-cn">Animator · Clips / Tracks / Keys</span></h1>
+                  </div>
+                  <div class="zone-meta">
+                    <span class="chip chip-soft mono" id="animator-meta">—</span>
+                  </div>
+                </header>
+                <div class="animator-body" id="animator-body" aria-live="polite">
+                  <p class="scene-hint">正在读取动画…</p>
+                </div>
+              </section>
+
+              <!-- 13 性能：客户端请求耗时采样 + 服务端 metrics / runtime preview -->
+              <section class="zone zone-profiler drawer-panel" data-drawer-panel="profiler" aria-labelledby="profiler-title" hidden>
+                <header class="zone-head">
+                  <div class="zone-title">
+                    <span class="zone-index mono" aria-hidden="true">13</span>
                     <h1 id="profiler-title">性能 <span class="zone-cn">Profiler · 请求 / 操作耗时</span></h1>
                   </div>
                   <div class="zone-meta">
@@ -562,6 +579,7 @@
           <button type="button" class="statusbar-btn" data-drawer-tab="activity" title="打开活动（本会话提示/助手/系统事件流）">活动</button>
           <button type="button" class="statusbar-btn" data-drawer-tab="content" title="打开内容库（场景/项目/资产只读浏览）">内容</button>
           <button type="button" class="statusbar-btn" data-drawer-tab="library" title="打开资源库（贴图缩略图/预览与模型元数据）">资源</button>
+          <button type="button" class="statusbar-btn" data-drawer-tab="animator" title="打开动画（片段总览、关键帧时间线、播放头）">动画</button>
           <button type="button" class="statusbar-btn" data-drawer-tab="profiler" title="打开性能（客户端请求耗时采样与服务端 metrics）">性能</button>
           <span class="statusbar-sep" aria-hidden="true"></span>
           <span class="statusbar-line mono" id="statusbar-playline">Authoring</span>

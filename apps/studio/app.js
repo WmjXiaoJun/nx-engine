@@ -95,6 +95,8 @@ const SCENE_TABS = ['entities', 'materials', 'settings', 'assets'];
     contentMeta: $('#content-meta'),
     libraryBody: $('#library-body'),
     libraryMeta: $('#library-meta'),
+    animatorBody: $('#animator-body'),
+    animatorMeta: $('#animator-meta'),
     prefsModal: $('#prefs-modal'),
     prefsModalClose: $('#prefs-modal-close'),
     prefsError: $('#prefs-error'),
@@ -1180,7 +1182,7 @@ const SCENE_TABS = ['entities', 'materials', 'settings', 'assets'];
   }
 
   function setDrawerTab(tab, { expand = true } = {}) {
-    if (!['prompt', 'review', 'status', 'sequencer', 'logs', 'jobs', 'history', 'activity', 'content', 'library', 'profiler'].includes(tab)) return;
+    if (!['prompt', 'review', 'status', 'sequencer', 'logs', 'jobs', 'history', 'activity', 'content', 'library', 'animator', 'profiler'].includes(tab)) return;
     if (expand && state.viewportMaximized) {
       state.viewportMaximized = false;
       applyViewportMaximizeState();
@@ -1196,6 +1198,7 @@ const SCENE_TABS = ['entities', 'materials', 'settings', 'assets'];
     if (tab === 'activity') renderActivity();
     if (tab === 'content') renderContent();
     if (tab === 'library') renderLibrary();
+    if (tab === 'animator') renderAnimator();
     if (tab === 'profiler') renderProfiler();
   }
 
@@ -2702,6 +2705,7 @@ const SCENE_TABS = ['entities', 'materials', 'settings', 'assets'];
       const frames = state.runtime?.frames?.length ?? state.runtime?.frame_count ?? 0;
       readout.textContent = `播放头 ${sequencerTime().toFixed(2)} s · 帧 ${Math.max(0, Math.round(Number(state.runtimeFrame ?? 0)))}/${Math.max(0, Number(frames) - 1)}`;
     }
+    syncAnimatorPlayhead();
   }
 
   function sequencerAuthoredValue(track) {
@@ -2759,6 +2763,11 @@ const SCENE_TABS = ['entities', 'materials', 'settings', 'assets'];
     }
     if (!runtimeAvailable()) return;
     await requestRuntimePreview('scrub', Math.max(0, Math.round(clamped * fps)));
+  }
+
+  async function seekAnimatorTo(time) {
+    await seekSequencerTo(time);
+    if (state.drawerTab === 'animator') syncAnimatorPlayhead();
   }
 
   // ── P2-20 camera shot bookmarks (localStorage, per scene) ───────────────────
@@ -5088,6 +5097,207 @@ const SCENE_TABS = ['entities', 'materials', 'settings', 'assets'];
       );
     }
     body.append(el('div', { class: 'library-main' }, grid, preview));
+  }
+
+  // ── P2-41 Animator tab: clip overview + keyframe lanes + playhead ────────
+
+  function syncAnimatorPlayhead() {
+    if (!els.animatorBody) return;
+    const ctx = sequencerContext();
+    if (!ctx) return;
+    const duration = Math.max(Number(ctx.clip?.duration_s ?? 0), 0.001);
+    const pct = Math.min(1, Math.max(0, sequencerTime() / duration)) * 100;
+    for (const node of els.animatorBody.querySelectorAll('[data-animator-playhead]')) {
+      node.style.left = `${pct}%`;
+    }
+    const readout = els.animatorBody.querySelector('#animator-time-readout');
+    if (readout) {
+      const frames = state.runtime?.frames?.length ?? state.runtime?.frame_count ?? 0;
+      readout.textContent = `播放头 ${sequencerTime().toFixed(2)} s · 帧 ${Math.max(0, Math.round(Number(state.runtimeFrame ?? 0)))}/${Math.max(0, Number(frames) - 1)}`;
+    }
+  }
+
+  function renderAnimator() {
+    const body = els.animatorBody;
+    if (!body) return;
+    const scene = sceneData();
+    const animations = isPlainObject(scene?.animations) ? scene.animations : {};
+    const ids = Object.keys(animations);
+    if (!scene) {
+      if (els.animatorMeta) els.animatorMeta.textContent = '无场景';
+      body.replaceChildren(el('p', { class: 'scene-hint', text: '正在读取场景…' }));
+      return;
+    }
+    if (ids.length === 0) {
+      if (els.animatorMeta) els.animatorMeta.textContent = '0 片段';
+      body.replaceChildren();
+      body.append(el('p', {
+        class: 'scene-hint', id: 'animator-empty',
+        text: '当前场景没有 animations 片段。打开 Animation Showcase 可查看 5 个片段的动画总览；关键帧编辑在 Sequencer。',
+      }));
+      body.append(el('button', {
+        type: 'button', class: 'btn btn-sm btn-ghost', id: 'animator-open-scenes',
+        onclick: () => setDrawerTab('content'),
+      }, '打开内容库 / 场景'));
+      return;
+    }
+    const ctx = sequencerContext();
+    if (!ctx) return;
+    const duration = Math.max(Number(ctx.clip?.duration_s ?? 0), 0.001);
+    const fps = sequencerFps();
+    const allKeys = ctx.tracks.reduce((sum, track) => sum + (Array.isArray(track?.keys) ? track.keys.length : 0), 0);
+    const frames = state.runtime?.frames?.length ?? state.runtime?.frame_count ?? 0;
+    if (els.animatorMeta) {
+      els.animatorMeta.textContent = `${ids.length} 片段 · 当前 ${ctx.clipId} · ${duration.toFixed(2)} s · ${ctx.tracks.length} 轨道 · ${allKeys} 关键帧`;
+    }
+    body.replaceChildren();
+    const stat = (name, label, value) => el(
+      'div',
+      { class: 'log-stat animator-stat', 'data-animator-stat': name, 'data-value': String(value) },
+      el('span', { class: 'log-stat-label mono', text: label }),
+      el('strong', { class: 'log-stat-value', text: String(value) }),
+    );
+    body.append(el(
+      'div',
+      { class: 'animator-summary', id: 'animator-summary' },
+      el(
+        'div',
+        { class: 'log-stats animator-stats' },
+        stat('clips', '片段', ids.length),
+        stat('tracks', '轨道', ctx.tracks.length),
+        stat('keys', '关键帧', allKeys),
+        stat('duration', '时长 s', duration.toFixed(2)),
+        stat('fps', 'fps', fps),
+        stat('runtime_frames', 'runtime 帧', frames),
+      ),
+      el('p', {
+        class: 'field-note',
+        text: '动画总览：片段卡片 + 轨道/关键帧时间线 + 播放头。点击关键帧查看值并把播放头定位到该时间；「在 Sequencer 编辑」打开完整关键帧编辑器（添加/删除/修改 at/值/easing）。播放/拖动会按需烘焙 runtime 预览帧（不是实时 60 fps）；此页不直接修改关键帧。',
+      }),
+    ));
+    const clipRow = el('div', { class: 'animator-clips', id: 'animator-clips', role: 'tablist', 'aria-label': '动画片段' });
+    for (const id of ids) {
+      const clip = animations[id];
+      const tracks = Array.isArray(clip?.tracks) ? clip.tracks : [];
+      const keys = tracks.reduce((sum, track) => sum + (Array.isArray(track?.keys) ? track.keys.length : 0), 0);
+      const active = ctx.clipId === id;
+      const button = el(
+        'button',
+        {
+          type: 'button', role: 'tab', class: `animator-clip${active ? ' is-selected' : ''}`,
+          'data-clip-id': id, 'aria-selected': String(active),
+        },
+        el('strong', { class: 'animator-clip-name', text: id }),
+        el('span', { class: 'animator-clip-meta mono', text: `${Number(clip?.duration_s ?? 0).toFixed(2)} s · ${tracks.length} 轨道 · ${keys} 关键帧` }),
+      );
+      button.addEventListener('click', () => {
+        state.sequencer = { clipId: id, trackIndex: 0, keyIndex: null };
+        renderAnimator();
+      });
+      clipRow.append(button);
+    }
+    body.append(clipRow);
+    body.append(el(
+      'div',
+      { class: 'animator-toolbar' },
+      el('button', {
+        type: 'button', class: 'btn btn-sm btn-ghost', id: 'animator-play',
+        title: '播放 / 烘焙 runtime 预览', onclick: () => { void onRuntimePlayClick(); },
+      }, '▶ 播放'),
+      el('button', {
+        type: 'button', class: 'btn btn-sm btn-ghost', id: 'animator-pause', title: '暂停',
+        onclick: () => { pauseRuntimePlayback(); syncAnimatorPlayhead(); },
+      }, '⏸ 暂停'),
+      el('button', {
+        type: 'button', class: 'btn btn-sm btn-ghost', id: 'animator-first', title: '回到首帧',
+        onclick: () => { void seekAnimatorTo(0); },
+      }, '⏮ 首帧'),
+      el('span', { class: 'sequencer-time mono', id: 'animator-time-readout', text: '' }),
+      el('button', {
+        type: 'button', class: 'btn btn-sm btn-ghost', id: 'animator-open-sequencer',
+        title: '打开 Sequencer 编辑当前片段/轨道/关键帧', onclick: () => setDrawerTab('sequencer'),
+      }, '在 Sequencer 编辑 →'),
+    ));
+    if (!runtimeAvailable()) {
+      body.append(el('p', { class: 'field-note', id: 'animator-runtime-note', text: '当前场景没有 runtime 预览：时间线仍可查看与定位选择；播放/拖动不可用。' }));
+    }
+    const ruler = el('div', { class: 'animator-ruler', id: 'animator-ruler' });
+    for (const ratio of [0, 0.25, 0.5, 0.75, 1]) {
+      ruler.append(el('span', { class: 'animator-tick mono', style: { left: `${ratio * 100}%` }, text: `${(duration * ratio).toFixed(2)}s` }));
+    }
+    ruler.append(el('span', { class: 'animator-playhead', 'data-animator-playhead': true }));
+    ruler.addEventListener('click', (event) => {
+      const rect = ruler.getBoundingClientRect();
+      const ratio = Math.min(1, Math.max(0, (event.clientX - rect.left) / Math.max(1, rect.width)));
+      void seekAnimatorTo(ratio * duration);
+    });
+    body.append(el('div', { class: 'animator-lane animator-ruler-row' }, el('div', { class: 'animator-lane-label mono', text: '时间 / 轨道' }), ruler));
+    ctx.tracks.forEach((track, tIdx) => {
+      const keys = Array.isArray(track?.keys) ? track.keys : [];
+      const lane = el('div', { class: 'animator-track', 'data-track-index': String(tIdx) });
+      keys.forEach((key, kIdx) => {
+        const at = Number(key?.at ?? 0);
+        const pct = Math.min(100, Math.max(0, (at / duration) * 100));
+        const selected = ctx.trackIndex === tIdx && ctx.keyIndex === kIdx;
+        const keyButton = el('button', {
+          type: 'button', class: `animator-key${selected ? ' is-selected' : ''}`,
+          'data-track-index': String(tIdx), 'data-key-index': String(kIdx),
+          'aria-label': `关键帧 ${kIdx + 1} @ ${at.toFixed(2)} s`,
+          title: `${at.toFixed(2)} s · [${(key?.value ?? []).map((value) => Number(value).toFixed(2)).join(', ')}] · ${key?.easing ?? 'linear'}`,
+          style: { left: `${pct}%` },
+        });
+        keyButton.addEventListener('click', (event) => {
+          event.stopPropagation();
+          state.sequencer.trackIndex = tIdx;
+          state.sequencer.keyIndex = kIdx;
+          renderAnimator();
+          void seekAnimatorTo(at);
+        });
+        lane.append(keyButton);
+      });
+      lane.append(el('span', { class: 'animator-playhead', 'data-animator-playhead': true }));
+      lane.addEventListener('click', (event) => {
+        if (event.target?.closest?.('.animator-key')) return;
+        const rect = lane.getBoundingClientRect();
+        const ratio = Math.min(1, Math.max(0, (event.clientX - rect.left) / Math.max(1, rect.width)));
+        state.sequencer.trackIndex = tIdx;
+        state.sequencer.keyIndex = null;
+        renderAnimator();
+        void seekAnimatorTo(ratio * duration);
+      });
+      body.append(el(
+        'div',
+        { class: 'animator-lane', 'data-animator-track-row': String(tIdx) },
+        el(
+          'div',
+          { class: 'animator-lane-label' },
+          el('strong', { text: track?.target ?? '?' }),
+          el('span', { class: 'mono', text: String(track?.property ?? '').replace('transform.', '') }),
+        ),
+        lane,
+      ));
+    });
+    const key = ctx.keyIndex !== null && ctx.track ? ctx.track.keys?.[ctx.keyIndex] : null;
+    const detail = el('div', { class: 'animator-key-detail', id: 'animator-key-detail' });
+    if (key) {
+      const at = Number(key.at ?? 0);
+      const values = (Array.isArray(key.value) ? key.value : []).map((value) => Number(value).toFixed(2)).join(', ');
+      const easing = key.easing ?? 'linear';
+      detail.append(
+        el('span', {
+          id: 'animator-key-detail-text',
+          text: `已选：${ctx.clipId} · ${ctx.track.target} · ${String(ctx.track.property).replace('transform.', '')} · 关键帧 #${ctx.keyIndex + 1} @ ${at.toFixed(2)} s · [${values}] · ${easing}`,
+        }),
+        el('button', {
+          type: 'button', class: 'btn btn-xs btn-ghost', id: 'animator-edit-key',
+          title: '在 Sequencer 中编辑选中的关键帧', onclick: () => setDrawerTab('sequencer'),
+        }, '在 Sequencer 编辑 →'),
+      );
+    } else {
+      detail.append(el('span', { id: 'animator-key-detail-text', text: '点击时间线上的关键帧查看值并定位播放头；在 Sequencer 中可添加/删除/修改关键帧。' }));
+    }
+    body.append(detail);
+    syncAnimatorPlayhead();
   }
 
   function bindMenus() {
@@ -8439,6 +8649,7 @@ const SCENE_TABS = ['entities', 'materials', 'settings', 'assets'];
   if (state.drawerTab === 'activity') renderActivity();
   if (state.drawerTab === 'content') renderContent();
   if (state.drawerTab === 'library') renderLibrary();
+  if (state.drawerTab === 'animator') renderAnimator();
   if (state.drawerTab === 'profiler') renderProfiler();
   syncComposer();
     renderActions();

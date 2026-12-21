@@ -8,7 +8,7 @@
   NX 已有 SceneStore 事务/图像 diff/Studio/严格 schema 等很好的底座，接下来要补齐 **Agent 接口层、资产浏览器、
   交互式 viewport/sequencer、项目与工作区、质量/性能反馈**。
 
-> **实施状态（2026-12-21，P2-3 → P2-40）**：P0-A `nx-mcp` 已落地（**20 tools**，真实后端
+> **实施状态（2026-12-21，P2-3 → P2-41）**：P0-A `nx-mcp` 已落地（**20 tools**，真实后端
 > smoke 33/33）；P0-B 泵房旗舰已落地并追加 `settings.cinematic`（SSR/SSAO/程序化 IBL/
 > 体积雾/DOF/色散/暗角）、`scene.overlays` 动态 HUD 文字和 `Material.alpha_mode`；
 > P0-C 资产浏览器首版已落地（`/api/assets` + `/api/asset-file` + Studio `资产` 页签，
@@ -127,7 +127,7 @@
 > 300 条环形采样（method/route/ms/ok/revision）+ 累计/会话；统计卡（samples/total/avg/p95/max/failures/applies/last_apply/
 > runtime/undo_depth/checkpoints/scene/logs）、路由表（count/avg/p95/max/errors，按总耗时排序）、最近 15 条；刷新仅重绘、
 > 清空重置客户端采样并写日志；profiler E2E **11/11**。**仅客户端 api() 往返 + 服务端 metrics/runtime preview；非 60 fps
-> GPU/帧级 profiler（PNG 烘焙帧）；内存样本不持久/不导出；Animator 标签未加（Undo History 见 P2-36；Activity 见 P2-38；Content 内容库见 P2-39；Library 资源库见 P2-40）。**
+> GPU/帧级 profiler（PNG 烘焙帧）；内存样本不持久/不导出；参考截图底部 8 标签均已提供（Activity P2-38；Content P2-39；Library P2-40；Undo History P2-36；Animator P2-41；Jobs/Output Log/Profiler 更早），但各自边界见各报告。**
 > **P2-33 镜头自动同步 + 同步状态**：`#shot-autosync-toggle`（`nx.studio.shots.autosync.v1`，默认关）+ `#shot-sync-note`
 > （`✓ 与场景 shots 一致` / `● 本地与场景不一致（N 处差异）`）；开启后 record/rename/update/duplicate/reorder/delete/duration
 > 变更 150ms 防抖 → 一次 `set shots` apply（+1 rev/可 undo；日志 `已自动同步 N 个镜头…`）；开启时同步待写差异；删空自动写
@@ -171,6 +171,11 @@
 > 24/页（上一页/下一页）、刷新保留选择；library E2E **16/16**。**只读（无上传/导入/重命名/删除/标签/收藏/复制路径/
 > 拖入场景）；无共享库/云 cache；贴图仅原图 <img>（无缩放/平移/UV/棋盘格），缩略图 cover 裁切；模型无缩略图/3D 预览；
 > 搜索/类型/分页仅客户端（固定 24）；切换类型/搜索重置页码；刷新重读全部资源。**
+> **P2-41 动画 / Animator 标签**：animation-showcase 5 片段总览（bounce/orbit/pulse/wobble/float）；片段卡片、轨道/关键帧
+> 时间线、标尺播放头、点击关键帧查看值并定位（按需烘焙 runtime 预览）、播放/暂停/首帧、「在 Sequencer 编辑」共享
+> `state.sequencer` 选择打开选中关键帧表单；animator E2E **14/14**。**仅总览/定位，不是关键帧编辑器（编辑仍在 Sequencer）；
+> 无 F 曲线/曲线图/洋葱皮/轨道静音独奏/片段混合/自动关键帧/片段增删；播放为烘焙 runtime 预览而非实时 60 fps；
+> 14 个抽屉标签在 1440×900 下换行两行，无溢出菜单。**
 > **仍未做**：真正的实时渲染循环/逐帧 60 fps 视口与帧流式传输
 > （当前 tick 只推进模拟/遥测，不逐帧出图；编辑器视口仍是 PNG）、套索/替换式框选、层级/父子、
 > 移动中心环、vertex/edge 吸附与法线对齐（当前 SURFACE 为 AABB 命中、枢轴贴点无 resting offset）、AABB 盒角/面吸附与轮廓、动画 bounds、
@@ -218,7 +223,8 @@
 > `docs/nx/P2_37_LARGE_VIEWPORT_LAYOUT_REPORT.md`、
 > `docs/nx/P2_38_ACTIVITY_TAB_REPORT.md`、
 > `docs/nx/P2_39_CONTENT_LIBRARY_REPORT.md`、
-> `docs/nx/P2_40_LIBRARY_TAB_REPORT.md`、RFC 0015–0052。
+> `docs/nx/P2_40_LIBRARY_TAB_REPORT.md`、
+> `docs/nx/P2_41_ANIMATOR_TAB_REPORT.md`、RFC 0015–0053。
 
 ## 1. 资料来源与阅读范围
 

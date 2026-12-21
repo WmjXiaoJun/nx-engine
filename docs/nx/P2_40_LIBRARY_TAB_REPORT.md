@@ -1,5 +1,9 @@
 # P2-40 Report — 资源库 / Library tab: visual texture previews + model metadata cards
 
+> **Follow-up:** P2-41 adds the final reference tab — 动画 / Animator (clip
+> overview, keyframe lanes, playhead, Sequencer bridge); all 38 E2Es pass. See
+> `P2_41_ANIMATOR_TAB_REPORT.md` and RFC 0053.
+
 - Date: 2026-12-21
 - Baseline: P2-39 code `94a7fca` / docs `9e24d65` (Rust 573 / 5 ignored; server
   147; MCP 10; 36 Studio E2Es 530 checks; mock 332; CI run `50780545167` 5/5)
