@@ -1,5 +1,9 @@
 # P2-35 Report — AABB-centre pivot: `GET /api/bounds` + 枢轴: AABB mode
 
+> **Follow-up:** P2-36 adds the 历史 / Undo History tab (in-tab undo/redo,
+> checkpoints, Jobs timeline); all 33 E2Es pass. See
+> `P2_36_HISTORY_TAB_REPORT.md` and RFC 0048.
+
 - Date: 2026-12-21
 - Baseline: P2-34 code `1e8e8cf` / docs `8a2e387` (Rust 573 / 5 ignored; server
   147; MCP 10; 31 Studio E2Es 463 checks; mock 332; CI run `50755743127` 5/5)

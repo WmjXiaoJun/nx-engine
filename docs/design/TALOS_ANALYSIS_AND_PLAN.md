@@ -8,7 +8,7 @@
   NX 已有 SceneStore 事务/图像 diff/Studio/严格 schema 等很好的底座，接下来要补齐 **Agent 接口层、资产浏览器、
   交互式 viewport/sequencer、项目与工作区、质量/性能反馈**。
 
-> **实施状态（2026-12-21，P2-3 → P2-35）**：P0-A `nx-mcp` 已落地（**20 tools**，真实后端
+> **实施状态（2026-12-21，P2-3 → P2-36）**：P0-A `nx-mcp` 已落地（**20 tools**，真实后端
 > smoke 33/33）；P0-B 泵房旗舰已落地并追加 `settings.cinematic`（SSR/SSAO/程序化 IBL/
 > 体积雾/DOF/色散/暗角）、`scene.overlays` 动态 HUD 文字和 `Material.alpha_mode`；
 > P0-C 资产浏览器首版已落地（`/api/assets` + `/api/asset-file` + Studio `资产` 页签，
@@ -127,7 +127,7 @@
 > 300 条环形采样（method/route/ms/ok/revision）+ 累计/会话；统计卡（samples/total/avg/p95/max/failures/applies/last_apply/
 > runtime/undo_depth/checkpoints/scene/logs）、路由表（count/avg/p95/max/errors，按总耗时排序）、最近 15 条；刷新仅重绘、
 > 清空重置客户端采样并写日志；profiler E2E **11/11**。**仅客户端 api() 往返 + 服务端 metrics/runtime preview；非 60 fps
-> GPU/帧级 profiler（PNG 烘焙帧）；内存样本不持久/不导出；Undo History/Activity/Content/Library/Animator 标签未加。**
+> GPU/帧级 profiler（PNG 烘焙帧）；内存样本不持久/不导出；Activity/Content/Library/Animator 标签未加（Undo History 见 P2-36）。**
 > **P2-33 镜头自动同步 + 同步状态**：`#shot-autosync-toggle`（`nx.studio.shots.autosync.v1`，默认关）+ `#shot-sync-note`
 > （`✓ 与场景 shots 一致` / `● 本地与场景不一致（N 处差异）`）；开启后 record/rename/update/duplicate/reorder/delete/duration
 > 变更 150ms 防抖 → 一次 `set shots` apply（+1 rev/可 undo；日志 `已自动同步 N 个镜头…`）；开启时同步待写差异；删空自动写
@@ -143,6 +143,11 @@
 > 进入时拉取 + revision 变化自动刷新；marker/轴/拖拽 origin 用 AABB；覆盖层 `N selected · pivot AABB 中心 [x,y,z] (primary id)`；
 > AABB pivot E2E **13/13**。**保守 AABB（旋转 primitive/sphere 不紧）；无动画 bounds；隐藏实体包含；无盒轮廓/吸附；
 > AABB 模式下每个 revision 额外 GET /api/bounds；旋转并集后包围盒中心会变化。**
+> **P2-36 历史 / Undo History 标签**（参考 Talos 截图）：合并服务端撤销/重做状态（undo_depth/can_undo/can_redo）、
+> 检查点创建/恢复（label 覆盖参数）与 Jobs 日志操作时间线（apply/undo/redo/restore/checkpoint，最近 30 条）；
+> `#history-undo-btn`/`#history-redo-btn` 标签内撤销/重做；`#history-checkpoint-btn` + 检查点行 `.history-checkpoint-restore`；
+> history E2E **10/10**。**服务端撤销栈仅快照+深度（无逐条标签）；不可跳任意 revision/无逐条 Diff；时间线来自本机
+> Jobs 日志（≤100/显示 30，随 Jobs 清空）；检查点按服务端会话（打开场景清空）；与「状态」检查点 UI 重复。**
 > **仍未做**：真正的实时渲染循环/逐帧 60 fps 视口与帧流式传输
 > （当前 tick 只推进模拟/遥测，不逐帧出图；编辑器视口仍是 PNG）、套索/替换式框选、层级/父子、
 > 移动中心环、vertex/edge 吸附与法线对齐（当前 SURFACE 为 AABB 命中、枢轴贴点无 resting offset）、AABB 盒角/面吸附与轮廓、动画 bounds、
@@ -185,7 +190,8 @@
 > `docs/nx/P2_32_PROFILER_TAB_REPORT.md`、
 > `docs/nx/P2_33_CAMERA_SHOT_AUTOSYNC_REPORT.md`、
 > `docs/nx/P2_34_JOBS_HISTORY_REPORT.md`、
-> `docs/nx/P2_35_AABB_CENTRE_PIVOT_REPORT.md`、RFC 0015–0047。
+> `docs/nx/P2_35_AABB_CENTRE_PIVOT_REPORT.md`、
+> `docs/nx/P2_36_HISTORY_TAB_REPORT.md`、RFC 0015–0048。
 
 ## 1. 资料来源与阅读范围
 

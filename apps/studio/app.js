@@ -87,6 +87,8 @@ const SCENE_TABS = ['entities', 'materials', 'settings', 'assets'];
     profilerBody: $('#profiler-body'),
     jobsBody: $('#jobs-body'),
     jobsMeta: $('#jobs-meta'),
+    historyBody: $('#history-body'),
+    historyMeta: $('#history-meta'),
     prefsModal: $('#prefs-modal'),
     prefsModalClose: $('#prefs-modal-close'),
     prefsError: $('#prefs-error'),
@@ -1143,13 +1145,14 @@ const SCENE_TABS = ['entities', 'materials', 'settings', 'assets'];
   }
 
   function setDrawerTab(tab, { expand = true } = {}) {
-    if (!['prompt', 'review', 'status', 'sequencer', 'logs', 'jobs', 'profiler'].includes(tab)) return;
+    if (!['prompt', 'review', 'status', 'sequencer', 'logs', 'jobs', 'history', 'profiler'].includes(tab)) return;
     state.drawerTab = tab;
     if (expand) state.drawerCollapsed = false;
     applyDrawerState();
     if (tab === 'sequencer') renderSequencer();
     if (tab === 'logs') renderLogs();
     if (tab === 'jobs') renderJobs();
+    if (tab === 'history') renderHistory();
     if (tab === 'profiler') renderProfiler();
   }
 
@@ -4306,6 +4309,132 @@ const SCENE_TABS = ['entities', 'materials', 'settings', 'assets'];
       ));
     }
     body.append(listNode);
+  }
+
+  // ── P2-36 History tab: undo/redo state + checkpoints + job timeline ───────
+
+  function renderHistory() {
+    const body = els.historyBody;
+    if (!body) return;
+    const history = sceneHistory();
+    const checkpoints = Array.isArray(state.sceneInfo?.checkpoints) ? state.sceneInfo.checkpoints : [];
+    const timeline = state.jobs.filter((job) => ['apply', 'undo', 'redo', 'restore', 'checkpoint'].includes(job.kind)).slice(0, 30);
+    const revision = Number(state.sceneInfo?.revision ?? state.server?.revision ?? 0);
+    const busy = Boolean(state.busy);
+    if (els.historyMeta) {
+      els.historyMeta.textContent = `撤销深度 ${history.undo_depth ?? 0} · 可重做 ${history.can_redo ? '是' : '否'} · 检查点 ${checkpoints.length}`;
+    }
+    body.replaceChildren();
+    const stat = (name, label, value, note = '') => el(
+      'div',
+      { class: 'log-stat history-stat', 'data-history-stat': name, 'data-value': String(value), title: note },
+      el('span', { class: 'log-stat-label mono', text: label }),
+      el('strong', { class: 'log-stat-value', text: String(value) }),
+    );
+    body.append(el(
+      'div',
+      { class: 'history-summary', id: 'history-summary' },
+      el(
+        'div',
+        { class: 'log-stats history-stats' },
+        stat('undo_depth', '可撤销深度', Number(history.undo_depth ?? 0), '服务端 SceneStore.undo_stack 长度'),
+        stat('can_undo', '可撤销', history.can_undo ? '是' : '否'),
+        stat('can_redo', '可重做', history.can_redo ? '是' : '否'),
+        stat('checkpoints', '检查点', checkpoints.length, '当前会话保存的快照'),
+        stat('revision', '当前 revision', revision),
+      ),
+      el('p', {
+        class: 'field-note',
+        text: '撤销/重做由服务端 SceneStore 维护（仅快照栈 + can_undo/can_redo/undo_depth，无逐条标签）；检查点保存在当前服务端会话（打开新场景/加载项目会清空）。下方「操作时间线」来自本机 Jobs 日志（localStorage，最多 100 条，刷新保留），不是可跳到任意 revision 的服务端历史。',
+      }),
+    ));
+    const undoBtn = el('button', {
+      type: 'button', class: 'btn btn-sm btn-primary', id: 'history-undo-btn',
+      disabled: busy || !history.can_undo,
+      title: '撤销上一次变更（同顶部撤销 / Ctrl+Z）',
+      onclick: () => void undoLast(),
+    }, '↶ 撤销');
+    const redoBtn = el('button', {
+      type: 'button', class: 'btn btn-sm btn-ghost', id: 'history-redo-btn',
+      disabled: busy || !history.can_redo,
+      title: '重做上一次撤销（同顶部重做 / Ctrl+Y）',
+      onclick: () => void redoLast(),
+    }, '↷ 重做');
+    const labelInput = el('input', {
+      type: 'text', id: 'history-checkpoint-label', maxlength: '64', autocomplete: 'off', spellcheck: 'false',
+      placeholder: '检查点标签（可选）', 'aria-label': '检查点标签',
+    });
+    const checkpointBtn = el('button', {
+      type: 'button', class: 'btn btn-sm btn-ghost', id: 'history-checkpoint-btn',
+      disabled: busy || !state.connected || !state.sceneInfo,
+      title: '创建检查点（保存当前快照；可恢复）',
+      onclick: () => void createCheckpoint(labelInput.value),
+    }, '＋ 创建检查点');
+    labelInput.addEventListener('keydown', (event) => {
+      if (event.key === 'Enter') {
+        event.preventDefault();
+        if (!checkpointBtn.disabled) void createCheckpoint(labelInput.value);
+      }
+    });
+    body.append(el(
+      'div',
+      { class: 'log-filters history-toolbar' },
+      undoBtn, redoBtn, labelInput, checkpointBtn,
+      el('span', { class: 'field-note', text: '撤销 / 重做 / 检查点恢复都会写服务端审计日志与 Jobs 时间线' }),
+    ));
+    body.append(el('h3', { class: 'history-subhead', text: '检查点（Checkpoints）' }));
+    if (checkpoints.length === 0) {
+      body.append(el('p', { class: 'field-note', id: 'history-checkpoint-empty', text: '暂无检查点。在上方输入标签并点击「＋ 创建检查点」，保存当前场景快照。' }));
+    } else {
+      const cpList = el('div', { class: 'history-checkpoint-list', id: 'history-checkpoint-list' });
+      for (const cp of checkpoints) {
+        cpList.append(el(
+          'div',
+          { class: 'history-checkpoint', 'data-checkpoint-id': String(cp.id ?? '') },
+          el(
+            'div',
+            { class: 'history-checkpoint-main' },
+            el('strong', { class: 'history-checkpoint-label', text: String(cp.label || cp.id || 'checkpoint') }),
+            el('span', {
+              class: 'history-checkpoint-meta mono',
+              text: `${cp.id ?? '?'} · revision ${cp.revision ?? '?'} · generation ${cp.generation ?? '?'}${cp.created_at ? ` · ${cp.created_at}` : ''}`,
+            }),
+          ),
+          el('button', {
+            type: 'button', class: 'btn btn-xs btn-ghost history-checkpoint-restore', 'data-checkpoint-id': String(cp.id ?? ''),
+            disabled: busy,
+            title: '恢复该检查点快照（revision 前进，可 undo）',
+            onclick: () => void restoreCheckpoint(cp.id),
+          }, '恢复'),
+        ));
+      }
+      body.append(cpList);
+    }
+    body.append(el('h3', { class: 'history-subhead', text: '操作时间线（最近 30 条；来自 Jobs 日志）' }));
+    if (timeline.length === 0) {
+      body.append(el('p', { class: 'field-note', id: 'history-empty', text: '暂无历史操作记录。执行 apply / undo / redo / restore / checkpoint 后会出现（来自本机 Jobs 日志）。' }));
+    } else {
+      const list = el('div', { class: 'history-list', id: 'history-list' });
+      for (const job of timeline) {
+        const kindLabel = JOB_KIND_LABELS[job.kind] ?? job.kind;
+        const rev = job.revision_before === job.revision_after ? `r${job.revision_before}` : `r${job.revision_before}→r${job.revision_after}`;
+        list.append(el(
+          'div',
+          {
+            class: `history-row is-${job.status}`,
+            'data-kind': job.kind,
+            'data-status': job.status,
+            'data-revision': `${job.revision_before}->${job.revision_after}`,
+          },
+          el('span', { class: 'mono', text: new Date(job.at).toLocaleTimeString('zh-CN', { hour12: false }) }),
+          el('span', { class: `mono history-kind is-${job.kind}`, text: `${kindLabel} · ${job.kind}` }),
+          el('span', { class: 'mono', text: job.status === 'success' ? '成功' : '失败' }),
+          el('span', { class: 'mono history-rev', text: rev }),
+          el('span', { class: 'history-detail', text: job.detail || job.route }),
+        ));
+      }
+      body.append(list);
+    }
   }
 
   function bindMenus() {
@@ -7651,6 +7780,7 @@ const SCENE_TABS = ['entities', 'materials', 'settings', 'assets'];
   renderSequencer();
   renderLogs();
   if (state.drawerTab === 'jobs') renderJobs();
+  if (state.drawerTab === 'history') renderHistory();
   if (state.drawerTab === 'profiler') renderProfiler();
   syncComposer();
     renderActions();
@@ -8622,12 +8752,12 @@ const SCENE_TABS = ['entities', 'materials', 'settings', 'assets'];
     }
   }
 
-  async function createCheckpoint() {
+  async function createCheckpoint(labelOverride) {
     if (state.busy) return;
     if (!(state.connected && state.server)) return;
     if (state.aux.scene !== 'ready' || !state.sceneInfo) return;
     const input = document.querySelector('#checkpoint-label');
-    const label = input ? input.value.trim() : '';
+    const label = typeof labelOverride === 'string' ? labelOverride.trim() : (input ? input.value.trim() : '');
     state.busy = 'checkpoint';
     state.lastError = null;
     state.sceneError = null;

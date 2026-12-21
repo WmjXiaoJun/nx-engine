@@ -6723,3 +6723,64 @@ body.modal-open {
 .job-time { color: #8aa0b8; }
 .job-rev { color: #9fd3ff; }
 .job-detail { color: #b8c8d8; flex: 1 1 160px; min-width: 0; }
+
+.history-body {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 8px 10px 12px;
+  overflow: auto;
+  min-height: 0;
+}
+.history-body .log-stats {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(128px, 1fr));
+  gap: 6px;
+}
+.history-toolbar input {
+  height: 28px;
+  min-width: 160px;
+  flex: 0 0 180px;
+}
+.history-subhead {
+  margin: 4px 0 0;
+  font-size: 11px;
+  font-weight: 600;
+  color: #8aa0b8;
+}
+.history-checkpoint-list, .history-list {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  font-size: 11px;
+}
+.history-checkpoint, .history-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  padding: 4px 8px;
+  border-radius: 3px;
+  border: 1px solid #2a3542;
+  background: #18212b;
+}
+.history-row.is-error {
+  color: #ffb4b4;
+  border-color: #5c3030;
+  background: #2a1b1b;
+}
+.history-checkpoint-main {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  align-items: baseline;
+  flex: 1 1 240px;
+  min-width: 0;
+}
+.history-checkpoint-label { color: #ffe0a8; }
+.history-checkpoint-meta { color: #8aa0b8; font-size: 10px; }
+.history-kind.is-apply { color: #8fd19e; }
+.history-kind.is-undo, .history-kind.is-redo { color: #8cb9ff; }
+.history-kind.is-restore, .history-kind.is-checkpoint { color: #ffcc80; }
+.history-rev { color: #9fd3ff; }
+.history-detail { color: #b8c8d8; flex: 1 1 160px; min-width: 0; }
