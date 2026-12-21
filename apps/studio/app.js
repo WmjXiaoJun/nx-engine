@@ -89,6 +89,8 @@ const SCENE_TABS = ['entities', 'materials', 'settings', 'assets'];
     jobsMeta: $('#jobs-meta'),
     historyBody: $('#history-body'),
     historyMeta: $('#history-meta'),
+    activityBody: $('#activity-body'),
+    activityMeta: $('#activity-meta'),
     prefsModal: $('#prefs-modal'),
     prefsModalClose: $('#prefs-modal-close'),
     prefsError: $('#prefs-error'),
@@ -237,6 +239,9 @@ const SCENE_TABS = ['entities', 'materials', 'settings', 'assets'];
     jobsFilterKind: 'all',
     jobsRenderTimer: null,
     jobSeq: 0,
+    activity: [],
+    activityFilter: 'all',
+    activitySeq: 0,
     keymap: { move: 'w', rotate: 'e', scale: 'r', select: 'q', space: 'x', frame: 'f' },
     sequencer: { clipId: null, trackIndex: 0, keyIndex: null },
     shotPlayback: null,
@@ -957,6 +962,7 @@ const SCENE_TABS = ['entities', 'materials', 'settings', 'assets'];
   }
 
   function appendUserMessage(text) {
+    recordActivity('prompt', 'info', text);
     const now = new Date();
     const node = el(
       'div',
@@ -983,6 +989,7 @@ const SCENE_TABS = ['entities', 'materials', 'settings', 'assets'];
   }
 
   function appendSystem(level, text, { code = '' } = {}) {
+    recordActivity('system', level, text, { code });
     const node = el(
       'div',
       { class: `msg msg-system level-${level}` },
@@ -1095,6 +1102,9 @@ const SCENE_TABS = ['entities', 'materials', 'settings', 'assets'];
     }
     els.transcript.append(message.node);
     scrollTranscript();
+    recordActivity('assistant', 'info', response.assistant_message || (Array.isArray(response.plan) && response.plan.length
+      ? `计划 ${response.plan.length} 步：${response.plan.join(' · ')}`
+      : '（助手无文本回复）'));
 
     const delay = prefersReducedMotion ? 0 : 150;
     const plan = response.plan ?? [];
@@ -1147,7 +1157,7 @@ const SCENE_TABS = ['entities', 'materials', 'settings', 'assets'];
   }
 
   function setDrawerTab(tab, { expand = true } = {}) {
-    if (!['prompt', 'review', 'status', 'sequencer', 'logs', 'jobs', 'history', 'profiler'].includes(tab)) return;
+    if (!['prompt', 'review', 'status', 'sequencer', 'logs', 'jobs', 'history', 'activity', 'profiler'].includes(tab)) return;
     if (expand && state.viewportMaximized) {
       state.viewportMaximized = false;
       applyViewportMaximizeState();
@@ -1160,6 +1170,7 @@ const SCENE_TABS = ['entities', 'materials', 'settings', 'assets'];
     if (tab === 'logs') renderLogs();
     if (tab === 'jobs') renderJobs();
     if (tab === 'history') renderHistory();
+    if (tab === 'activity') renderActivity();
     if (tab === 'profiler') renderProfiler();
   }
 
@@ -4489,6 +4500,122 @@ const SCENE_TABS = ['entities', 'materials', 'settings', 'assets'];
       }
       body.append(list);
     }
+  }
+
+  // ── P2-38 Activity tab: session feed of prompts / assistant / system ─────
+
+  function recordActivity(kind, level, text, { code = '' } = {}) {
+    const value = String(text ?? '').trim();
+    if (!value) return;
+    state.activity.push({ id: ++state.activitySeq, at: Date.now(), kind, level, text: value, code: code ? String(code) : '' });
+    if (state.activity.length > 200) state.activity.splice(0, state.activity.length - 200);
+    if (state.drawerTab === 'activity') renderActivity();
+  }
+
+  function renderActivity() {
+    const body = els.activityBody;
+    if (!body) return;
+    const all = Array.isArray(state.activity) ? state.activity : [];
+    const count = (predicate) => all.filter(predicate).length;
+    const stats = {
+      total: all.length,
+      prompts: count((entry) => entry.kind === 'prompt'),
+      assistants: count((entry) => entry.kind === 'assistant'),
+      systems: count((entry) => entry.kind === 'system'),
+      errors: count((entry) => entry.level === 'error'),
+      revision: Number(state.sceneInfo?.revision ?? state.server?.revision ?? 0),
+    };
+    const filterDefs = [['all', '全部'], ['prompt', '提示'], ['assistant', '助手'], ['system', '系统'], ['error', '错误']];
+    const filter = filterDefs.some(([value]) => value === state.activityFilter) ? state.activityFilter : 'all';
+    if (els.activityMeta) {
+      els.activityMeta.textContent = `活动 ${stats.total} · 提示 ${stats.prompts} · 助手 ${stats.assistants} · 系统 ${stats.systems} · 错误 ${stats.errors}`;
+    }
+    body.replaceChildren();
+    const stat = (name, label, value, note = '') => el(
+      'div',
+      { class: 'log-stat activity-stat', 'data-activity-stat': name, 'data-value': String(value), title: note },
+      el('span', { class: 'log-stat-label mono', text: label }),
+      el('strong', { class: 'log-stat-value', text: String(value) }),
+    );
+    body.append(el(
+      'div',
+      { class: 'activity-summary', id: 'activity-summary' },
+      el(
+        'div',
+        { class: 'log-stats activity-stats' },
+        stat('total', '活动', stats.total, '本会话活动条数（最多保留 200 条）'),
+        stat('prompts', '提示', stats.prompts),
+        stat('assistants', '助手', stats.assistants),
+        stat('systems', '系统', stats.systems),
+        stat('errors', '错误', stats.errors),
+        stat('revision', '当前 revision', stats.revision),
+      ),
+      el('p', {
+        class: 'field-note',
+        text: '本会话活动流：用户提示 / 助手回复 / 系统事件（含 apply、undo、检查点等反馈）。不持久化——刷新页面即清空；操作级持久记录见作业历史 / Jobs（本机 localStorage），服务端审计日志见输出 / 作业。清空本活动流不影响对话、Jobs 或场景。',
+      }),
+    ));
+    const toolbar = el('div', { class: 'log-filters activity-toolbar' });
+    for (const [value, label] of filterDefs) {
+      const button = el('button', {
+        type: 'button', class: `btn btn-sm btn-ghost activity-filter${filter === value ? ' is-on' : ''}`,
+        'data-activity-filter': value, 'aria-pressed': String(filter === value),
+      }, label);
+      button.addEventListener('click', () => {
+        state.activityFilter = value;
+        renderActivity();
+      });
+      toolbar.append(button);
+    }
+    toolbar.append(
+      el('button', {
+        type: 'button', class: 'btn btn-sm btn-ghost', id: 'activity-clear-btn', disabled: all.length === 0,
+        title: '仅清空本会话活动流；不影响对话、Jobs 或场景',
+        onclick: () => { state.activity = []; renderActivity(); },
+      }, '清空活动'),
+      el('button', {
+        type: 'button', class: 'btn btn-sm btn-ghost', id: 'activity-open-jobs',
+        title: '打开作业历史 / Jobs（本机持久操作日志）',
+        onclick: () => setDrawerTab('jobs'),
+      }, '作业历史'),
+      el('button', {
+        type: 'button', class: 'btn btn-sm btn-ghost', id: 'activity-open-logs',
+        title: '打开输出 / 作业（服务端审计日志）',
+        onclick: () => setDrawerTab('logs'),
+      }, '输出日志'),
+      el('span', { class: 'field-note', text: '最新在前 · 最多显示最近 100 条' }),
+    );
+    body.append(toolbar);
+    const filtered = all.filter((entry) => {
+      if (filter === 'all') return true;
+      if (filter === 'error') return entry.level === 'error';
+      return entry.kind === filter;
+    });
+    const shown = filtered.slice(-100).reverse();
+    if (shown.length === 0) {
+      body.append(el('p', {
+        class: 'field-note', id: 'activity-empty',
+        text: all.length === 0
+          ? '暂无活动。发送提示或在视口操作后会出现用户 / 助手 / 系统事件（本会话，刷新清空）。'
+          : `没有匹配的活动（筛选：${filterDefs.find(([value]) => value === filter)?.[1] ?? filter}）。`,
+      }));
+      return;
+    }
+    const kindLabels = { prompt: '用户提示', assistant: '助手回复', system: '系统' };
+    const list = el('div', { class: 'activity-list', id: 'activity-list' });
+    for (const entry of shown) {
+      list.append(el(
+        'div',
+        {
+          class: `activity-row is-${entry.kind} level-${entry.level}`,
+          'data-activity-id': String(entry.id), 'data-kind': entry.kind, 'data-level': entry.level,
+        },
+        el('span', { class: 'mono activity-time', text: new Date(entry.at).toLocaleTimeString('zh-CN', { hour12: false }) }),
+        el('span', { class: `activity-kind is-${entry.kind}`, text: kindLabels[entry.kind] ?? entry.kind }),
+        el('span', { class: 'activity-text' }, entry.text, entry.code ? el('span', { class: 'sys-code mono', text: entry.code }) : null),
+      ));
+    }
+    body.append(list);
   }
 
   function bindMenus() {
@@ -7837,6 +7964,7 @@ const SCENE_TABS = ['entities', 'materials', 'settings', 'assets'];
   renderLogs();
   if (state.drawerTab === 'jobs') renderJobs();
   if (state.drawerTab === 'history') renderHistory();
+  if (state.drawerTab === 'activity') renderActivity();
   if (state.drawerTab === 'profiler') renderProfiler();
   syncComposer();
     renderActions();

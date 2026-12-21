@@ -1,5 +1,9 @@
 # P2-37 Report — Large viewport layout: default-collapsed drawer + 铺满 mode
 
+> **Follow-up:** P2-38 adds the 活动 / Activity tab (session prompt/assistant/
+> system feed); all 35 E2Es pass. See `P2_38_ACTIVITY_TAB_REPORT.md` and RFC
+> 0050.
+
 - Date: 2026-12-21
 - Baseline: P2-36 code `107450c` / docs `0ca3879` (Rust 573 / 5 ignored; server
   147; MCP 10; 33 Studio E2Es 486 checks; mock 332; CI run `50762767252` 5/5)
