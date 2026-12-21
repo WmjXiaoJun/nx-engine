@@ -6784,3 +6784,64 @@ body.modal-open {
 .history-kind.is-restore, .history-kind.is-checkpoint { color: #ffcc80; }
 .history-rev { color: #9fd3ff; }
 .history-detail { color: #b8c8d8; flex: 1 1 160px; min-width: 0; }
+
+/* P2-37 large viewport layout */
+.viewport-max-btn {
+  height: 22px;
+  padding: 0 8px;
+  font-size: 11px;
+  border: 1px solid #3a4656;
+  border-radius: 4px;
+}
+.viewport-max-btn.is-on {
+  color: #cfe6ff;
+  border-color: #2c7fe8;
+  background: rgba(44, 127, 232, 0.2);
+}
+#app[data-viewport-max="true"] .editor-main {
+  grid-template-columns: minmax(0, 1fr);
+}
+#app[data-viewport-max="true"] .right-column {
+  display: none;
+}
+#app[data-viewport-max="true"] .drawer {
+  display: none;
+}
+
+/* P2-37 铺满 mode: overlay the lower control bars on the stage so the 3D image fills the window. */
+#app[data-viewport-max="true"] .viewport-main {
+  position: relative;
+}
+#app[data-viewport-max="true"] .viewport-stage {
+  flex: 1 1 auto;
+}
+#app[data-viewport-max="true"] .viewport-controls,
+#app[data-viewport-max="true"] .runtime-bar,
+#app[data-viewport-max="true"] .sim-bar,
+#app[data-viewport-max="true"] .viewport-foot {
+  position: absolute;
+  left: 8px;
+  right: 8px;
+  z-index: 7;
+  background: rgba(20, 24, 30, 0.84);
+  border: 1px solid rgba(80, 100, 125, 0.35);
+  border-radius: 6px;
+  padding: 3px 6px;
+  backdrop-filter: blur(6px);
+}
+#app[data-viewport-max="true"] .viewport-foot {
+  bottom: 6px;
+}
+#app[data-viewport-max="true"] .sim-bar {
+  bottom: 28px;
+}
+#app[data-viewport-max="true"] .runtime-bar {
+  bottom: 58px;
+}
+#app[data-viewport-max="true"] .viewport-controls {
+  bottom: 90px;
+  flex-wrap: wrap;
+}
+#app[data-viewport-max="true"] .viewport-controls .transport-note {
+  display: none;
+}

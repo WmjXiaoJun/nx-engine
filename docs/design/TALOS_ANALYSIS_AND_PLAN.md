@@ -8,7 +8,7 @@
   NX 已有 SceneStore 事务/图像 diff/Studio/严格 schema 等很好的底座，接下来要补齐 **Agent 接口层、资产浏览器、
   交互式 viewport/sequencer、项目与工作区、质量/性能反馈**。
 
-> **实施状态（2026-12-21，P2-3 → P2-36）**：P0-A `nx-mcp` 已落地（**20 tools**，真实后端
+> **实施状态（2026-12-21，P2-3 → P2-37）**：P0-A `nx-mcp` 已落地（**20 tools**，真实后端
 > smoke 33/33）；P0-B 泵房旗舰已落地并追加 `settings.cinematic`（SSR/SSAO/程序化 IBL/
 > 体积雾/DOF/色散/暗角）、`scene.overlays` 动态 HUD 文字和 `Material.alpha_mode`；
 > P0-C 资产浏览器首版已落地（`/api/assets` + `/api/asset-file` + Studio `资产` 页签，
@@ -148,6 +148,12 @@
 > `#history-undo-btn`/`#history-redo-btn` 标签内撤销/重做；`#history-checkpoint-btn` + 检查点行 `.history-checkpoint-restore`；
 > history E2E **10/10**。**服务端撤销栈仅快照+深度（无逐条标签）；不可跳任意 revision/无逐条 Diff；时间线来自本机
 > Jobs 日志（≤100/显示 30，随 Jobs 清空）；检查点按服务端会话（打开场景清空）；与「状态」检查点 UI 重复。**
+> **P2-37 大视口布局**（用户反馈：3D 窗口太小，铺满它）：底部抽屉默认收起（26px 标签栏；点标签展开；偏好
+> localStorage）；1440×900 下 stage 1075×511、16:9 画面 **908×511**（原 443×249，≈4.2×）；右上「⤢ 铺满」
+> （`#viewport-maximize-btn`）隐藏右栏+抽屉、单列全窗、下方控制条绝对定位叠加，画面 **1205×678**（≈7.5×）；
+> 偏好跨刷新；点任意标签退出铺满；surface 吸附提示改 3 位小数；viewport layout E2E **16/16**。
+> **仅按 1440×900 调校（无小窗断点）；铺满隐藏大纲/详情/抽屉（需还原再编辑）；叠加控制条遮住画面底部；
+> 抽屉拖拽高度不持久；默认收起时提示面板需点标签；仍是 PNG 视口非 60 fps。**
 > **仍未做**：真正的实时渲染循环/逐帧 60 fps 视口与帧流式传输
 > （当前 tick 只推进模拟/遥测，不逐帧出图；编辑器视口仍是 PNG）、套索/替换式框选、层级/父子、
 > 移动中心环、vertex/edge 吸附与法线对齐（当前 SURFACE 为 AABB 命中、枢轴贴点无 resting offset）、AABB 盒角/面吸附与轮廓、动画 bounds、
@@ -191,7 +197,8 @@
 > `docs/nx/P2_33_CAMERA_SHOT_AUTOSYNC_REPORT.md`、
 > `docs/nx/P2_34_JOBS_HISTORY_REPORT.md`、
 > `docs/nx/P2_35_AABB_CENTRE_PIVOT_REPORT.md`、
-> `docs/nx/P2_36_HISTORY_TAB_REPORT.md`、RFC 0015–0048。
+> `docs/nx/P2_36_HISTORY_TAB_REPORT.md`、
+> `docs/nx/P2_37_LARGE_VIEWPORT_LAYOUT_REPORT.md`、RFC 0015–0049。
 
 ## 1. 资料来源与阅读范围
 

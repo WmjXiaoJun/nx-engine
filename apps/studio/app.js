@@ -125,6 +125,7 @@ const SCENE_TABS = ['entities', 'materials', 'settings', 'assets'];
     gizmoBox: $('#gizmo-box'),
     gizmoHint: $('#gizmo-hint'),
     viewportImage: $('#viewport-image'),
+    viewportMaximizeBtn: $('#viewport-maximize-btn'),
     viewportFallback: $('#viewport-fallback'),
     viewportFallbackTitle: $('#viewport-fallback-title'),
     viewportFallbackText: $('#viewport-fallback-text'),
@@ -207,7 +208,8 @@ const SCENE_TABS = ['entities', 'materials', 'settings', 'assets'];
     resumeBannerDismissed: false,
     resumeNoticeShown: false,
     drawerTab: 'prompt', // 'prompt' | 'review' | 'status'
-    drawerCollapsed: false,
+    drawerCollapsed: true,
+    viewportMaximized: false,
     menuOpen: null,
     startCardDismissed: false,
     startCardForced: false,
@@ -1146,8 +1148,13 @@ const SCENE_TABS = ['entities', 'materials', 'settings', 'assets'];
 
   function setDrawerTab(tab, { expand = true } = {}) {
     if (!['prompt', 'review', 'status', 'sequencer', 'logs', 'jobs', 'history', 'profiler'].includes(tab)) return;
+    if (expand && state.viewportMaximized) {
+      state.viewportMaximized = false;
+      applyViewportMaximizeState();
+    }
     state.drawerTab = tab;
     if (expand) state.drawerCollapsed = false;
+    saveLayoutPrefs();
     applyDrawerState();
     if (tab === 'sequencer') renderSequencer();
     if (tab === 'logs') renderLogs();
@@ -1158,7 +1165,53 @@ const SCENE_TABS = ['entities', 'materials', 'settings', 'assets'];
 
   function toggleDrawer(force) {
     state.drawerCollapsed = typeof force === 'boolean' ? force : !state.drawerCollapsed;
+    if (!state.drawerCollapsed && state.viewportMaximized) {
+      state.viewportMaximized = false;
+      applyViewportMaximizeState();
+    }
+    saveLayoutPrefs();
     applyDrawerState();
+  }
+
+  // P2-37 large-viewport layout: default-collapsed drawer + 铺满 (maximize) mode.
+  function saveLayoutPrefs() {
+    try {
+      window.localStorage?.setItem(LAYOUT_DRAWER_STORAGE_KEY, state.drawerCollapsed ? '1' : '0');
+      window.localStorage?.setItem(LAYOUT_MAX_STORAGE_KEY, state.viewportMaximized ? '1' : '0');
+    } catch {}
+  }
+
+  function applyViewportMaximizeState() {
+    if (els.app) els.app.dataset.viewportMax = String(Boolean(state.viewportMaximized));
+    const button = els.viewportMaximizeBtn;
+    if (!button) return;
+    button.textContent = state.viewportMaximized ? '⤡ 还原' : '⤢ 铺满';
+    button.setAttribute('aria-pressed', String(Boolean(state.viewportMaximized)));
+    button.classList.toggle('is-on', Boolean(state.viewportMaximized));
+    button.title = state.viewportMaximized
+      ? '还原标准布局（恢复右侧面板与底部抽屉标签；底部抽屉默认收起）'
+      : '铺满视口：隐藏右侧面板与底部抽屉，整窗给 3D 视口；再次点击或点底部/状态栏标签还原';
+  }
+
+  function loadLayoutPrefs() {
+    try {
+      const drawer = window.localStorage?.getItem(LAYOUT_DRAWER_STORAGE_KEY);
+      if (drawer === '0' || drawer === '1') state.drawerCollapsed = drawer === '1';
+      state.viewportMaximized = window.localStorage?.getItem(LAYOUT_MAX_STORAGE_KEY) === '1';
+    } catch {}
+    applyViewportMaximizeState();
+  }
+
+  function toggleViewportMaximized(force) {
+    state.viewportMaximized = typeof force === 'boolean' ? force : !state.viewportMaximized;
+    if (state.viewportMaximized) state.drawerCollapsed = true;
+    saveLayoutPrefs();
+    applyViewportMaximizeState();
+    appendSystem('info', state.viewportMaximized
+      ? '视图：铺满（隐藏右侧面板与底部抽屉，整窗给 3D 视口；点「⤡ 还原」或底部/状态栏标签恢复）'
+      : '视图：标准布局（右侧面板与底部抽屉标签恢复；底部抽屉默认收起，可点标签展开）');
+    renderAll();
+    updateViewportInteraction();
   }
 
   function updateStartCard() {
@@ -1167,7 +1220,7 @@ const SCENE_TABS = ['entities', 'materials', 'settings', 'assets'];
     // Flagship digital-twin scenes are dense: don't cover their HUD with the
     // getting-started card by default (Window menu can still show it).
     const denseSceneHidden = entityCount >= 20 && !state.startCardForced;
-    els.startCard.hidden = state.startCardDismissed || !state.connected || denseSceneHidden;
+    els.startCard.hidden = state.startCardDismissed || !state.connected || denseSceneHidden || state.viewportMaximized;
   }
 
   function syncGizmoToolbar() {
@@ -1311,6 +1364,7 @@ const SCENE_TABS = ['entities', 'materials', 'settings', 'assets'];
     els.gizmoSpaceBtn?.addEventListener('click', toggleGizmoSpace);
     els.gizmoPivotBtn?.addEventListener('click', toggleGizmoPivotMode);
     els.gizmoAabbPivotBtn?.addEventListener('click', toggleGizmoAabbPivotMode);
+    els.viewportMaximizeBtn?.addEventListener('click', () => toggleViewportMaximized());
     els.gizmoSnapToggle?.addEventListener('click', toggleGizmoSnap);
     for (const chip of els.gizmoSnapChips ?? []) {
       chip.addEventListener('click', (event) => {
@@ -4731,6 +4785,8 @@ const SCENE_TABS = ['entities', 'materials', 'settings', 'assets'];
   const CAMERA_SHOT_MAX_DURATION = 20;
   const AUTOSAVE_STORAGE_KEY = 'nx.studio.autosave.v1';
   const SHOT_AUTOSYNC_STORAGE_KEY = 'nx.studio.shots.autosync.v1';
+  const LAYOUT_DRAWER_STORAGE_KEY = 'nx.studio.layout.drawer-collapsed.v1';
+  const LAYOUT_MAX_STORAGE_KEY = 'nx.studio.layout.viewport-max.v1';
   const JOBS_STORAGE_KEY = 'nx.studio.jobs.v1';
   const JOB_ROUTE_KINDS = {
     '/api/apply': 'apply',
@@ -5382,7 +5438,7 @@ const SCENE_TABS = ['entities', 'materials', 'settings', 'assets'];
     if (vg.dragging?.surfaceWanted) {
       const hit = vg.dragging.surfaceHit;
       hint.textContent = hit
-        ? `表面吸附 · ${hit.id} (${hit.point.map((value) => value.toFixed(2)).join(', ')}) · 枢轴贴到命中点 · Esc 取消`
+      ? `表面吸附 · ${hit.id} (${hit.point.map((value) => value.toFixed(3)).join(', ')}) · 枢轴贴到命中点 · Esc 取消`
         : '表面吸附 · 正在拾取光标下的表面… · Esc 取消';
     }
   }
@@ -11656,6 +11712,7 @@ const SCENE_TABS = ['entities', 'materials', 'settings', 'assets'];
 
   function init() {
     loadPrefs();
+    loadLayoutPrefs();
     loadAutoSavePref();
     loadShotAutoSyncPref();
     loadJobsJournal();

@@ -1,5 +1,9 @@
 # P2-36 Report — 历史 / Undo History tab: undo/redo buttons, checkpoints, Jobs timeline
 
+> **Follow-up:** P2-37 adds the large viewport layout (default-collapsed drawer
+> + 铺满 mode); all 34 E2Es pass. See `P2_37_LARGE_VIEWPORT_LAYOUT_REPORT.md`
+> and RFC 0049.
+
 - Date: 2026-12-21
 - Baseline: P2-35 code `9381314` / docs `fcd4761` (Rust 573 / 5 ignored; server
   147; MCP 10; 32 Studio E2Es 476 checks; mock 332; CI run `50759575980` 5/5)
