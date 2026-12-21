@@ -53,6 +53,71 @@ fn primitive_bounds(primitive: Primitive) -> (Vec3, Vec3) {
     }
 }
 
+/// P2-35: world-space AABB per drawable entity (mesh primitive or model asset),
+/// used by the Studio's AABB-centre pivot. Values are rounded to 4 decimals.
+/// AABB is an axis-aligned bound transformed via the 8 corners, matching the
+/// pick / pick-box clipping math. `time_s` supports animated transforms.
+pub fn scene_bounds_json(scene: &Scene, engine_root: &Path, time_s: f32) -> serde_json::Value {
+    let round4 = |value: Vec3| {
+        [
+            (value.x * 10000.0).round() / 10000.0,
+            (value.y * 10000.0).round() / 10000.0,
+            (value.z * 10000.0).round() / 10000.0,
+        ]
+    };
+    let mut items = Vec::new();
+    for (id, entity) in &scene.entities {
+        let local_bounds = if let Some(mesh) = &entity.mesh {
+            Some(("mesh", primitive_bounds(mesh.primitive)))
+        } else if let Some(model) = &entity.model {
+            model_bounds(&model.path, engine_root).map(|value| ("model", value))
+        } else {
+            None
+        };
+        let Some((kind, (local_min, local_max))) = local_bounds else {
+            continue;
+        };
+        let Some(transform) = scene.entity_transform_at(id, time_s) else {
+            continue;
+        };
+        let translation = Vec3::from_array(transform.translation);
+        let rotation = quat_from_euler_deg(transform.rotation_euler_deg);
+        let scale = Vec3::from_array(transform.scale);
+        let mut world_min = Vec3::splat(f32::INFINITY);
+        let mut world_max = Vec3::splat(f32::NEG_INFINITY);
+        for corner in [
+            Vec3::new(local_min.x, local_min.y, local_min.z),
+            Vec3::new(local_min.x, local_min.y, local_max.z),
+            Vec3::new(local_min.x, local_max.y, local_min.z),
+            Vec3::new(local_min.x, local_max.y, local_max.z),
+            Vec3::new(local_max.x, local_min.y, local_min.z),
+            Vec3::new(local_max.x, local_min.y, local_max.z),
+            Vec3::new(local_max.x, local_max.y, local_min.z),
+            Vec3::new(local_max.x, local_max.y, local_max.z),
+        ] {
+            let world = translation + rotation * (scale * corner);
+            world_min = world_min.min(world);
+            world_max = world_max.max(world);
+        }
+        if !world_min.is_finite() || !world_max.is_finite() {
+            continue;
+        }
+        let center = (world_min + world_max) * 0.5;
+        items.push(serde_json::json!({
+            "id": id,
+            "kind": kind,
+            "min": round4(world_min),
+            "max": round4(world_max),
+            "center": round4(center),
+        }));
+    }
+    serde_json::json!({
+        "bounds": items,
+        "count": items.len(),
+        "time_s": time_s,
+    })
+}
+
 fn ray_aabb(origin: Vec3, direction: Vec3, min: Vec3, max: Vec3) -> Option<f32> {
     let mut t_min = f32::NEG_INFINITY;
     let mut t_max = f32::INFINITY;

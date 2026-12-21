@@ -477,6 +477,10 @@ fn route_api(req: &HttpRequest, shared: &Shared) -> Result<HttpResponse, StudioE
             require_method(method, "POST")?;
             handle_pick_box(req, shared)
         }
+        "/api/bounds" => {
+            require_method(method, "GET")?;
+            handle_bounds(shared)
+        }
         "/api/scenes" => {
             require_method(method, "GET")?;
             handle_scenes(shared)
@@ -813,6 +817,21 @@ fn handle_pick(req: &HttpRequest, shared: &Shared) -> Result<HttpResponse, Studi
         )
     };
   let payload = crate::pick::pick_scene_excluding(&scene, pick.x, pick.y, pick.time_s, &engine_root, &pick.exclude);
+    Ok(HttpResponse::json(200, &payload))
+}
+
+/// `GET /api/bounds` (P2-35): world-space AABB min/max/centre for every
+/// drawable entity (mesh primitive or model asset). Read-only; used by the
+/// Studio AABB-centre pivot mode (single = its box centre, multi = union box).
+fn handle_bounds(shared: &Shared) -> Result<HttpResponse, StudioError> {
+    let (scene, engine_root) = {
+        let guard = lock_state(&shared.state);
+        (
+            guard.store.scene().clone(),
+            guard.config.engine_root.clone(),
+        )
+    };
+    let payload = crate::pick::scene_bounds_json(&scene, &engine_root, 0.0);
     Ok(HttpResponse::json(200, &payload))
 }
 

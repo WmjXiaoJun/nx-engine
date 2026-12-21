@@ -135,6 +135,7 @@ const SCENE_TABS = ['entities', 'materials', 'settings', 'assets'];
     gizmoToolButtons: $$('[data-gizmo-tool]'),
     gizmoSpaceBtn: $('#gizmo-space-btn'),
     gizmoPivotBtn: $('#gizmo-pivot-btn'),
+    gizmoAabbPivotBtn: $('#gizmo-aabb-pivot-btn'),
     gizmoSnapToggle: $('#gizmo-snap-toggle'),
     gizmoSnapLabel: $('#gizmo-snap-label'),
     gizmoSnapChips: $$('[data-snap-type]'),
@@ -296,6 +297,10 @@ const SCENE_TABS = ['entities', 'materials', 'settings', 'assets'];
     gizmoTool: 'move',
     gizmoSpace: 'world',
     gizmoPivotMode: 'selection',
+    aabbBounds: {},
+    aabbBoundsRevision: -1,
+    aabbBoundsLoading: false,
+    aabbBoundsError: null,
     gizmoSnap: true,
     gizmoSnapModes: { grid: true, angle: true, scale: true, surface: false },
     lockedEntities: new Set(),
@@ -1190,6 +1195,18 @@ const SCENE_TABS = ['entities', 'materials', 'settings', 'assets'];
       ? '当前：选择中心（未锁定选中实体原点平均）；点击切回主选实体原点'
       : '当前：主选实体原点；点击切到选择中心（多选时绕未锁定选中实体原点平均旋转/缩放）';
   }
+  if (els.gizmoAabbPivotBtn) {
+    const aabb = state.gizmoPivotMode === 'aabb';
+    els.gizmoAabbPivotBtn.textContent = aabb ? '枢轴: AABB' : 'AABB 枢轴';
+    els.gizmoAabbPivotBtn.dataset.pivotMode = aabb ? 'aabb' : 'selection';
+    els.gizmoAabbPivotBtn.classList.toggle('is-on', aabb);
+    els.gizmoAabbPivotBtn.setAttribute('aria-pressed', String(aabb));
+    const pivot = aabb ? selectionAabbPivot(sceneData(), state.sceneSelection.entityId) : null;
+    els.gizmoAabbPivotBtn.dataset.pivotWorld = pivot ? JSON.stringify(pivot) : '';
+    els.gizmoAabbPivotBtn.title = aabb
+      ? `当前：AABB 中心（未锁定选中实体世界 AABB 并集中心${pivot ? ` · [${pivot.map((value) => Number(value).toFixed(2)).join(', ')}]` : ' · 等待 bounds…'}）；点击切回主选实体原点`
+      : '当前：非 AABB 枢轴；点击切到 AABB 中心（单选 = 实体包围盒中心；多选 = 未锁定选中实体 AABB 并集中心）';
+  }
   if (els.gizmoSnapToggle) {
     els.gizmoSnapToggle.textContent = state.gizmoSnap ? '吸附 ON' : '吸附 OFF';
     els.gizmoSnapToggle.setAttribute('aria-pressed', String(state.gizmoSnap));
@@ -1239,6 +1256,20 @@ const SCENE_TABS = ['entities', 'materials', 'settings', 'assets'];
       : '枢轴模式：选择（主选实体原点）');
   }
 
+  function toggleGizmoAabbPivotMode() {
+    if (state.viewportGizmo.dragging) return;
+    state.gizmoPivotMode = state.gizmoPivotMode === 'aabb' ? 'selection' : 'aabb';
+    if (state.gizmoPivotMode === 'aabb') {
+      appendSystem('info', '枢轴模式：AABB 中心（单选 = 实体世界包围盒中心；多选 = 未锁定选中实体 AABB 并集中心；bounds 由 GET /api/bounds 计算）');
+      void loadBoundsQuiet({ force: true });
+    } else {
+      appendSystem('info', '枢轴模式：选择（主选实体原点）');
+    }
+    syncGizmoToolbar();
+    renderEditorChrome();
+    updateViewportInteraction();
+  }
+
   function toggleGizmoSnap() {
     state.gizmoSnap = !state.gizmoSnap;
     savePrefs();
@@ -1276,6 +1307,7 @@ const SCENE_TABS = ['entities', 'materials', 'settings', 'assets'];
     }
     els.gizmoSpaceBtn?.addEventListener('click', toggleGizmoSpace);
     els.gizmoPivotBtn?.addEventListener('click', toggleGizmoPivotMode);
+    els.gizmoAabbPivotBtn?.addEventListener('click', toggleGizmoAabbPivotMode);
     els.gizmoSnapToggle?.addEventListener('click', toggleGizmoSnap);
     for (const chip of els.gizmoSnapChips ?? []) {
       chip.addEventListener('click', (event) => {
@@ -1356,11 +1388,17 @@ const SCENE_TABS = ['entities', 'materials', 'settings', 'assets'];
       const selectedId = state.sceneSelection?.entityId;
       if (selectedId && state.sceneInfo?.scene?.entities?.[selectedId]) {
         const count = selectedEntityIds().length;
+        const aabbPivot = state.gizmoPivotMode === 'aabb' ? selectionAabbPivot(sceneData(), selectedId) : null;
+        const pivotLabel = state.gizmoPivotMode === 'center'
+          ? '中心'
+          : state.gizmoPivotMode === 'aabb'
+            ? `AABB 中心${aabbPivot ? ` [${aabbPivot.map((value) => Number(value).toFixed(2)).join(', ')}]` : ' (等待 bounds…)'}`
+            : selectedId;
         els.viewportSelectionLabel.hidden = false;
         els.viewportSelectionLabel.textContent = count > 1
-          ? (state.gizmoPivotMode === 'center'
-            ? `${count} selected · pivot 中心 (primary ${selectedId})`
-            : `${count} selected · pivot ${selectedId}`)
+          ? (state.gizmoPivotMode === 'selection'
+            ? `${count} selected · pivot ${selectedId}`
+            : `${count} selected · pivot ${pivotLabel} (primary ${selectedId})`)
           : `selected · ${selectedId}`;
       } else {
         els.viewportSelectionLabel.hidden = true;
@@ -4819,9 +4857,9 @@ const SCENE_TABS = ['entities', 'materials', 'settings', 'assets'];
       while (displayRotation.length < 3) displayRotation.push(0);
       while (displayScale.length < 3) displayScale.push(1);
     }
-    if (entity && state.gizmoPivotMode === 'center') {
-      const centrePivot = selectionCentrePivot(scene, id);
-      if (centrePivot) originWorld = centrePivot;
+    if (entity) {
+      const customPivot = gizmoCustomPivot(scene, id);
+      if (customPivot) originWorld = customPivot;
     }
     if (vg.dragging && entity) {
       if (vg.dragging.kind === 'move' || vg.dragging.kind === 'move-plane' || vg.dragging.kind === 'move-view') originWorld = vg.dragging.ghost.slice();
@@ -5292,6 +5330,70 @@ const SCENE_TABS = ['entities', 'materials', 'settings', 'assets'];
     return sum.map((value) => Number((value / count).toFixed(4)));
   }
 
+  function gizmoCustomPivot(scene, primaryId) {
+    if (state.gizmoPivotMode === 'center') return selectionCentrePivot(scene, primaryId);
+    if (state.gizmoPivotMode === 'aabb') return selectionAabbPivot(scene, primaryId);
+    return null;
+  }
+
+  function selectionAabbPivot(scene, primaryId) {
+    if (!scene || !primaryId) return null;
+    const ids = selectedEntityIds().filter((id) => !isEntityLocked(id));
+    if (!ids.includes(primaryId)) ids.push(primaryId);
+    const bounds = state.aabbBounds ?? {};
+    let min = [Infinity, Infinity, Infinity];
+    let max = [-Infinity, -Infinity, -Infinity];
+    let count = 0;
+    for (const id of ids) {
+      const box = bounds[id];
+      if (!box || !Array.isArray(box.min) || !Array.isArray(box.max)) continue;
+      for (let index = 0; index < 3; index += 1) {
+        min[index] = Math.min(min[index], Number(box.min[index]));
+        max[index] = Math.max(max[index], Number(box.max[index]));
+      }
+      count += 1;
+    }
+    if (count === 0 || !min.every(Number.isFinite) || !max.every(Number.isFinite)) return null;
+    return min.map((value, index) => Number(((value + max[index]) / 2).toFixed(4)));
+  }
+
+  async function loadBoundsQuiet({ force = false } = {}) {
+    if (!state.sceneInfo) return;
+    const revision = Number(state.sceneInfo.revision ?? -1);
+    if (revision < 0) return;
+    if (!force && state.aabbBoundsRevision === revision) return;
+    if (state.aabbBoundsLoading) return;
+    state.aabbBoundsLoading = true;
+    try {
+      const payload = await api('GET', '/api/bounds');
+      const map = {};
+      for (const item of Array.isArray(payload?.bounds) ? payload.bounds : []) {
+        if (!isPlainObject(item) || typeof item.id !== 'string') continue;
+        if (!Array.isArray(item.min) || item.min.length !== 3 || !Array.isArray(item.max) || item.max.length !== 3) continue;
+        const min = item.min.slice(0, 3).map(Number);
+        const max = item.max.slice(0, 3).map(Number);
+        if (!min.every(Number.isFinite) || !max.every(Number.isFinite)) continue;
+        map[item.id] = { min, max, kind: typeof item.kind === 'string' ? item.kind : '' };
+      }
+      state.aabbBounds = map;
+      state.aabbBoundsRevision = revision;
+      state.aabbBoundsError = null;
+    } catch (error) {
+      state.aabbBoundsError = error instanceof ApiError ? error.message : String(error?.message || error);
+    } finally {
+      state.aabbBoundsLoading = false;
+      if (state.gizmoPivotMode === 'aabb') {
+        renderAll();
+      }
+    }
+  }
+
+  function maybeRefreshAabbBounds() {
+    if (state.gizmoPivotMode !== 'aabb' || !state.sceneInfo || state.aabbBoundsLoading) return;
+    const revision = Number(state.sceneInfo.revision ?? -1);
+    if (revision >= 0 && state.aabbBoundsRevision !== revision) void loadBoundsQuiet();
+  }
+
   function beginGizmoDrag(handle, event) {
     const scene = sceneData();
     const cam = viewportCamera(scene);
@@ -5342,8 +5444,8 @@ const SCENE_TABS = ['entities', 'materials', 'settings', 'assets'];
       };
     }).filter(Boolean);
     const primary = targets[targets.length - 1];
-    const centrePivot = state.gizmoPivotMode === 'center' ? selectionCentrePivot(scene, primaryId) : null;
-    const origin = centrePivot ?? primary.originT;
+    const customPivot = gizmoCustomPivot(scene, primaryId);
+    const origin = customPivot ?? primary.originT;
     const originRotation = primary.originR;
     const originScale = primary.originS;
     const cameraForward = qRotate(cam.rotation, [0, 0, -1]);
@@ -7557,6 +7659,7 @@ const SCENE_TABS = ['entities', 'materials', 'settings', 'assets'];
     maybeScheduleAutoSave();
     renderDraftBanner();
     writeDraftNow();
+    maybeRefreshAabbBounds();
   }
 
   // ── actions ────────────────────────────────────────────────────────────────

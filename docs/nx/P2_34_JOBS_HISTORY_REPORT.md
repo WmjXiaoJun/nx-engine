@@ -1,5 +1,8 @@
 # P2-34 Report — 作业历史 / Jobs tab: persistent local operation journal
 
+> **Follow-up:** P2-35 adds AABB-centre pivot (`GET /api/bounds` + 枢轴: AABB);
+> all 32 E2Es pass. See `P2_35_AABB_CENTRE_PIVOT_REPORT.md` and RFC 0047.
+
 - Date: 2026-12-21
 - Baseline: P2-33 code `1e478b1` / docs `bf69535` (Rust 573 / 5 ignored; server
   147; MCP 10; 30 Studio E2Es 451 checks; mock 332; CI run `50752700411` 5/5)

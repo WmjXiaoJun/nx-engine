@@ -8,7 +8,7 @@
   NX 已有 SceneStore 事务/图像 diff/Studio/严格 schema 等很好的底座，接下来要补齐 **Agent 接口层、资产浏览器、
   交互式 viewport/sequencer、项目与工作区、质量/性能反馈**。
 
-> **实施状态（2026-12-21，P2-3 → P2-34）**：P0-A `nx-mcp` 已落地（**20 tools**，真实后端
+> **实施状态（2026-12-21，P2-3 → P2-35）**：P0-A `nx-mcp` 已落地（**20 tools**，真实后端
 > smoke 33/33）；P0-B 泵房旗舰已落地并追加 `settings.cinematic`（SSR/SSAO/程序化 IBL/
 > 体积雾/DOF/色散/暗角）、`scene.overlays` 动态 HUD 文字和 `Material.alpha_mode`；
 > P0-C 资产浏览器首版已落地（`/api/assets` + `/api/asset-file` + Studio `资产` 页签，
@@ -138,9 +138,14 @@
 > 统计（total/success/error/last_ms/last_kind）、状态/类型筛选、刷新、清空、最新在前行（rev `r0→r1` / `r1→r0`）；
 > jobs-history E2E **12/12**。**仅客户端持久化作业日志（非服务端后台队列；无排队/取消/重试/进度/服务端历史/导出；
 > 100 条上限按浏览器；ms 为客户端往返；未记录所有变更）。**
+> **P2-35 AABB 中心枢轴**：`GET /api/bounds` 世界 AABB（mesh/model 8 角变换，光源/相机不计；`time_s=0`）；
+> `#gizmo-aabb-pivot-btn`「AABB 枢轴」（独立于选择/中心）；单选=实体包围盒中心，多选=未锁定选中 AABB 并集中心；
+> 进入时拉取 + revision 变化自动刷新；marker/轴/拖拽 origin 用 AABB；覆盖层 `N selected · pivot AABB 中心 [x,y,z] (primary id)`；
+> AABB pivot E2E **13/13**。**保守 AABB（旋转 primitive/sphere 不紧）；无动画 bounds；隐藏实体包含；无盒轮廓/吸附；
+> AABB 模式下每个 revision 额外 GET /api/bounds；旋转并集后包围盒中心会变化。**
 > **仍未做**：真正的实时渲染循环/逐帧 60 fps 视口与帧流式传输
 > （当前 tick 只推进模拟/遥测，不逐帧出图；编辑器视口仍是 PNG）、套索/替换式框选、层级/父子、
-> 移动中心环、vertex/edge 吸附与法线对齐（当前 SURFACE 为 AABB 命中、枢轴贴点无 resting offset）、
+> 移动中心环、vertex/edge 吸附与法线对齐（当前 SURFACE 为 AABB 命中、枢轴贴点无 resting offset）、AABB 盒角/面吸附与轮廓、动画 bounds、
 > 环的真实几何遮挡（当前仅深度淡化，暗半仍可拖）、实例化/层级复制（Alt 点击复制已有独立副本）、
 > 实时相机预览/滚轮逐事件重渲染延迟、光标枢轴/碰撞/俯仰限制/正交相机/聚焦全部、
 > 圆环远半遮挡、分项吸附值菜单（当前 Shift+点击循环）、
@@ -179,7 +184,8 @@
 > `docs/nx/P2_31_OUTPUT_LOG_EXPORT_REPORT.md`、
 > `docs/nx/P2_32_PROFILER_TAB_REPORT.md`、
 > `docs/nx/P2_33_CAMERA_SHOT_AUTOSYNC_REPORT.md`、
-> `docs/nx/P2_34_JOBS_HISTORY_REPORT.md`、RFC 0015–0046。
+> `docs/nx/P2_34_JOBS_HISTORY_REPORT.md`、
+> `docs/nx/P2_35_AABB_CENTRE_PIVOT_REPORT.md`、RFC 0015–0047。
 
 ## 1. 资料来源与阅读范围
 
