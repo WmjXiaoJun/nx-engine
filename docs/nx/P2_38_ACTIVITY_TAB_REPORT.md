@@ -1,5 +1,9 @@
 # P2-38 Report — 活动 / Activity tab: session prompt/assistant/system feed
 
+> **Follow-up:** P2-39 adds the 内容库 / Content tab (scenes/projects/assets
+> read-only library); all 36 E2Es pass. See `P2_39_CONTENT_LIBRARY_REPORT.md`
+> and RFC 0051.
+
 - Date: 2026-12-21
 - Baseline: P2-37 code `b657761` / docs `3e5d421` (Rust 573 / 5 ignored; server
   147; MCP 10; 34 Studio E2Es 502 checks; mock 332; CI run `50773014963` 5/5)

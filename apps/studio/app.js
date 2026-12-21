@@ -91,6 +91,8 @@ const SCENE_TABS = ['entities', 'materials', 'settings', 'assets'];
     historyMeta: $('#history-meta'),
     activityBody: $('#activity-body'),
     activityMeta: $('#activity-meta'),
+    contentBody: $('#content-body'),
+    contentMeta: $('#content-meta'),
     prefsModal: $('#prefs-modal'),
     prefsModalClose: $('#prefs-modal-close'),
     prefsError: $('#prefs-error'),
@@ -242,6 +244,16 @@ const SCENE_TABS = ['entities', 'materials', 'settings', 'assets'];
     activity: [],
     activityFilter: 'all',
     activitySeq: 0,
+    contentTab: 'scenes',
+    contentQuery: '',
+    contentAssetKind: 'all',
+    contentScenes: [],
+    contentProjects: [],
+    contentAssets: [],
+    contentAttempted: false,
+    contentLoading: false,
+    contentError: null,
+    contentLoaded: false,
     keymap: { move: 'w', rotate: 'e', scale: 'r', select: 'q', space: 'x', frame: 'f' },
     sequencer: { clipId: null, trackIndex: 0, keyIndex: null },
     shotPlayback: null,
@@ -1157,7 +1169,7 @@ const SCENE_TABS = ['entities', 'materials', 'settings', 'assets'];
   }
 
   function setDrawerTab(tab, { expand = true } = {}) {
-    if (!['prompt', 'review', 'status', 'sequencer', 'logs', 'jobs', 'history', 'activity', 'profiler'].includes(tab)) return;
+    if (!['prompt', 'review', 'status', 'sequencer', 'logs', 'jobs', 'history', 'activity', 'content', 'profiler'].includes(tab)) return;
     if (expand && state.viewportMaximized) {
       state.viewportMaximized = false;
       applyViewportMaximizeState();
@@ -1171,6 +1183,7 @@ const SCENE_TABS = ['entities', 'materials', 'settings', 'assets'];
     if (tab === 'jobs') renderJobs();
     if (tab === 'history') renderHistory();
     if (tab === 'activity') renderActivity();
+    if (tab === 'content') renderContent();
     if (tab === 'profiler') renderProfiler();
   }
 
@@ -4618,6 +4631,243 @@ const SCENE_TABS = ['entities', 'materials', 'settings', 'assets'];
     body.append(list);
   }
 
+  // ── P2-39 Content Library: read-only scenes / projects / assets ──────────
+
+  async function loadContent(force = false) {
+    if (state.contentLoading) return;
+    if (!force && state.contentLoaded) return;
+    state.contentLoading = true;
+    state.contentAttempted = true;
+    state.contentError = null;
+    state.contentLoaded = false;
+    if (state.drawerTab === 'content') renderContent();
+    try {
+      const [scenesPayload, projectsPayload, assetsPayload] = await Promise.all([
+        api('GET', '/api/scenes'),
+        api('GET', '/api/projects'),
+        api('GET', '/api/assets'),
+      ]);
+      state.contentScenes = Array.isArray(scenesPayload?.scenes) ? scenesPayload.scenes : [];
+      state.contentProjects = Array.isArray(projectsPayload?.projects) ? projectsPayload.projects : [];
+      state.contentAssets = Array.isArray(assetsPayload?.assets) ? assetsPayload.assets : [];
+      state.contentLoaded = true;
+    } catch (error) {
+      state.contentError = error instanceof ApiError ? error.message : String(error?.message || error);
+    } finally {
+      state.contentLoading = false;
+      if (state.drawerTab === 'content') renderContent();
+    }
+  }
+
+  function renderContent() {
+    const body = els.contentBody;
+    if (!body) return;
+    const tabDefs = [['scenes', '场景'], ['projects', '项目'], ['assets', '资产']];
+    const tab = tabDefs.some(([value]) => value === state.contentTab) ? state.contentTab : 'scenes';
+    const totals = {
+      scenes: state.contentScenes.length,
+      projects: state.contentProjects.length,
+      assets: state.contentAssets.length,
+    };
+    if (els.contentMeta) {
+      els.contentMeta.textContent = state.contentLoaded
+        ? `场景 ${totals.scenes} · 项目 ${totals.projects} · 资产 ${totals.assets}`
+        : (state.contentLoading ? '读取中…' : '—');
+    }
+    if (!state.contentLoaded) {
+      body.replaceChildren();
+      if (state.contentLoading || !state.contentAttempted) {
+        body.append(el('p', { class: 'scene-hint', id: 'content-loading', text: '正在读取 /api/scenes · /api/projects · /api/assets…' }));
+        if (!state.contentLoading && !state.contentAttempted) void loadContent();
+      } else {
+        body.append(el('p', { class: 'scene-hint warn', id: 'content-error', text: `内容库不可用：${state.contentError ?? '未知错误'}` }));
+        body.append(el('button', { type: 'button', class: 'btn btn-sm', id: 'content-retry', onclick: () => void loadContent(true) }, '重试读取'));
+      }
+      return;
+    }
+    body.replaceChildren();
+    const stat = (name, label, value) => el(
+      'div',
+      { class: 'log-stat content-stat', 'data-content-stat': name, 'data-value': String(value) },
+      el('span', { class: 'log-stat-label mono', text: label }),
+      el('strong', { class: 'log-stat-value', text: String(value) }),
+    );
+    body.append(el(
+      'div',
+      { class: 'content-summary', id: 'content-summary' },
+      el(
+        'div',
+        { class: 'log-stats content-stats' },
+        stat('scenes', '内置场景', totals.scenes),
+        stat('projects', '保存项目', totals.projects),
+        stat('assets', '资产', totals.assets),
+        stat('revision', '当前 revision', Number(state.sceneInfo?.revision ?? state.server?.revision ?? 0)),
+      ),
+      el('p', {
+        class: 'field-note',
+        text: '内容库为只读浏览（GET /api/scenes · /api/projects · /api/assets）：场景可「加载场景」、项目可「打开项目」（都会开启新会话并刷新页面）；资产只显示元数据，不读取模型/图片、不上传、不导入、不编辑/删除。不是 Talos 的共享库 / 云 cache / 缩略图浏览。',
+      }),
+    ));
+    const tabs = el('div', { class: 'content-tabs', role: 'tablist', 'aria-label': '内容库类型' });
+    for (const [value, label] of tabDefs) {
+      const button = el('button', {
+        type: 'button', role: 'tab', class: `content-tab${tab === value ? ' is-on' : ''}`,
+        'data-content-tab': value, 'aria-selected': String(tab === value),
+      }, `${label} ${totals[value]}`);
+      button.addEventListener('click', () => {
+        state.contentTab = value;
+        state.contentQuery = '';
+        renderContent();
+      });
+      tabs.append(button);
+    }
+    const searchInput = el('input', {
+      type: 'search', id: 'content-search', placeholder: '搜索标题 / 文件名 / 路径…',
+      'aria-label': '搜索内容库', autocomplete: 'off', spellcheck: 'false',
+    });
+    searchInput.value = String(state.contentQuery ?? '');
+    searchInput.addEventListener('input', () => {
+      state.contentQuery = searchInput.value;
+      renderContent();
+      const next = document.querySelector('#content-search');
+      if (next) {
+        next.focus();
+        try { next.setSelectionRange(next.value.length, next.value.length); } catch {}
+      }
+    });
+    const toolbar = el('div', { class: 'log-filters content-toolbar' }, tabs, searchInput);
+    if (tab === 'assets') {
+      const kinds = Array.from(new Set(state.contentAssets.map((item) => String(item.kind ?? 'other')))).sort();
+      if (state.contentAssetKind !== 'all' && !kinds.includes(state.contentAssetKind)) state.contentAssetKind = 'all';
+      const kindSelect = el('select', { id: 'content-kind', 'aria-label': '资产类型' });
+      kindSelect.append(el('option', { value: 'all', text: '全部类型' }));
+      for (const kind of kinds) kindSelect.append(el('option', { value: kind, text: kind }));
+      kindSelect.value = state.contentAssetKind;
+      kindSelect.addEventListener('change', () => {
+        state.contentAssetKind = kindSelect.value;
+        renderContent();
+      });
+      toolbar.append(kindSelect);
+    }
+    toolbar.append(
+      el('button', {
+        type: 'button', class: 'btn btn-sm btn-ghost', id: 'content-refresh',
+        title: '重新读取 /api/scenes、/api/projects、/api/assets',
+        disabled: state.contentLoading,
+        onclick: () => void loadContent(true),
+      }, '↻ 刷新'),
+      el('span', { class: 'log-count mono', id: 'content-count' }),
+    );
+    body.append(toolbar);
+    const query = String(state.contentQuery ?? '').trim().toLowerCase();
+    const includes = (values) => values.some((value) => String(value ?? '').toLowerCase().includes(query));
+    let allItems = [];
+    let filtered = [];
+    if (tab === 'scenes') {
+      allItems = state.contentScenes;
+      filtered = allItems.filter((item) => !query || includes([item.title, item.file, item.path]));
+    } else if (tab === 'projects') {
+      allItems = state.contentProjects;
+      filtered = allItems.filter((item) => !query || includes([item.name, item.title, item.file, item.path]));
+    } else {
+      allItems = state.contentAssets;
+      filtered = allItems.filter((item) => (state.contentAssetKind === 'all' || String(item.kind ?? 'other') === state.contentAssetKind)
+        && (!query || includes([item.file_name, item.path, item.kind])));
+    }
+    const limit = tab === 'assets' ? 100 : 500;
+    const shown = filtered.slice(0, limit);
+    const countEl = body.querySelector('#content-count');
+    if (countEl) countEl.textContent = `显示 ${shown.length} / 匹配 ${filtered.length} / 共 ${allItems.length}`;
+    if (shown.length === 0) {
+      body.append(el('p', {
+        class: 'field-note', id: 'content-empty',
+        text: filtered.length === 0 && allItems.length > 0
+          ? '没有匹配的内容；清空搜索或切换类型后再试。'
+          : (tab === 'projects' ? '还没有保存的项目。可在顶部「项目…」或「另存为项目」创建，然后回到这里打开。' : '暂无内容。'),
+      }));
+      return;
+    }
+    const list = el('div', { class: 'content-list', id: 'content-list' });
+    const kb = (bytes) => `${(Number(bytes || 0) / 1024).toFixed(1)} KB`;
+    if (tab === 'scenes') {
+      const currentFile = String(state.server?.scene_summary?.id ?? '').split('/').pop();
+      for (const item of shown) {
+        const isCurrent = item.file === currentFile;
+        list.append(el(
+          'div',
+          {
+            class: `content-item${isCurrent ? ' is-current' : ''}`,
+            'data-content-kind': 'scene', 'data-content-path': item.path,
+            'data-content-title': item.title,
+          },
+          el(
+            'div',
+            { class: 'content-item-main' },
+            el('strong', { class: 'content-item-title' }, item.title, isCurrent ? el('span', { class: 'content-current-badge mono', text: '当前' }) : null),
+            el('span', { class: 'content-item-meta mono', text: `${item.file} · ${item.entities} entities · ${item.materials} materials · ${kb(item.bytes)}` }),
+          ),
+          el('button', {
+            type: 'button', class: 'btn btn-xs btn-ghost content-action', 'data-content-action': 'open-scene',
+            disabled: Boolean(state.sceneOpening),
+            title: `加载场景 ${item.title}（新会话，revision 0）`,
+            onclick: (event) => void openBuiltinScene(item.path, event.currentTarget),
+          }, isCurrent ? '重新加载' : '加载场景'),
+        ));
+      }
+    } else if (tab === 'projects') {
+      const currentId = String(state.server?.scene_summary?.id ?? '');
+      for (const item of shown) {
+        const isCurrent = currentId === item.path || currentId === `projects/${item.file}` || currentId === `projects/${item.name}.json`;
+        list.append(el(
+          'div',
+          {
+            class: `content-item${isCurrent ? ' is-current' : ''}`,
+            'data-content-kind': 'project', 'data-content-path': item.path, 'data-content-title': item.name,
+          },
+          el(
+            'div',
+            { class: 'content-item-main' },
+            el('strong', { class: 'content-item-title' }, item.name, isCurrent ? el('span', { class: 'content-current-badge mono', text: '当前' }) : null),
+            el('span', { class: 'content-item-meta mono', text: `${item.title ?? ''} · projects/${item.file} · ${item.entities} entities · ${item.materials} materials · ${kb(item.bytes)}` }),
+          ),
+          el('button', {
+            type: 'button', class: 'btn btn-xs btn-ghost content-action', 'data-content-action': 'open-project',
+            disabled: Boolean(state.sceneOpening),
+            title: `打开项目 ${item.name}（新会话，revision 0）`,
+            onclick: (event) => void openSavedProject(item.name, event.currentTarget),
+          }, '打开项目'),
+        ));
+      }
+    } else {
+      for (const item of shown) {
+        const details = [item.kind ?? 'other', item.is_nx ? 'NX' : 'built-in', kb(item.bytes)];
+        if (Number.isFinite(Number(item.meshes))) details.push(`${item.meshes} meshes`);
+        if (Number.isFinite(Number(item.nodes))) details.push(`${item.nodes} nodes`);
+        if (Number.isFinite(Number(item.materials))) details.push(`${item.materials} materials`);
+        list.append(el(
+          'div',
+          {
+            class: 'content-item content-asset',
+            'data-content-kind': 'asset', 'data-content-path': item.path, 'data-asset-kind': String(item.kind ?? 'other'),
+            'data-content-title': item.file_name ?? item.path,
+          },
+          el(
+            'div',
+            { class: 'content-item-main' },
+            el('strong', { class: 'content-item-title', text: item.file_name ?? item.path }),
+            el('span', { class: 'content-item-meta mono', text: details.join(' · ') }),
+            el('span', { class: 'content-item-path mono', text: item.path }),
+          ),
+          el('span', { class: 'content-item-badge mono', text: '只读' }),
+        ));
+      }
+    }
+    body.append(list);
+    if (tab === 'assets' && filtered.length > shown.length) {
+      body.append(el('p', { class: 'field-note', id: 'content-limit-note', text: `仅显示前 ${shown.length} 条（匹配 ${filtered.length} 条）；输入搜索或选择类型可缩小范围。` }));
+    }
+  }
+
   function bindMenus() {
     for (const button of els.menuButtons) {
       button.addEventListener('click', (event) => {
@@ -7965,6 +8215,7 @@ const SCENE_TABS = ['entities', 'materials', 'settings', 'assets'];
   if (state.drawerTab === 'jobs') renderJobs();
   if (state.drawerTab === 'history') renderHistory();
   if (state.drawerTab === 'activity') renderActivity();
+  if (state.drawerTab === 'content') renderContent();
   if (state.drawerTab === 'profiler') renderProfiler();
   syncComposer();
     renderActions();
