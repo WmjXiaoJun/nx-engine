@@ -85,6 +85,8 @@ const SCENE_TABS = ['entities', 'materials', 'settings', 'assets'];
     draftRestoreBtn: $('#draft-restore-btn'),
     draftDiscardBtn: $('#draft-discard-btn'),
     profilerBody: $('#profiler-body'),
+    jobsBody: $('#jobs-body'),
+    jobsMeta: $('#jobs-meta'),
     prefsModal: $('#prefs-modal'),
     prefsModalClose: $('#prefs-modal-close'),
     prefsError: $('#prefs-error'),
@@ -225,6 +227,11 @@ const SCENE_TABS = ['entities', 'materials', 'settings', 'assets'];
     perfTotalCount: 0,
     perfRenderTimer: null,
     perfSessionStart: Date.now(),
+    jobs: [],
+    jobsFilterStatus: 'all',
+    jobsFilterKind: 'all',
+    jobsRenderTimer: null,
+    jobSeq: 0,
     keymap: { move: 'w', rotate: 'e', scale: 'r', select: 'q', space: 'x', frame: 'f' },
     sequencer: { clipId: null, trackIndex: 0, keyIndex: null },
     shotPlayback: null,
@@ -427,6 +434,7 @@ const SCENE_TABS = ['entities', 'materials', 'settings', 'assets'];
   async function api(method, url, body) {
     const perfStarted = performance.now();
     let perfOk = false;
+    const jobRevisionBefore = Number(state.sceneInfo?.revision ?? state.server?.revision ?? 0);
     try {
     let response;
     try {
@@ -475,7 +483,10 @@ const SCENE_TABS = ['entities', 'materials', 'settings', 'assets'];
     return payload;
     } finally {
       // P2-32 Profiler: every API round-trip is sampled (capped ring buffer).
-      recordApiTiming(method, url, performance.now() - perfStarted, perfOk);
+      const perfElapsed = performance.now() - perfStarted;
+      recordApiTiming(method, url, perfElapsed, perfOk);
+      // P2-34: mutation calls also become a persistent local Jobs-history entry.
+      try { recordJobFromApi(method, url, body, perfElapsed, perfOk, jobRevisionBefore); } catch {}
     }
   }
 
@@ -1127,12 +1138,13 @@ const SCENE_TABS = ['entities', 'materials', 'settings', 'assets'];
   }
 
   function setDrawerTab(tab, { expand = true } = {}) {
-    if (!['prompt', 'review', 'status', 'sequencer', 'logs', 'profiler'].includes(tab)) return;
+    if (!['prompt', 'review', 'status', 'sequencer', 'logs', 'jobs', 'profiler'].includes(tab)) return;
     state.drawerTab = tab;
     if (expand) state.drawerCollapsed = false;
     applyDrawerState();
     if (tab === 'sequencer') renderSequencer();
     if (tab === 'logs') renderLogs();
+    if (tab === 'jobs') renderJobs();
     if (tab === 'profiler') renderProfiler();
   }
 
@@ -4075,6 +4087,189 @@ const SCENE_TABS = ['entities', 'materials', 'settings', 'assets'];
     }
   }
 
+  // ── P2-34 Jobs history: persistent client-side operation journal ───────────
+
+  function loadJobsJournal() {
+    try {
+      const raw = JSON.parse(window.localStorage?.getItem(JOBS_STORAGE_KEY) || 'null');
+      const list = Array.isArray(raw?.jobs) ? raw.jobs : [];
+      state.jobs = list
+        .filter((job) => job && typeof job.id === 'string' && typeof job.kind === 'string' && (job.status === 'success' || job.status === 'error'))
+        .slice(0, 100);
+    } catch {
+      state.jobs = [];
+    }
+  }
+
+  function saveJobsJournal() {
+    try {
+      window.localStorage?.setItem(JOBS_STORAGE_KEY, JSON.stringify({ version: 1, jobs: state.jobs.slice(0, 100) }));
+    } catch {}
+  }
+
+  function recordJob(job) {
+    const entry = {
+      id: `job-${Date.now().toString(36)}-${++state.jobSeq}`,
+      at: Date.now(),
+      kind: String(job.kind ?? 'apply'),
+      route: String(job.route ?? ''),
+      method: String(job.method ?? 'POST'),
+      status: job.status === 'error' ? 'error' : 'success',
+      ms: Math.max(0, Math.round(Number(job.ms || 0) * 100) / 100),
+      detail: String(job.detail ?? ''),
+      revision_before: Number(job.revision_before ?? 0),
+      revision_after: Number(job.revision_after ?? job.revision_before ?? 0),
+    };
+    state.jobs.unshift(entry);
+    if (state.jobs.length > 100) state.jobs.length = 100;
+    saveJobsJournal();
+    if (state.drawerTab === 'jobs' && state.jobsRenderTimer === null) {
+      state.jobsRenderTimer = setTimeout(() => {
+        state.jobsRenderTimer = null;
+        if (state.drawerTab === 'jobs') renderJobs();
+      }, 150);
+    }
+  }
+
+  function recordJobFromApi(method, url, body, ms, ok, revisionBefore) {
+    const route = String(url ?? '').split('?')[0];
+    const kind = JOB_ROUTE_KINDS[route];
+    if (!kind) return;
+    const before = Number(revisionBefore ?? 0);
+    let detail = '';
+    if (kind === 'apply' && Array.isArray(body?.ops)) detail = `${body.ops.length} 个操作`;
+    else if (kind === 'checkpoint' && body?.label) detail = String(body.label);
+    else if (kind === 'restore' && body?.id) detail = String(body.id);
+    else if (kind === 'save-project' && body?.name) detail = `projects/${body.name}.json`;
+    const after = ok && ['apply', 'undo', 'redo', 'restore'].includes(kind)
+      ? (kind === 'undo' ? Math.max(0, before - 1) : before + 1)
+      : before;
+    recordJob({
+      kind,
+      route,
+      method: String(method ?? 'POST').toUpperCase(),
+      status: ok ? 'success' : 'error',
+      ms,
+      detail,
+      revision_before: before,
+      revision_after: after,
+    });
+  }
+
+  function filteredJobs() {
+    const status = String(state.jobsFilterStatus ?? 'all');
+    const kind = String(state.jobsFilterKind ?? 'all');
+    const list = state.jobs.filter((job) => {
+      if (status !== 'all' && job.status !== status) return false;
+      if (kind !== 'all' && job.kind !== kind) return false;
+      return true;
+    });
+    return { all: state.jobs, list };
+  }
+
+  function clearJobsHistory() {
+    state.jobs = [];
+    saveJobsJournal();
+    appendSystem('info', '已清空作业历史（本机 localStorage；服务端 metrics 不清零）。');
+    renderJobs();
+  }
+
+  function renderJobs() {
+    const body = els.jobsBody;
+    if (!body) return;
+    const jobs = state.jobs;
+    const { list } = filteredJobs();
+    const success = jobs.filter((job) => job.status === 'success').length;
+    const errors = jobs.filter((job) => job.status === 'error').length;
+    const latest = jobs[0] ?? null;
+    if (els.jobsMeta) els.jobsMeta.textContent = `${jobs.length} 条 · 成功 ${success} · 失败 ${errors}`;
+    body.replaceChildren();
+    const stat = (name, label, value, note = '') => el(
+      'div',
+      { class: 'log-stat job-stat', 'data-job-stat': name, 'data-value': String(value), title: note },
+      el('span', { class: 'log-stat-label mono', text: label }),
+      el('strong', { class: 'log-stat-value', text: String(value) }),
+    );
+    body.append(el(
+      'div',
+      { class: 'jobs-summary', id: 'jobs-summary' },
+      el(
+        'div',
+        { class: 'log-stats jobs-stats' },
+        stat('total', '作业总数', jobs.length, '本机持久化的操作作业记录（最多 100 条）'),
+        stat('success', '成功', success),
+        stat('error', '失败', errors),
+        stat('last_ms', '最近耗时', latest ? `${Math.round(Number(latest.ms))} ms` : '—', latest ? `${latest.kind} · ${latest.route}` : '还没有作业'),
+        stat('last_kind', '最近作业', latest ? (JOB_KIND_LABELS[latest.kind] ?? latest.kind) : '—', latest?.route ?? ''),
+      ),
+      el('p', {
+        class: 'field-note',
+        text: '作业历史 = 本机 localStorage 持久化的客户端操作作业日志（apply / undo / redo / restore / checkpoint / save-project；最多 100 条，刷新后保留）。不是服务端后台任务队列：无排队 / 取消 / 重试 / 进度；服务端 metrics 仍在「输出 / 作业」页。',
+      }),
+    ));
+    const statusSelect = el('select', { id: 'jobs-status-filter', 'aria-label': '作业状态筛选' });
+    for (const [value, label] of [['all', '全部状态'], ['success', '成功'], ['error', '失败']]) statusSelect.append(el('option', { value, text: label }));
+    statusSelect.value = String(state.jobsFilterStatus ?? 'all');
+    statusSelect.addEventListener('change', () => { state.jobsFilterStatus = statusSelect.value; renderJobs(); });
+    const kindSelect = el('select', { id: 'jobs-kind-filter', 'aria-label': '作业类型筛选' });
+    kindSelect.append(el('option', { value: 'all', text: '全部类型' }));
+    for (const [value, label] of Object.entries(JOB_KIND_LABELS)) kindSelect.append(el('option', { value, text: `${label} (${value})` }));
+    kindSelect.value = String(state.jobsFilterKind ?? 'all');
+    kindSelect.addEventListener('change', () => { state.jobsFilterKind = kindSelect.value; renderJobs(); });
+    body.append(el(
+      'div',
+      { class: 'log-filters jobs-toolbar' },
+      statusSelect,
+      kindSelect,
+      el('button', {
+        type: 'button', class: 'btn btn-sm btn-ghost', id: 'jobs-refresh',
+        title: '仅重新渲染作业历史（不发送请求）',
+        onclick: () => renderJobs(),
+      }, '↻ 刷新'),
+      el('button', {
+        type: 'button', class: 'btn btn-sm btn-ghost', id: 'jobs-clear',
+        title: '清空本机持久化的作业历史（服务端 metrics 不清零）',
+        onclick: () => clearJobsHistory(),
+      }, '清空作业历史'),
+      el('span', { class: 'log-count mono', id: 'jobs-count', text: `显示 ${list.length} / 共 ${jobs.length} 条` }),
+    ));
+    if (list.length === 0) {
+      body.append(el('p', {
+        class: 'field-note', id: 'jobs-empty',
+        text: jobs.length === 0
+          ? '暂无作业记录。执行 apply / undo / redo / restore / checkpoint / save-project 后会自动记录，并保存在本机 localStorage。'
+          : '没有匹配当前筛选的作业。',
+      }));
+      return;
+    }
+    const listNode = el('div', { class: 'jobs-list', id: 'jobs-list' });
+    for (const job of list) {
+      const kindLabel = JOB_KIND_LABELS[job.kind] ?? job.kind;
+      const rev = job.revision_before === job.revision_after
+        ? `r${job.revision_before}`
+        : `r${job.revision_before}→r${job.revision_after}`;
+      listNode.append(el(
+        'div',
+        {
+          class: `job-row is-${job.status}`,
+          'data-job-id': job.id,
+          'data-kind': job.kind,
+          'data-status': job.status,
+          'data-ms': String(job.ms),
+          'data-revision': `${job.revision_before}->${job.revision_after}`,
+          title: `${job.method} ${job.route} · ${new Date(job.at).toLocaleString('zh-CN', { hour12: false })}`,
+        },
+        el('span', { class: 'job-time mono', text: new Date(job.at).toLocaleTimeString('zh-CN', { hour12: false }) }),
+        el('span', { class: `job-kind mono is-${job.kind}`, text: `${kindLabel} · ${job.kind}` }),
+        el('span', { class: `job-status mono is-${job.status}`, text: job.status === 'success' ? '成功' : '失败' }),
+        el('span', { class: 'job-ms mono', text: `${Math.round(Number(job.ms))} ms` }),
+        el('span', { class: 'job-rev mono', text: rev }),
+        el('span', { class: 'job-detail', text: job.detail || job.route }),
+      ));
+    }
+    body.append(listNode);
+  }
+
   function bindMenus() {
     for (const button of els.menuButtons) {
       button.addEventListener('click', (event) => {
@@ -4369,6 +4564,23 @@ const SCENE_TABS = ['entities', 'materials', 'settings', 'assets'];
   const CAMERA_SHOT_MAX_DURATION = 20;
   const AUTOSAVE_STORAGE_KEY = 'nx.studio.autosave.v1';
   const SHOT_AUTOSYNC_STORAGE_KEY = 'nx.studio.shots.autosync.v1';
+  const JOBS_STORAGE_KEY = 'nx.studio.jobs.v1';
+  const JOB_ROUTE_KINDS = {
+    '/api/apply': 'apply',
+    '/api/undo': 'undo',
+    '/api/redo': 'redo',
+    '/api/restore': 'restore',
+    '/api/checkpoint': 'checkpoint',
+    '/api/save-project': 'save-project',
+  };
+  const JOB_KIND_LABELS = {
+    apply: '应用编辑',
+    undo: '撤销',
+    redo: '重做',
+    restore: '恢复检查点',
+    checkpoint: '创建检查点',
+    'save-project': '保存项目',
+  };
   const DRAFT_STORAGE_KEY = 'nx.studio.draft.v1';
   const DEFAULT_KEYMAP = Object.freeze({ move: 'w', rotate: 'e', scale: 'r', select: 'q', space: 'x', frame: 'f' });
   const KEYMAP_ACTIONS = [
@@ -7336,6 +7548,7 @@ const SCENE_TABS = ['entities', 'materials', 'settings', 'assets'];
   renderStatus();
   renderSequencer();
   renderLogs();
+  if (state.drawerTab === 'jobs') renderJobs();
   if (state.drawerTab === 'profiler') renderProfiler();
   syncComposer();
     renderActions();
@@ -11212,6 +11425,7 @@ const SCENE_TABS = ['entities', 'materials', 'settings', 'assets'];
     loadPrefs();
     loadAutoSavePref();
     loadShotAutoSyncPref();
+    loadJobsJournal();
     if (!els.app) return;
     els.sendIcon.innerHTML = ICONS.send;
     bindEvents();

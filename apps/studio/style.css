@@ -6679,3 +6679,47 @@ body.modal-open {
 .shot-autosync-label input {
   margin: 0;
 }
+
+.jobs-body {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 8px 10px 12px;
+  overflow: auto;
+  min-height: 0;
+}
+.jobs-body .log-stats {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(128px, 1fr));
+  gap: 6px;
+}
+.jobs-list {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  font-size: 11px;
+}
+.job-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  padding: 4px 8px;
+  border-radius: 3px;
+  border-left: 2px solid #365c42;
+  background: #18212b;
+}
+.job-row.is-error {
+  border-left-color: #a34a4a;
+  background: #2a1b1b;
+  color: #ffb4b4;
+}
+.job-kind.is-apply { color: #8fd19e; }
+.job-kind.is-undo, .job-kind.is-redo { color: #8cb9ff; }
+.job-kind.is-restore, .job-kind.is-checkpoint { color: #ffcc80; }
+.job-kind.is-save-project { color: #c7b4ff; }
+.job-status.is-success { color: #8fd19e; }
+.job-status.is-error { color: #ffb4b4; }
+.job-time { color: #8aa0b8; }
+.job-rev { color: #9fd3ff; }
+.job-detail { color: #b8c8d8; flex: 1 1 160px; min-width: 0; }

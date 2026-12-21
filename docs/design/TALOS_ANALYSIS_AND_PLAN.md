@@ -8,7 +8,7 @@
   NX 已有 SceneStore 事务/图像 diff/Studio/严格 schema 等很好的底座，接下来要补齐 **Agent 接口层、资产浏览器、
   交互式 viewport/sequencer、项目与工作区、质量/性能反馈**。
 
-> **实施状态（2026-12-21，P2-3 → P2-33）**：P0-A `nx-mcp` 已落地（**20 tools**，真实后端
+> **实施状态（2026-12-21，P2-3 → P2-34）**：P0-A `nx-mcp` 已落地（**20 tools**，真实后端
 > smoke 33/33）；P0-B 泵房旗舰已落地并追加 `settings.cinematic`（SSR/SSAO/程序化 IBL/
 > 体积雾/DOF/色散/暗角）、`scene.overlays` 动态 HUD 文字和 `Material.alpha_mode`；
 > P0-C 资产浏览器首版已落地（`/api/assets` + `/api/asset-file` + Studio `资产` 页签，
@@ -133,6 +133,11 @@
 > 变更 150ms 防抖 → 一次 `set shots` apply（+1 rev/可 undo；日志 `已自动同步 N 个镜头…`）；开启时同步待写差异；删空自动写
 > `[]` 清空场景 shots。shot-autosync E2E **13/13**。**可选、单向 local→scene；无冲突合并；对 shots apply 的 undo 不回写本地
 > （显示不一致）；失败无后台重试；按位置的差异计数；开关按浏览器。**
+> **P2-34 作业历史 / Jobs 标签**（参考 Talos 截图）：`localStorage['nx.studio.jobs.v1']` 客户端操作作业日志（≤100 条）；
+> `api()` finally 对 apply/undo/redo/restore/checkpoint/save-project 记录 `{kind,status,ms,detail,revision_before/after}`；
+> 统计（total/success/error/last_ms/last_kind）、状态/类型筛选、刷新、清空、最新在前行（rev `r0→r1` / `r1→r0`）；
+> jobs-history E2E **12/12**。**仅客户端持久化作业日志（非服务端后台队列；无排队/取消/重试/进度/服务端历史/导出；
+> 100 条上限按浏览器；ms 为客户端往返；未记录所有变更）。**
 > **仍未做**：真正的实时渲染循环/逐帧 60 fps 视口与帧流式传输
 > （当前 tick 只推进模拟/遥测，不逐帧出图；编辑器视口仍是 PNG）、套索/替换式框选、层级/父子、
 > 移动中心环、vertex/edge 吸附与法线对齐（当前 SURFACE 为 AABB 命中、枢轴贴点无 resting offset）、
@@ -140,7 +145,7 @@
 > 实时相机预览/滚轮逐事件重渲染延迟、光标枢轴/碰撞/俯仰限制/正交相机/聚焦全部、
 > 圆环远半遮挡、分项吸附值菜单（当前 Shift+点击循环）、
 > 锁定持久化/删除保护、子网格拾取、多槽/跨设备草稿恢复与合并/项目资产、
-> 相机镜头双向同步/冲突合并/跨淡/缓动/剪辑/循环/暂停/seek、镜头管理 undo/多选/拖拽排序、Profiler 主线程/GPU/帧级与导出、Jobs 持久队列/日志清理/流式、片段管理/F 曲线/拖拽关键帧/实时动画求值、
+> 相机镜头双向同步/冲突合并/跨淡/缓动/剪辑/循环/暂停/seek、镜头管理 undo/多选/拖拽排序、Profiler 主线程/GPU/帧级与导出、服务端 Jobs 后台队列/调度/取消/进度/日志清理/流式、片段管理/F 曲线/拖拽关键帧/实时动画求值、
 > jobs/evidence、真实外部数据源、authored HDRI 等（P1/P2）；Talos 的 Preferences/
 > 快捷键（仅 6 个可映射，固定 Ctrl 键不可改）/Jobs 持久队列/实时视口仍是差距；项目系统已有另存为/列表/打开/重命名/两步删除/
 > Ctrl+S/脏标记/自动保存开关/草稿恢复/回收站/空白新项目（无项目内资产/缩略图/预设）。详见
@@ -173,7 +178,8 @@
 > `docs/nx/P2_30_DRAFT_CRASH_RECOVERY_REPORT.md`、
 > `docs/nx/P2_31_OUTPUT_LOG_EXPORT_REPORT.md`、
 > `docs/nx/P2_32_PROFILER_TAB_REPORT.md`、
-> `docs/nx/P2_33_CAMERA_SHOT_AUTOSYNC_REPORT.md`、RFC 0015–0045。
+> `docs/nx/P2_33_CAMERA_SHOT_AUTOSYNC_REPORT.md`、
+> `docs/nx/P2_34_JOBS_HISTORY_REPORT.md`、RFC 0015–0046。
 
 ## 1. 资料来源与阅读范围
 

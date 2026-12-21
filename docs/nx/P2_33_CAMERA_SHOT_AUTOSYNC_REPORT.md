@@ -1,5 +1,9 @@
 # P2-33 Report — Camera shot auto-sync + sync-status indicator
 
+> **Follow-up:** P2-34 adds the 作业历史 / Jobs tab (localStorage client
+> operation journal); all 31 E2Es pass. See `P2_34_JOBS_HISTORY_REPORT.md` and
+> RFC 0046.
+
 - Date: 2026-12-21
 - Baseline: P2-32 code `94695a2` / docs `07d6d87` (Rust 573 / 5 ignored; server
   147; MCP 10; 29 Studio E2Es 438 checks; mock 332; CI run `50749434021` 5/5)
