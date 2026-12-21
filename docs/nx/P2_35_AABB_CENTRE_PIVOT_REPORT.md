@@ -59,6 +59,7 @@
 | Node mock smoke | 332/332 |
 | Rust 12-package suite | **573 passed / 0 failed / 5 ignored** |
 | `nx_studio_server --lib` / `nx_mcp` | 147 / 10 |
+| GitHub Actions `nx-ci` | run `50759575980` (commit `9381314`): **5/5 jobs success** — core Ubuntu + Windows, Bevy integration crates, wasm32 check, Studio mock smoke 332 |
 
 Artifacts: `out/studio/verify/aabb-pivot-e2e/` (result JSON + enabled/rotated
 screenshots).
