@@ -84,6 +84,7 @@ const SCENE_TABS = ['entities', 'materials', 'settings', 'assets'];
     draftBannerText: $('#draft-banner-text'),
     draftRestoreBtn: $('#draft-restore-btn'),
     draftDiscardBtn: $('#draft-discard-btn'),
+    profilerBody: $('#profiler-body'),
     prefsModal: $('#prefs-modal'),
     prefsModalClose: $('#prefs-modal-close'),
     prefsError: $('#prefs-error'),
@@ -220,6 +221,10 @@ const SCENE_TABS = ['entities', 'materials', 'settings', 'assets'];
     draftNotice: null,
     draftSavedRevision: null,
     draftSavedSceneId: null,
+    perfSamples: [],
+    perfTotalCount: 0,
+    perfRenderTimer: null,
+    perfSessionStart: Date.now(),
     keymap: { move: 'w', rotate: 'e', scale: 'r', select: 'q', space: 'x', frame: 'f' },
     sequencer: { clipId: null, trackIndex: 0, keyIndex: null },
     shotPlayback: null,
@@ -418,6 +423,9 @@ const SCENE_TABS = ['entities', 'materials', 'settings', 'assets'];
   }
 
   async function api(method, url, body) {
+    const perfStarted = performance.now();
+    let perfOk = false;
+    try {
     let response;
     try {
       response = await fetch(url, {
@@ -461,7 +469,12 @@ const SCENE_TABS = ['entities', 'materials', 'settings', 'assets'];
         hint: '检查 /api/* 端点实现是否与 README.md 的契约一致。',
       });
     }
+    perfOk = true;
     return payload;
+    } finally {
+      // P2-32 Profiler: every API round-trip is sampled (capped ring buffer).
+      recordApiTiming(method, url, performance.now() - perfStarted, perfOk);
+    }
   }
 
   // ── payload normalization ──────────────────────────────────────────────────
@@ -1112,12 +1125,13 @@ const SCENE_TABS = ['entities', 'materials', 'settings', 'assets'];
   }
 
   function setDrawerTab(tab, { expand = true } = {}) {
-    if (!['prompt', 'review', 'status', 'sequencer', 'logs'].includes(tab)) return;
+    if (!['prompt', 'review', 'status', 'sequencer', 'logs', 'profiler'].includes(tab)) return;
     state.drawerTab = tab;
     if (expand) state.drawerCollapsed = false;
     applyDrawerState();
     if (tab === 'sequencer') renderSequencer();
     if (tab === 'logs') renderLogs();
+    if (tab === 'profiler') renderProfiler();
   }
 
   function toggleDrawer(force) {
@@ -3756,6 +3770,213 @@ const SCENE_TABS = ['entities', 'materials', 'settings', 'assets'];
     ));
     body.append(el('div', { class: 'log-list', id: 'log-list' }));
     renderLogRows();
+  }
+
+  // ── P2-32 Profiler: client API round-trip sampler + server metrics ─────────
+
+  function recordApiTiming(method, url, ms, ok) {
+    if (!state || !Array.isArray(state.perfSamples)) return;
+    const route = String(url ?? '').split('?')[0] || '(unknown)';
+    state.perfSamples.push({
+      at: Date.now(),
+      method: String(method ?? 'GET').toUpperCase(),
+      route,
+      ms: Math.max(0, Math.round(Number(ms || 0) * 100) / 100),
+      ok: Boolean(ok),
+      revision: Number(state.sceneInfo?.revision ?? state.server?.revision ?? 0),
+    });
+    if (state.perfSamples.length > 300) state.perfSamples.splice(0, state.perfSamples.length - 300);
+    state.perfTotalCount = Number(state.perfTotalCount ?? 0) + 1;
+    if (state.drawerTab === 'profiler' && state.perfRenderTimer === null) {
+      state.perfRenderTimer = setTimeout(() => {
+        state.perfRenderTimer = null;
+        if (state.drawerTab === 'profiler') renderProfiler();
+      }, 200);
+    }
+  }
+
+  function percentile(values, fraction) {
+    if (!Array.isArray(values) || values.length === 0) return 0;
+    const sorted = values.slice().sort((a, b) => a - b);
+    const index = Math.max(0, Math.min(sorted.length - 1, Math.ceil(sorted.length * fraction) - 1));
+    return sorted[index];
+  }
+
+  function perfMs(value) {
+    const number = Number(value || 0);
+    if (!Number.isFinite(number)) return '—';
+    return number >= 100 ? `${Math.round(number)} ms` : `${Math.round(number * 100) / 100} ms`;
+  }
+
+  function clearProfilerSamples() {
+    state.perfSamples = [];
+    state.perfTotalCount = 0;
+    state.perfSessionStart = Date.now();
+    appendSystem('info', '已清空 Profiler 采样（客户端请求耗时窗口与累计计数重置；服务端 metrics 不清零）。');
+    renderProfiler();
+  }
+
+  function renderProfiler() {
+    const body = els.profilerBody;
+    if (!body) return;
+    const samples = Array.isArray(state.perfSamples) ? state.perfSamples : [];
+    const values = samples.map((sample) => sample.ms);
+    const failures = samples.filter((sample) => !sample.ok).length;
+    const total = Number(state.perfTotalCount ?? 0);
+    const elapsed = Math.max(0, Math.round((Date.now() - state.perfSessionStart) / 1000));
+    const metrics = state.server?.metrics ?? {};
+    const runtime = state.runtime;
+    const history = state.sceneInfo?.history ?? {};
+    const scene = sceneData();
+    const entities = Object.keys(scene?.entities ?? {}).length;
+    const materials = Object.keys(scene?.materials ?? {}).length;
+    const checkpoints = Array.isArray(state.sceneInfo?.checkpoints) ? state.sceneInfo.checkpoints.length : 0;
+    const logs = Array.isArray(state.server?.log) ? state.server.log.length : 0;
+    const avg = samples.length ? values.reduce((sum, value) => sum + value, 0) / samples.length : 0;
+    const p95 = percentile(values, 0.95);
+    const max = samples.length ? Math.max(...values) : 0;
+    const runtimeLabel = !runtime
+      ? '未获取'
+      : runtime.available
+        ? (runtime.preview_ms !== null && runtime.preview_ms !== undefined ? `${Math.round(Number(runtime.preview_ms))} ms` : '已烘焙')
+        : '未烘焙';
+    if (els.profilerMeta) els.profilerMeta.textContent = `采样 ${samples.length} · 累计 ${total} · 会话 ${elapsed}s`;
+    body.replaceChildren();
+    const stat = (name, label, value, note = '', rawValue = value) => el(
+      'div',
+      { class: 'log-stat profiler-stat', 'data-perf-stat': name, 'data-value': String(rawValue), title: note },
+      el('span', { class: 'log-stat-label mono', text: label }),
+      el('strong', { class: 'log-stat-value', text: String(value) }),
+    );
+    const state_data = {
+      applies: Number(metrics.applies ?? 0),
+      undos: Number(metrics.undos ?? 0),
+      redos: Number(metrics.redos ?? 0),
+      restores: Number(metrics.restores ?? 0),
+      last_apply: typeof metrics.last_apply_ms === 'number' ? metrics.last_apply_ms : null,
+      runtime_preview: runtime?.preview_ms ?? null,
+      runtime_frames: runtime?.frames?.length ?? runtime?.frame_count ?? 0,
+      undo_depth: Number(history.undo_depth ?? 0),
+      checkpoints,
+      entities,
+      materials,
+      logs,
+    };
+    body.append(el(
+      'div',
+      { class: 'profiler-summary', id: 'profiler-summary' },
+      el(
+        'div',
+        { class: 'log-stats profiler-stats' },
+        stat('samples', '采样窗口', samples.length, '最近最多 300 次 api() 请求往返'),
+        stat('total', '累计采样', total, '自页面加载或上次清空以来的 api() 请求数'),
+        stat('avg', '平均耗时', perfMs(avg), '采样窗口内 api() 往返平均耗时（客户端 performance.now）', Math.round(avg * 100) / 100),
+        stat('p95', 'P95 耗时', perfMs(p95), '采样窗口 P95', Math.round(p95 * 100) / 100),
+        stat('max', '最大耗时', perfMs(max), '采样窗口最大', Math.round(max * 100) / 100),
+        stat('failures', '失败请求', failures, '采样窗口内非 2xx / 网络错误'),
+        stat('applies', '服务端 applies', state_data.applies, '自服务启动以来的 apply 批次数'),
+        stat('last_apply', '最近 apply', state_data.last_apply === null ? '—' : perfMs(state_data.last_apply), '服务端 metrics.last_apply_ms', state_data.last_apply ?? ''),
+        stat('runtime', '运行预览', runtimeLabel, '最近一次烘焙耗时（PNG 帧，非实时 60 fps GPU profiler）', runtime?.preview_ms ?? ''),
+        stat('undo_depth', '可撤销深度', state_data.undo_depth, '可撤销深度（history.undo_depth）'),
+        stat('checkpoints', '检查点', checkpoints, '检查点数量'),
+        stat('scene', '实体 / 材质', entities, `实体 ${entities} / 材质 ${materials}`),
+        stat('logs', '日志条数', logs, '服务端审计日志'),
+      ),
+      el('p', {
+        class: 'field-note',
+        text: 'Profiler 采样客户端 api() 请求往返耗时（performance.now；窗口最多 300 条）并展示服务端 metrics 与 runtime preview 耗时。视口仍是 PNG 烘焙帧，不是实时 60 fps GPU/帧流 profiler；不记录逐帧 GPU draw call。',
+      }),
+    ));
+    body.append(el(
+      'div',
+      { class: 'log-filters profiler-toolbar' },
+      el('button', {
+        type: 'button', class: 'btn btn-sm btn-ghost', id: 'profiler-refresh',
+        title: '仅重新渲染 Profiler 面板（不发送请求）',
+        onclick: () => renderProfiler(),
+      }, '↻ 刷新采样'),
+      el('button', {
+        type: 'button', class: 'btn btn-sm btn-ghost', id: 'profiler-clear',
+        title: '清空客户端采样窗口与累计计数（服务端 metrics 不清零）',
+        onclick: () => clearProfilerSamples(),
+      }, '清空采样'),
+      el('span', { class: 'field-note profiler-session-note', text: `会话开始 ${new Date(state.perfSessionStart).toLocaleTimeString('zh-CN', { hour12: false })} · 累计采样 ${total} 次` }),
+    ));
+    const groups = new Map();
+    for (const sample of samples) {
+      const key = `${sample.method} ${sample.route}`;
+      if (!groups.has(key)) groups.set(key, { method: sample.method, route: sample.route, ms: [], errors: 0 });
+      const group = groups.get(key);
+      group.ms.push(sample.ms);
+      if (!sample.ok) group.errors += 1;
+    }
+    const routes = Array.from(groups.values()).map((group) => ({
+      ...group,
+      count: group.ms.length,
+      totalMs: group.ms.reduce((sum, value) => sum + value, 0),
+      avg: group.ms.reduce((sum, value) => sum + value, 0) / group.ms.length,
+      p95: percentile(group.ms, 0.95),
+      max: Math.max(...group.ms),
+    })).sort((a, b) => b.totalMs - a.totalMs);
+    if (routes.length === 0) {
+      body.append(el('p', { class: 'field-note', id: 'profiler-empty', text: '暂无客户端请求样本。切换其他标签或编辑场景后回来查看；点击「刷新采样」只重绘，不发起请求。' }));
+    } else {
+      const table = el('table', { class: 'profiler-route-table', id: 'profiler-route-table' });
+      table.append(el(
+        'thead', {},
+        el('tr', {},
+          el('th', { text: '路由' }),
+          el('th', { text: 'method' }),
+          el('th', { text: '次数' }),
+          el('th', { text: '平均' }),
+          el('th', { text: 'P95' }),
+          el('th', { text: '最大' }),
+          el('th', { text: '失败' }),
+        ),
+      ));
+      const tbody = el('tbody');
+      for (const route of routes) {
+        tbody.append(el(
+          'tr',
+          {
+            class: 'profiler-route-row',
+            'data-route': route.route,
+            'data-method': route.method,
+            'data-count': String(route.count),
+            'data-avg': String(Math.round(route.avg * 100) / 100),
+            'data-p95': String(Math.round(route.p95 * 100) / 100),
+            'data-max': String(Math.round(route.max * 100) / 100),
+            'data-errors': String(route.errors),
+          },
+          el('td', { class: 'mono', text: route.route }),
+          el('td', { class: 'mono', text: route.method }),
+          el('td', { class: 'mono', text: String(route.count) }),
+          el('td', { class: 'mono', text: perfMs(route.avg) }),
+          el('td', { class: 'mono', text: perfMs(route.p95) }),
+          el('td', { class: 'mono', text: perfMs(route.max) }),
+          el('td', { class: 'mono', text: String(route.errors) }),
+        ));
+      }
+      table.append(tbody);
+      body.append(el('div', { class: 'profiler-table-wrap' }, table));
+    }
+    if (samples.length > 0) {
+      const recent = samples.slice(-15).reverse();
+      const list = el('div', { class: 'profiler-samples', id: 'profiler-samples' });
+      for (const sample of recent) {
+        list.append(el(
+          'div',
+          { class: `profiler-sample ${sample.ok ? 'is-ok' : 'is-error'}`, 'data-route': sample.route },
+          el('span', { class: 'mono', text: new Date(sample.at).toLocaleTimeString('zh-CN', { hour12: false }) }),
+          el('span', { class: 'mono', text: `${sample.method} ${sample.route}` }),
+          el('span', { class: 'mono', text: perfMs(sample.ms) }),
+          el('span', { class: 'mono', text: sample.ok ? 'OK' : 'ERR' }),
+          el('span', { class: 'mono', text: `r${sample.revision}` }),
+        ));
+      }
+      body.append(el('h3', { class: 'profiler-subhead', text: '最近采样（最新 15 条）' }));
+      body.append(list);
+    }
   }
 
   function bindMenus() {
@@ -7018,6 +7239,7 @@ const SCENE_TABS = ['entities', 'materials', 'settings', 'assets'];
   renderStatus();
   renderSequencer();
   renderLogs();
+  if (state.drawerTab === 'profiler') renderProfiler();
   syncComposer();
     renderActions();
     renderScenePanel(false);

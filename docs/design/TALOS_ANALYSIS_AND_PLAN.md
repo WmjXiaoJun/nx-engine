@@ -8,7 +8,7 @@
   NX 已有 SceneStore 事务/图像 diff/Studio/严格 schema 等很好的底座，接下来要补齐 **Agent 接口层、资产浏览器、
   交互式 viewport/sequencer、项目与工作区、质量/性能反馈**。
 
-> **实施状态（2026-12-21，P2-3 → P2-31）**：P0-A `nx-mcp` 已落地（**20 tools**，真实后端
+> **实施状态（2026-12-21，P2-3 → P2-32）**：P0-A `nx-mcp` 已落地（**20 tools**，真实后端
 > smoke 33/33）；P0-B 泵房旗舰已落地并追加 `settings.cinematic`（SSR/SSAO/程序化 IBL/
 > 体积雾/DOF/色散/暗角）、`scene.overlays` 动态 HUD 文字和 `Material.alpha_mode`；
 > P0-C 资产浏览器首版已落地（`/api/assets` + `/api/asset-file` + Studio `资产` 页签，
@@ -123,6 +123,11 @@
 > `/api/state.log` 审计日志（TXT 带标题/时间/场景/revision/filter/计数头；JSON `export/version/exported_at/scene/
 > filter/total/count/logs`；`-filtered` 后缀；零匹配也导出）；日志 `已导出 Output Log…`。output-log-export E2E **10/10**。
 > **仅服务端审计日志（非对话 transcript/指标/Jobs 历史）；UI 只显示最新 200 行但导出全部过滤结果；Jobs 仍只读计数。**
+> **P2-32 性能 / Profiler 标签**（参考用户提供的 Talos 截图）：新增 `性能 / Profiler` 抽屉标签 + 状态栏按钮；`api()` 计时 →
+> 300 条环形采样（method/route/ms/ok/revision）+ 累计/会话；统计卡（samples/total/avg/p95/max/failures/applies/last_apply/
+> runtime/undo_depth/checkpoints/scene/logs）、路由表（count/avg/p95/max/errors，按总耗时排序）、最近 15 条；刷新仅重绘、
+> 清空重置客户端采样并写日志；profiler E2E **11/11**。**仅客户端 api() 往返 + 服务端 metrics/runtime preview；非 60 fps
+> GPU/帧级 profiler（PNG 烘焙帧）；内存样本不持久/不导出；Undo History/Activity/Content/Library/Animator 标签未加。**
 > **仍未做**：真正的实时渲染循环/逐帧 60 fps 视口与帧流式传输
 > （当前 tick 只推进模拟/遥测，不逐帧出图；编辑器视口仍是 PNG）、套索/替换式框选、层级/父子、
 > 移动中心环、vertex/edge 吸附与法线对齐（当前 SURFACE 为 AABB 命中、枢轴贴点无 resting offset）、
@@ -130,10 +135,10 @@
 > 实时相机预览/滚轮逐事件重渲染延迟、光标枢轴/碰撞/俯仰限制/正交相机/聚焦全部、
 > 圆环远半遮挡、分项吸附值菜单（当前 Shift+点击循环）、
 > 锁定持久化/删除保护、子网格拾取、多槽/跨设备草稿恢复与合并/项目资产、
-> 相机镜头自动同步/跨淡/缓动/剪辑/循环/暂停/seek、镜头管理 undo/多选/拖拽排序、Jobs 持久队列/日志清理/流式、片段管理/F 曲线/拖拽关键帧/实时动画求值、
+> 相机镜头自动同步/跨淡/缓动/剪辑/循环/暂停/seek、镜头管理 undo/多选/拖拽排序、Profiler 主线程/GPU/帧级与导出、Jobs 持久队列/日志清理/流式、片段管理/F 曲线/拖拽关键帧/实时动画求值、
 > jobs/evidence、真实外部数据源、authored HDRI 等（P1/P2）；Talos 的 Preferences/
 > 快捷键（仅 6 个可映射，固定 Ctrl 键不可改）/Jobs 持久队列/实时视口仍是差距；项目系统已有另存为/列表/打开/重命名/两步删除/
-> Ctrl+S/脏标记（无 autosave/恢复/回收站/项目内资产/缩略图/空白新场景）。详见
+> Ctrl+S/脏标记/自动保存开关/草稿恢复/回收站/空白新项目（无项目内资产/缩略图/预设）。详见
 > `docs/nx/P2_4_PHOTO_CINEMATIC_AND_ASSET_BROWSER_REPORT.md`、
 > `docs/nx/P2_5_RUNTIME_CLOCK_AND_PLAY_QUERY_REPORT.md`、
 > `docs/nx/P2_6_EDITOR_VIEWPORT_PICKING_AND_GIZMO_REPORT.md`、
@@ -161,7 +166,8 @@
 > `docs/nx/P2_28_CAMERA_SHOTS_IN_SCENE_SCHEMA_REPORT.md`、
 > `docs/nx/P2_29_PROJECT_AUTOSAVE_REPORT.md`、
 > `docs/nx/P2_30_DRAFT_CRASH_RECOVERY_REPORT.md`、
-> `docs/nx/P2_31_OUTPUT_LOG_EXPORT_REPORT.md`、RFC 0015–0043。
+> `docs/nx/P2_31_OUTPUT_LOG_EXPORT_REPORT.md`、
+> `docs/nx/P2_32_PROFILER_TAB_REPORT.md`、RFC 0015–0044。
 
 ## 1. 资料来源与阅读范围
 

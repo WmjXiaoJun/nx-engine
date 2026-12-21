@@ -1,5 +1,9 @@
 # P2-31 Report — Output Log export: filtered TXT / JSON download
 
+> **Follow-up:** P2-32 adds the 性能 / Profiler tab (client `api()` timing
+> sampling + server metrics, reference Talos UI); all 29 E2Es pass. See
+> `P2_32_PROFILER_TAB_REPORT.md` and RFC 0044.
+
 - Date: 2026-12-21
 - Baseline: P2-30 code `8d01bdf` / docs `6afc27e` (Rust 573 / 5 ignored; server
   147; MCP 10; 27 Studio E2Es 417 checks; mock 332; CI run `50655149336` 5/5)
