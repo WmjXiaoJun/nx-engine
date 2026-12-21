@@ -1,5 +1,9 @@
 # P2-32 Report — 性能 / Profiler tab: client `api()` round-trip sampling + server metrics
 
+> **Follow-up:** P2-33 adds opt-in camera-shot auto-sync + sync-status
+> indicator; all 30 E2Es pass. See `P2_33_CAMERA_SHOT_AUTOSYNC_REPORT.md` and
+> RFC 0045.
+
 - Date: 2026-12-21
 - Baseline: P2-31 code `36ecb76` / docs `6a766fe` (Rust 573 / 5 ignored; server
   147; MCP 10; 28 Studio E2Es 427 checks; mock 332; CI run `50657207573` 5/5)

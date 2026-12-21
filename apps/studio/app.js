@@ -230,6 +230,8 @@ const SCENE_TABS = ['entities', 'materials', 'settings', 'assets'];
     shotPlayback: null,
     shotPlayToken: 0,
     shotRenameId: null,
+    shotAutoSync: false,
+    shotAutoSyncTimer: null,
     logLevel: 'all',
     logQuery: '',
     sceneOpening: null,
@@ -2683,14 +2685,8 @@ const SCENE_TABS = ['entities', 'materials', 'settings', 'assets'];
     })).filter(isValidCameraShot);
   }
 
-  async function writeShotsToScene() {
-    if (state.busy || state.shotPlayback) return;
-    const shots = loadSceneShots();
-    if (shots.length === 0) {
-      shotError('本机镜头库为空，无法写入场景。');
-      return;
-    }
-    const payload = shots.map((shot) => ({
+  function localShotsPayload(shots) {
+    return shots.map((shot) => ({
       id: shot.id,
       name: shot.name,
       camera_id: shot.cameraId,
@@ -2698,20 +2694,99 @@ const SCENE_TABS = ['entities', 'materials', 'settings', 'assets'];
       rotation_euler_deg: shot.rotation.slice(0, 3).map(Number),
       duration_s: shotDuration(shot),
     }));
+  }
+
+  function shotsMatchScene(shots = loadSceneShots()) {
+    return JSON.stringify(localShotsPayload(shots)) === JSON.stringify(localShotsPayload(sceneStoredShots()));
+  }
+
+  function shotDirtyCount(shots = loadSceneShots()) {
+    const local = localShotsPayload(shots);
+    const stored = localShotsPayload(sceneStoredShots());
+    let diff = Math.abs(local.length - stored.length);
+    const shared = Math.min(local.length, stored.length);
+    for (let index = 0; index < shared; index += 1) {
+      if (JSON.stringify(local[index]) !== JSON.stringify(stored[index])) diff += 1;
+    }
+    return diff;
+  }
+
+  function loadShotAutoSyncPref() {
+    try {
+      state.shotAutoSync = window.localStorage?.getItem(SHOT_AUTOSYNC_STORAGE_KEY) === '1';
+    } catch {
+      state.shotAutoSync = false;
+    }
+  }
+
+  function setShotAutoSync(enabled) {
+    state.shotAutoSync = Boolean(enabled);
+    try {
+      window.localStorage?.setItem(SHOT_AUTOSYNC_STORAGE_KEY, state.shotAutoSync ? '1' : '0');
+    } catch {}
+    shotError('');
+    appendSystem('info', state.shotAutoSync
+      ? '已开启镜头自动同步：镜头库变更后约 150 ms 防抖自动写入场景 shots（一次 apply/渲染，可 undo）'
+      : '已关闭镜头自动同步：镜头库仍仅写 localStorage，需「写入场景」');
+    if (state.shotAutoSync) scheduleShotAutoSync();
+    renderSequencer();
+  }
+
+  function scheduleShotAutoSync() {
+    if (!state.shotAutoSync || state.shotPlayback) return;
+    if (state.shotAutoSyncTimer !== null) return;
+    state.shotAutoSyncTimer = setTimeout(() => {
+      state.shotAutoSyncTimer = null;
+      void autoSyncShotsNow();
+    }, 150);
+  }
+
+  async function autoSyncShotsNow() {
+    if (!state.shotAutoSync || state.shotPlayback || !state.connected) return;
+    if (state.busy || state.pending) {
+      // Another request is in flight; retry shortly without losing the pending sync.
+      if (state.shotAutoSyncTimer === null) {
+        state.shotAutoSyncTimer = setTimeout(() => {
+          state.shotAutoSyncTimer = null;
+          void autoSyncShotsNow();
+        }, 250);
+      }
+      return;
+    }
+    if (shotsMatchScene()) return;
+    await writeShotsToScene({ auto: true });
+  }
+
+  async function writeShotsToScene(options = {}) {
+    const auto = options?.auto === true;
+    if (state.busy || state.shotPlayback) return;
+    const shots = loadSceneShots();
+    if (shots.length === 0 && !auto) {
+      shotError('本机镜头库为空，无法写入场景。');
+      return;
+    }
+    const payload = localShotsPayload(shots);
     shotError('');
     const ok = await applySceneOps(
       [{ op: 'set', path: 'shots', value: payload }],
       {
         source: 'edit',
-        successMessage: `已写入 ${payload.length} 个镜头到场景 shots（随保存项目 / Ctrl+S 落盘；apply 可 undo）`,
+        successMessage: auto
+          ? `已自动同步 ${payload.length} 个镜头到场景 shots（自动同步开启；apply 可 undo）`
+          : `已写入 ${payload.length} 个镜头到场景 shots（随保存项目 / Ctrl+S 落盘；apply 可 undo）`,
       },
     );
     if (!ok) {
-      shotError('写入场景失败（见提示 / 控制台）。');
+      shotError(auto ? '自动同步镜头失败（本地镜头库保留；见提示 / 控制台）。' : '写入场景失败（见提示 / 控制台）。');
       return;
     }
-    appendSystem('success', `已将 ${payload.length} 个镜头写入场景 shots：保存项目后随 projects/<name>.json 持久化；其他浏览器打开项目后可「从场景载入」。`);
+    if (!auto) {
+      appendSystem('success', `已将 ${payload.length} 个镜头写入场景 shots：保存项目后随 projects/<name>.json 持久化；其他浏览器打开项目后可「从场景载入」。`);
+    } else if (payload.length === 0) {
+      appendSystem('info', '已自动同步：本地镜头库为空，清空场景 shots（apply 可 undo）');
+    }
     renderSequencer();
+    if (auto && !shotsMatchScene()) scheduleShotAutoSync();
   }
 
   function loadShotsFromScene() {
@@ -2818,6 +2893,7 @@ const SCENE_TABS = ['entities', 'materials', 'settings', 'assets'];
     }
     appendSystem('success', `已记录镜头「${name}」：${active[0]} · pos [${tf.translation.map((value) => Number(value).toFixed(2)).join(', ')}] · 本机镜头库（不写场景、不增加 revision）`);
     renderSequencer();
+    scheduleShotAutoSync();
   }
 
   function deleteCameraShot(id) {
@@ -2835,6 +2911,7 @@ const SCENE_TABS = ['entities', 'materials', 'settings', 'assets'];
     }
     appendSystem('info', `已删除镜头「${shot.name}」（本机镜头库；不影响场景）`);
     renderSequencer();
+    scheduleShotAutoSync();
   }
 
   async function jumpCameraShot(id, { fromPlayback = false } = {}) {
@@ -2915,6 +2992,7 @@ const SCENE_TABS = ['entities', 'materials', 'settings', 'assets'];
     }
     appendSystem('info', `镜头「${shot.name}」时长 → ${duration.toFixed(1)} s（仅本机镜头库）`);
     renderSequencer();
+    scheduleShotAutoSync();
   }
 
   function stopCameraShotPlayback() {
@@ -2997,6 +3075,7 @@ const SCENE_TABS = ['entities', 'materials', 'settings', 'assets'];
     state.shotRenameId = null;
     appendSystem('info', `已重命名镜头「${previous}」→「${name}」（仅本机镜头库）`);
     renderSequencer();
+    scheduleShotAutoSync();
   }
 
   function updateCameraShotFromCurrent(id) {
@@ -3022,6 +3101,7 @@ const SCENE_TABS = ['entities', 'materials', 'settings', 'assets'];
     }
     appendSystem('info', `已用当前视角更新镜头「${shot.name}」：${active[0]} · pos [${tf.translation.map((value) => Number(value).toFixed(2)).join(', ')}]（仅本机镜头库）`);
     renderSequencer();
+    scheduleShotAutoSync();
   }
 
   function duplicateCameraShot(id) {
@@ -3054,6 +3134,7 @@ const SCENE_TABS = ['entities', 'materials', 'settings', 'assets'];
     }
     appendSystem('info', `已复制镜头「${source.name}」→「${copy.name}」（紧跟其后；仅本机镜头库）`);
     renderSequencer();
+    scheduleShotAutoSync();
   }
 
   function moveCameraShot(id, delta) {
@@ -3072,6 +3153,7 @@ const SCENE_TABS = ['entities', 'materials', 'settings', 'assets'];
     }
     appendSystem('info', `镜头「${shots[next].name}」已${delta < 0 ? '上移' : '下移'}：第 ${index + 1} → ${next + 1} 位（仅本机镜头库；播放序列顺序随之改变）`);
     renderSequencer();
+    scheduleShotAutoSync();
   }
 
   function renderCameraShotsSection() {
@@ -3090,7 +3172,7 @@ const SCENE_TABS = ['entities', 'materials', 'settings', 'assets'];
       'div',
       { class: 'shot-head' },
       el('strong', { text: '相机镜头' }),
-      el('span', { class: 'field-note', text: '记录当前活动相机的 translation / rotation 与时长；点击镜头或标尺跳转（一次 apply，可 undo）；▶ 按顺序播放镜头序列（每镜头 apply+渲染，按各自时长等待，非线性实时）。保存在本机 localStorage，不写入场景/项目。' }),
+      el('span', { class: 'field-note', text: '记录当前活动相机的 translation / rotation 与时长；点击镜头或标尺跳转（一次 apply，可 undo）；▶ 按顺序播放镜头序列（每镜头 apply+渲染，按各自时长等待，非线性实时）。先保存在本机 localStorage；用「写入场景」或「自动同步」写入场景 shots（保存项目后随 JSON 落盘）。' }),
     ));
     const nameInput = el('input', {
       type: 'text', id: 'shot-name-input', maxlength: '32', autocomplete: 'off', spellcheck: 'false',
@@ -3146,6 +3228,11 @@ const SCENE_TABS = ['entities', 'materials', 'settings', 'assets'];
       }));
     }
     const sceneShots = sceneStoredShots();
+    const syncMatches = shotsMatchScene(shots);
+    const syncDiff = shotDirtyCount(shots);
+    const autoSyncInput = el('input', { type: 'checkbox', id: 'shot-autosync-toggle', 'aria-label': '自动同步镜头到场景' });
+    autoSyncInput.checked = Boolean(state.shotAutoSync);
+    autoSyncInput.addEventListener('change', () => setShotAutoSync(autoSyncInput.checked));
     section.append(el(
       'div',
       { class: 'shot-scene-row' },
@@ -3153,6 +3240,15 @@ const SCENE_TABS = ['entities', 'materials', 'settings', 'assets'];
         class: 'field-note', id: 'shot-scene-count',
         text: `场景 shots：${sceneShots.length} 个 · 本机镜头库：${shots.length} 个（先「写入场景」再保存项目 / Ctrl+S 才随项目落盘；其他浏览器打开项目后用「从场景载入」）`,
       }),
+      el('span', {
+        class: `field-note shot-sync-note ${syncMatches ? 'is-synced' : 'is-dirty'}`,
+        id: 'shot-sync-note',
+        text: syncMatches ? '✓ 与场景 shots 一致' : `● 本地与场景不一致（${syncDiff} 处差异）`,
+      }),
+      el('label', {
+        class: 'shot-autosync-label',
+        title: '开启后：镜头增删改 / 改名 / 更新 / 复制 / 排序 / 时长变更约 150 ms 防抖自动写入场景 shots（一次 apply/渲染，可 undo）；开关按浏览器本地保存',
+      }, autoSyncInput, el('span', { text: '自动同步' })),
       el('button', {
         type: 'button', class: 'btn btn-xs btn-ghost', id: 'shot-write-scene',
         disabled: playing || shots.length === 0,
@@ -3167,7 +3263,7 @@ const SCENE_TABS = ['entities', 'materials', 'settings', 'assets'];
       }, '从场景载入'),
     ));
     if (shots.length === 0) {
-      section.append(el('p', { class: 'field-note', id: 'shot-empty', text: '还没有镜头。调整好相机视角后点击「记录当前视角」；镜头只存在本机浏览器 localStorage（nx.studio.shots.v1）。' }));
+      section.append(el('p', { class: 'field-note', id: 'shot-empty', text: '还没有镜头。调整好相机视角后点击「记录当前视角」；镜头先存在本机浏览器 localStorage（nx.studio.shots.v1）；可「写入场景」/开启自动同步后随项目保存。' }));
       return section;
     }
     const strip = el('div', { class: 'shot-strip', 'aria-label': '镜头时间线' });
@@ -4272,6 +4368,7 @@ const SCENE_TABS = ['entities', 'materials', 'settings', 'assets'];
   const CAMERA_SHOT_MIN_DURATION = 0.2;
   const CAMERA_SHOT_MAX_DURATION = 20;
   const AUTOSAVE_STORAGE_KEY = 'nx.studio.autosave.v1';
+  const SHOT_AUTOSYNC_STORAGE_KEY = 'nx.studio.shots.autosync.v1';
   const DRAFT_STORAGE_KEY = 'nx.studio.draft.v1';
   const DEFAULT_KEYMAP = Object.freeze({ move: 'w', rotate: 'e', scale: 'r', select: 'q', space: 'x', frame: 'f' });
   const KEYMAP_ACTIONS = [
@@ -11114,6 +11211,7 @@ const SCENE_TABS = ['entities', 'materials', 'settings', 'assets'];
   function init() {
     loadPrefs();
     loadAutoSavePref();
+    loadShotAutoSyncPref();
     if (!els.app) return;
     els.sendIcon.innerHTML = ICONS.send;
     bindEvents();

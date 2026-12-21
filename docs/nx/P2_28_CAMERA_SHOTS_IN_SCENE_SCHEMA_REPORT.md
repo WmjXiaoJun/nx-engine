@@ -1,5 +1,10 @@
 # P2-28 Report — Camera shots in the scene schema: `shots`, 写入场景/从场景载入, project persistence, open-at-rev-0 fix
 
+> **Follow-up:** P2-33 adds an opt-in 自动同步 toggle + sync-status/diff note
+> (local → scene `set shots` debounced auto apply); explicit 写入/载入 remain.
+> The “explicit sync only” limitation is now opt-in auto-sync (still one-way,
+> no merge). See `P2_33_CAMERA_SHOT_AUTOSYNC_REPORT.md` and RFC 0045.
+
 > **Follow-up:** P2-29 adds a project autosave toggle (300 ms debounced save
 > after apply/undo/redo, pref persisted); all 26 E2Es pass. See
 > `P2_29_PROJECT_AUTOSAVE_REPORT.md` and RFC 0041.
