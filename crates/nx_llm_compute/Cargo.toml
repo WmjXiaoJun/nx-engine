@@ -15,7 +15,7 @@ bevy = { path = "../..", default-features = false, features = [
 ] }
 bytemuck = { version = "1", features = ["derive"] }
 crossbeam-channel = "0.5"
-wgpu = { version = "30", default-features = false, features = ["std", "wgsl"] }
+wgpu = { version = "31", default-features = false, features = ["std", "wgsl"] }
 
 [[bin]]
 name = "nx_compute_spike"
