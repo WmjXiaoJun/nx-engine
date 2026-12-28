@@ -8,7 +8,7 @@
   NX 已有 SceneStore 事务/图像 diff/Studio/严格 schema 等很好的底座，接下来要补齐 **Agent 接口层、资产浏览器、
   交互式 viewport/sequencer、项目与工作区、质量/性能反馈**。
 
-> **实施状态（2026-12-28，P2-3 → P2-47）**：P0-A `nx-mcp` 已落地（**20 tools**，真实后端
+> **实施状态（2026-12-29，P2-3 → P2-48）**：P0-A `nx-mcp` 已落地（**20 tools**，真实后端
 > smoke 33/33）；P0-B 泵房旗舰已落地并追加 `settings.cinematic`（SSR/SSAO/程序化 IBL/
 > 体积雾/DOF/色散/暗角）、`scene.overlays` 动态 HUD 文字和 `Material.alpha_mode`；
 > P0-C 资产浏览器首版已落地（`/api/assets` + `/api/asset-file` + Studio `资产` 页签，
@@ -226,6 +226,15 @@
 > 淡出在新 after.png 加载后才开始（渲染慢时旧帧停留）；仅序列播放；无逐镜头转场/缓动/类型；
 > 快照不含 gizmo/HUD/运行时帧；全尺寸 PNG；偏好不随项目保存；停止不取消在途 apply；
 > 序列总时长因 swap+fade 增加。**
+> **P2-48 逐镜头跨淡覆盖**：`CameraShot.fade_s: Option<f32>`（`nx_scene`；缺省省略、0 保留；
+> 有限且 0..=2，越界 `E005` @ `shots[i].fade_s`）；`nx_commands` schema `fade_s => Scalar, OptionalScalar`
+> （整表 `set shots`、子路径 `shots.<i>.fade_s` 数字/null；越界 `C_VALIDATION` 422 不提交）；
+> Studio 每行「跨淡」下拉（跟随全局 / 硬切 0 s / 0.2 / 0.35 / 0.8 / 1.2 s + 场景非预设值动态项）→
+> localStorage + payload `fade_s`；写入场景/从场景载入/自动同步/另存项目往返；序列进入镜头时用
+> 该镜头 `fade_s`，否则全局 `#shot-fade`（0/<30 ms 硬切，2 s 夹取）；fade-override E2E **15/15**
+> （0.2 s 覆盖淡出 80–450 ms、0 s 无遮罩、跟随全局 550–1200 ms、写入/载入 0 保留与缺省省略、422 校验）。
+> **只覆盖时长：仍非帧精确；仅序列播放入场（第 1 镜头/跳转/撤销不淡）；无逐镜头缓动/类型/重叠/转场关键帧、
+> 无淡出/循环；预设值不能手输（非预设只能从场景带入）；本地与场景仍两份拷贝；旧版二进制拒绝含 fade_s 的场景。**
 > **仍未做**：真正的实时渲染循环/逐帧 60 fps 视口与帧流式传输
 > （当前 tick 只推进模拟/遥测，不逐帧出图；编辑器视口仍是 PNG）、套索/替换式框选、层级/父子、
 > 移动中心环、vertex/edge 吸附与法线对齐（当前 SURFACE 为 AABB 命中、枢轴贴点无 resting offset）、AABB 盒角/面吸附与轮廓、动画 bounds、
@@ -233,7 +242,7 @@
 > 实时相机预览/滚轮逐事件重渲染延迟、光标枢轴/碰撞/俯仰限制/正交相机/聚焦全部、
 > 圆环远半遮挡、分项吸附值菜单（当前 Shift+点击循环）、
 > 锁定持久化/删除保护、子网格拾取、多槽/跨设备草稿恢复与合并/项目资产、
-> 相机镜头双向同步/冲突合并/帧精确跨淡（当前为单张旧帧快照遮罩）/缓动/剪辑/循环/暂停/seek、镜头管理 undo/多选/拖拽排序、Profiler 主线程/GPU/帧级与导出、服务端 Jobs 后台队列/调度/取消/进度/日志清理/流式、片段管理/可编辑 F 曲线/实时动画求值、
+> 相机镜头双向同步/冲突合并/帧精确跨淡（当前为单张旧帧快照遮罩；逐镜头淡出时长已可覆盖）/逐镜头缓动与类型/剪辑/循环/暂停/seek、镜头管理 undo/多选/拖拽排序、Profiler 主线程/GPU/帧级与导出、服务端 Jobs 后台队列/调度/取消/进度/日志清理/流式、片段管理/可编辑 F 曲线/实时动画求值、
 > jobs/evidence、真实外部数据源、authored HDRI 等（P1/P2）；Talos 的 Preferences/
 > 快捷键（仅 6 个可映射，固定 Ctrl 键不可改）/Jobs 持久队列/实时视口仍是差距；项目系统已有另存为/列表/打开/重命名/两步删除/
 > Ctrl+S/脏标记/自动保存开关/草稿恢复/回收站/空白新项目（无项目内资产/缩略图/预设）。详见
@@ -280,7 +289,8 @@
 > `docs/nx/P2_44_ANIMATOR_FCURVE_VIEW_REPORT.md`、
 > `docs/nx/P2_45_ANIMATOR_FCURVE_VALUE_DRAG_REPORT.md`、
 > `docs/nx/P2_46_PROJECT_THUMBNAILS_REPORT.md`、
-> `docs/nx/P2_47_SHOT_CROSSFADE_REPORT.md`、RFC 0015–0059。
+> `docs/nx/P2_47_SHOT_CROSSFADE_REPORT.md`、
+> `docs/nx/P2_48_SHOT_FADE_OVERRIDE_REPORT.md`、RFC 0015–0060。
 
 ## 1. 资料来源与阅读范围
 

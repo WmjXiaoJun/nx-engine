@@ -6,6 +6,11 @@
   large viewport, P2-46 after.png snapshots; P2-47 report.
 - Changes: `apps/studio/app.js`, `apps/studio/style.css`, new real-Chrome E2E.
   No server, scene or project schema change; no Rust change.
+- **Follow-up (P2-48, RFC 0060):** each shot may carry an optional
+  `shots[].fade_s` (0..2 s; 0 = hard cut; absent = this RFC's global
+  `#shot-fade`) that overrides the transition duration when the sequence
+  enters that shot. The "no per-shot transition override" note below is
+  superseded for duration; easing/type and frame accuracy remain unimplemented.
 
 ## 1. Problem and constraint
 

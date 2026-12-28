@@ -245,6 +245,10 @@ impl From<SceneMirror> for Scene {
 /// active camera's world pose plus the wait duration used by sequential
 /// playback. `id` is unique within the scene's `shots`; `camera_id` names the
 /// camera entity the pose came from (informational / re-activation hint).
+/// `fade_s` (RFC-0060, P2-48) is the optional per-shot transition override in
+/// seconds used when the Studio sequence enters this shot; `None` follows the
+/// browser's global crossfade preference, and `0.0` means a hard cut for this
+/// shot. Omitted from JSON while `None`.
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
 #[serde(deny_unknown_fields)]
 pub struct CameraShot {
@@ -260,6 +264,8 @@ pub struct CameraShot {
     pub rotation_euler_deg: [f32; 3],
     #[serde(default = "default_shot_duration_s")]
     pub duration_s: f32,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fade_s: Option<f32>,
 }
 
 fn default_shot_duration_s() -> f32 {
@@ -534,6 +540,17 @@ impl Scene {
                     )
                     .with_path(format!("{base}.duration_s")),
                 );
+            }
+            if let Some(fade_s) = shot.fade_s {
+                if !(fade_s.is_finite() && (0.0..=2.0).contains(&fade_s)) {
+                    errors.push(
+                        SceneError::new(
+                            error_code::VALUE,
+                            "camera shot fade_s must be in 0..=2",
+                        )
+                        .with_path(format!("{base}.fade_s")),
+                    );
+                }
             }
         }
 

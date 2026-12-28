@@ -7463,3 +7463,22 @@ body.modal-open {
   display: block;
   user-select: none;
 }
+
+/* P2-48 per-shot crossfade override select in each shot row */
+.shot-fade-wrap {
+  display: flex;
+  align-items: center;
+  gap: 3px;
+  flex: 0 0 auto;
+}
+.shot-fade-override {
+  height: 24px;
+  min-width: 78px;
+  padding: 0 4px;
+  border: 1px solid #3c3c3c;
+  border-radius: 3px;
+  background: #1e1e1e;
+  color: #dcdcdc;
+  font: inherit;
+  font-size: 10px;
+}

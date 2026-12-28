@@ -1,5 +1,11 @@
 # P2-47 Report — Camera shot sequence crossfade: old-frame snapshot overlay over the new after.png
 
+> **Follow-up:** P2-48 adds a per-shot crossfade override (`shots[].fade_s`,
+> 0..2 s; 0 = hard cut; absent = follow the global `#shot-fade` preference) with
+> scene schema validation, a per-row 跨淡 select and write/load/auto-sync
+> round-trip; all 45 E2Es / 666 checks pass. See
+> `P2_48_SHOT_FADE_OVERRIDE_REPORT.md` and RFC 0060.
+
 - Date: 2026-12-28
 - Baseline: P2-46 code `e616f65` / docs `b70aee6` (Rust 573 / 5 ignored; server
   147; MCP 10; 43 Studio E2Es 635 checks; mock 332; CI run `52326330333` 5/5)

@@ -428,7 +428,7 @@ enum SchemaNode {
     /// `Vec<CameraShot>` (`shots`, RFC-0040).
     Shots,
     /// One camera shot (`shots[N]`): id/name/camera_id/translation/
-    /// rotation_euler_deg/duration_s.
+    /// rotation_euler_deg/duration_s/fade_s.
     CameraShot,
     Animator,
     Telemetry,
@@ -683,6 +683,7 @@ fn field_spec(node: SchemaNode, field: &str, light_is_point: bool) -> Option<Fie
             "id" | "name" | "camera_id" => spec(Scalar, NotAllowed),
             "translation" | "rotation_euler_deg" => spec(Vec3, NotAllowed),
             "duration_s" => spec(Scalar, NotAllowed),
+            "fade_s" => spec(Scalar, OptionalScalar),
             _ => None,
         },
         Animator => match field {

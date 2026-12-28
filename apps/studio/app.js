@@ -2856,6 +2856,16 @@ const SCENE_TABS = ['entities', 'materials', 'settings', 'assets'];
     return Math.min(CAMERA_SHOT_MAX_DURATION, Math.max(CAMERA_SHOT_MIN_DURATION, Math.round(raw * 10) / 10));
   }
 
+  // P2-48: per-shot crossfade override (`fade_s`, 0..2 s). null = follow the
+  // global #shot-fade preference; 0 = hard cut for the transition into this
+  // shot. Only scene-valid values are forwarded to the scene payload.
+  function shotFadeOverride(shot) {
+    if (shot?.fade_s === undefined || shot?.fade_s === null || shot?.fade_s === '') return null;
+    const raw = Number(shot.fade_s);
+    if (!Number.isFinite(raw) || raw < 0 || raw > 2) return null;
+    return Math.round(raw * 100) / 100;
+  }
+
   function loadSceneShots() {
     const store = loadShotsStore();
     const list = store.scenes[sceneShotKey()];
@@ -2872,26 +2882,35 @@ const SCENE_TABS = ['entities', 'materials', 'settings', 'assets'];
   function sceneStoredShots() {
     const raw = sceneData()?.shots;
     if (!Array.isArray(raw)) return [];
-    return raw.map((shot) => ({
-      id: shot?.id,
-      name: shot?.name,
-      cameraId: shot?.camera_id,
-      translation: shot?.translation,
-      rotation: shot?.rotation_euler_deg,
-      duration_s: shot?.duration_s ?? CAMERA_SHOT_DEFAULT_DURATION,
-      createdAt: '',
-    })).filter(isValidCameraShot);
+    return raw.map((shot) => {
+      const mapped = {
+        id: shot?.id,
+        name: shot?.name,
+        cameraId: shot?.camera_id,
+        translation: shot?.translation,
+        rotation: shot?.rotation_euler_deg,
+        duration_s: shot?.duration_s ?? CAMERA_SHOT_DEFAULT_DURATION,
+        createdAt: '',
+      };
+      if (shot?.fade_s !== undefined && shot?.fade_s !== null) mapped.fade_s = Number(shot.fade_s);
+      return mapped;
+    }).filter(isValidCameraShot);
   }
 
   function localShotsPayload(shots) {
-    return shots.map((shot) => ({
-      id: shot.id,
-      name: shot.name,
-      camera_id: shot.cameraId,
-      translation: shot.translation.slice(0, 3).map(Number),
-      rotation_euler_deg: shot.rotation.slice(0, 3).map(Number),
-      duration_s: shotDuration(shot),
-    }));
+    return shots.map((shot) => {
+      const payload = {
+        id: shot.id,
+        name: shot.name,
+        camera_id: shot.cameraId,
+        translation: shot.translation.slice(0, 3).map(Number),
+        rotation_euler_deg: shot.rotation.slice(0, 3).map(Number),
+        duration_s: shotDuration(shot),
+      };
+      const fade = shotFadeOverride(shot);
+      if (fade !== null) payload.fade_s = fade;
+      return payload;
+    });
   }
 
   function shotsMatchScene(shots = loadSceneShots()) {
@@ -3209,6 +3228,38 @@ const SCENE_TABS = ['entities', 'materials', 'settings', 'assets'];
     scheduleShotAutoSync();
   }
 
+  function updateCameraShotFade(id, rawValue) {
+    if (state.shotPlayback) return;
+    const shots = loadSceneShots();
+    const shot = shots.find((item) => item.id === id);
+    if (!shot) return;
+    const raw = String(rawValue ?? '').trim();
+    if (raw === '') {
+      delete shot.fade_s;
+    } else {
+      const value = Number(raw);
+      if (!Number.isFinite(value)) {
+        shotError('跨淡覆盖必须是 0–2 秒的数字，或选择「跟随全局」。');
+        return;
+      }
+      shot.fade_s = Math.min(2, Math.max(0, Math.round(value * 100) / 100));
+    }
+    if (!saveSceneShots(shots)) {
+      shotError('无法写入 localStorage（镜头跨淡未更新）。');
+      return;
+    }
+    shotError('');
+    const override = shotFadeOverride(shot);
+    const globalFade = Math.max(0, Math.min(2, Number(state.shotCrossfade) || 0));
+    appendSystem('info', override === null
+      ? `镜头「${shot.name}」跨淡覆盖：跟随全局（当前 ${globalFade.toFixed(2)} s）`
+      : override === 0
+        ? `镜头「${shot.name}」进入时跨淡：硬切（0 s；仅该镜头；其他镜头跟随全局 ${globalFade.toFixed(2)} s）`
+        : `镜头「${shot.name}」进入时跨淡：${override.toFixed(2)} s（覆盖全局 ${globalFade.toFixed(2)} s；仅序列播放入场）`);
+    renderSequencer();
+    scheduleShotAutoSync();
+  }
+
   function captureShotFadeSnapshot() {
     const img = els.viewportImage;
     if (!img || !img.complete || !img.naturalWidth || !img.naturalHeight) return null;
@@ -3301,7 +3352,11 @@ const SCENE_TABS = ['entities', 'materials', 'settings', 'assets'];
         if (!shot) break;
         state.shotPlayback = { token, index, total: shots.length, currentId: shot.id };
         renderSequencer();
-        const fadeMs = Math.min(2000, Math.max(0, Number(state.shotCrossfade) || 0) * 1000);
+        // P2-48: the entering shot may override the global crossfade duration
+        // (0 = hard cut for this transition; null = follow #shot-fade).
+        const fadeOverride = shotFadeOverride(shot);
+        const fadeSeconds = fadeOverride === null ? Math.max(0, Number(state.shotCrossfade) || 0) : fadeOverride;
+        const fadeMs = Math.min(2000, Math.max(0, fadeSeconds) * 1000);
         let overlay = null;
         let oldSrc = '';
         if (index > 0 && fadeMs >= 30) {
@@ -3694,6 +3749,24 @@ const SCENE_TABS = ['entities', 'materials', 'settings', 'assets'];
             onchange: (event) => updateCameraShotDuration(shot.id, Number(event.currentTarget.value)),
           }),
           el('span', { class: 'field-note', text: 's' }),
+        ),
+        el(
+          'label',
+          { class: 'shot-fade-wrap', title: '进入该镜头时的跨淡覆盖（仅播放序列；0=硬切；跟随全局使用上方跨淡选择；0–2 s）' },
+          el('span', { class: 'field-note', text: '跨淡' }),
+          (() => {
+            const override = shotFadeOverride(shot);
+            const select = el('select', {
+              class: 'shot-fade-override', 'data-shot-id': shot.id, disabled: playing,
+              'aria-label': `镜头 ${index + 1} 跨淡覆盖`,
+              onchange: (event) => updateCameraShotFade(shot.id, event.currentTarget.value),
+            });
+            const options = [['', '跟随全局'], ['0', '硬切 0 s'], ['0.2', '0.2 s'], ['0.35', '0.35 s'], ['0.8', '0.8 s'], ['1.2', '1.2 s']];
+            if (override !== null && !options.some(([value]) => value === String(override))) options.push([String(override), `${override} s`]);
+            for (const [value, label] of options) select.append(el('option', { value, text: label }));
+            select.value = override === null ? '' : String(override);
+            return select;
+          })(),
         ),
         el('button', {
           type: 'button', class: 'btn btn-xs btn-ghost shot-delete', 'data-shot-id': shot.id,
