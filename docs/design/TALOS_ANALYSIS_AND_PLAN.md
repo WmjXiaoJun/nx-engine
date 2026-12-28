@@ -8,7 +8,7 @@
   NX 已有 SceneStore 事务/图像 diff/Studio/严格 schema 等很好的底座，接下来要补齐 **Agent 接口层、资产浏览器、
   交互式 viewport/sequencer、项目与工作区、质量/性能反馈**。
 
-> **实施状态（2026-12-28，P2-3 → P2-46）**：P0-A `nx-mcp` 已落地（**20 tools**，真实后端
+> **实施状态（2026-12-28，P2-3 → P2-47）**：P0-A `nx-mcp` 已落地（**20 tools**，真实后端
 > smoke 33/33）；P0-B 泵房旗舰已落地并追加 `settings.cinematic`（SSR/SSAO/程序化 IBL/
 > 体积雾/DOF/色散/暗角）、`scene.overlays` 动态 HUD 文字和 `Material.alpha_mode`；
 > P0-C 资产浏览器首版已落地（`/api/assets` + `/api/asset-file` + Studio `资产` 页签，
@@ -215,6 +215,17 @@
 > 再次另存为才刷新）；无封面/帧/裁剪选择；固定 cover 裁切；全尺寸 PNG（~98–124 KB）无压缩/多尺寸/etag；
 > 无内置场景/回收站列表/最近/历史/资源库缩略图（回收站列表未扩展）；JSON 在服务端生命周期外被删会遗留 sidecar（仅 gitignore）；
 > 无拖拽排序/选择态。**
+> **P2-47 镜头序列跨淡**：`#shot-fade`（0/0.2/0.35/0.8/1.2 s，默认 0.35 s，localStorage
+> `nx.studio.shots.crossfade.v1`；修复缺省 key 时 `Number(null)===0` 变成硬切的问题）；
+> `playCameraShotSequence` 从第 2 个镜头起：视口截图（640×360 PNG data URL）→ `#shot-fade-overlay`
+> 盖在 `#viewport-stage` → 既有 `jumpCameraShot`（1 次 CAS apply+渲染）→ `waitForShotImageSwap`
+> 等新 `after.png` 加载（20 s 超时）→ WAAPI `opacity 1→0` 线性淡出（`min(2000, v*1000)` ms）
+> → 再等镜头时长；0 s/<30 ms 硬切；单步/列表跳转/撤销不跨淡；停止立即清遮罩；
+> crossfade E2E **16/16**（旧帧像素哈希=播放前视口、渐变中间透明度、遮罩下新帧哈希不同、
+> 0.8 s 持久化、0 s 无遮罩、停止清遮罩）。**非帧精确：旧画面是 apply 前单张静态快照，
+> 淡出在新 after.png 加载后才开始（渲染慢时旧帧停留）；仅序列播放；无逐镜头转场/缓动/类型；
+> 快照不含 gizmo/HUD/运行时帧；全尺寸 PNG；偏好不随项目保存；停止不取消在途 apply；
+> 序列总时长因 swap+fade 增加。**
 > **仍未做**：真正的实时渲染循环/逐帧 60 fps 视口与帧流式传输
 > （当前 tick 只推进模拟/遥测，不逐帧出图；编辑器视口仍是 PNG）、套索/替换式框选、层级/父子、
 > 移动中心环、vertex/edge 吸附与法线对齐（当前 SURFACE 为 AABB 命中、枢轴贴点无 resting offset）、AABB 盒角/面吸附与轮廓、动画 bounds、
@@ -222,7 +233,7 @@
 > 实时相机预览/滚轮逐事件重渲染延迟、光标枢轴/碰撞/俯仰限制/正交相机/聚焦全部、
 > 圆环远半遮挡、分项吸附值菜单（当前 Shift+点击循环）、
 > 锁定持久化/删除保护、子网格拾取、多槽/跨设备草稿恢复与合并/项目资产、
-> 相机镜头双向同步/冲突合并/跨淡/缓动/剪辑/循环/暂停/seek、镜头管理 undo/多选/拖拽排序、Profiler 主线程/GPU/帧级与导出、服务端 Jobs 后台队列/调度/取消/进度/日志清理/流式、片段管理/可编辑 F 曲线/实时动画求值、
+> 相机镜头双向同步/冲突合并/帧精确跨淡（当前为单张旧帧快照遮罩）/缓动/剪辑/循环/暂停/seek、镜头管理 undo/多选/拖拽排序、Profiler 主线程/GPU/帧级与导出、服务端 Jobs 后台队列/调度/取消/进度/日志清理/流式、片段管理/可编辑 F 曲线/实时动画求值、
 > jobs/evidence、真实外部数据源、authored HDRI 等（P1/P2）；Talos 的 Preferences/
 > 快捷键（仅 6 个可映射，固定 Ctrl 键不可改）/Jobs 持久队列/实时视口仍是差距；项目系统已有另存为/列表/打开/重命名/两步删除/
 > Ctrl+S/脏标记/自动保存开关/草稿恢复/回收站/空白新项目（无项目内资产/缩略图/预设）。详见
@@ -268,7 +279,8 @@
 > `docs/nx/P2_43_SEQUENCER_KEY_DRAG_REPORT.md`、
 > `docs/nx/P2_44_ANIMATOR_FCURVE_VIEW_REPORT.md`、
 > `docs/nx/P2_45_ANIMATOR_FCURVE_VALUE_DRAG_REPORT.md`、
-> `docs/nx/P2_46_PROJECT_THUMBNAILS_REPORT.md`、RFC 0015–0058。
+> `docs/nx/P2_46_PROJECT_THUMBNAILS_REPORT.md`、
+> `docs/nx/P2_47_SHOT_CROSSFADE_REPORT.md`、RFC 0015–0059。
 
 ## 1. 资料来源与阅读范围
 

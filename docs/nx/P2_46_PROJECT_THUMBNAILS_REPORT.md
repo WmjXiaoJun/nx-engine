@@ -1,5 +1,10 @@
 # P2-46 Report — Project thumbnails: after.png snapshot at Save As, URL + lifecycle
 
+> **Follow-up:** P2-47 adds camera shot sequence crossfade (old-frame snapshot
+> overlay over the new after.png, `#shot-fade` preference, hard-cut/stop
+> paths); all 44 E2Es / 651 checks pass. See
+> `P2_47_SHOT_CROSSFADE_REPORT.md` and RFC 0059.
+
 - Date: 2026-12-28
 - Baseline: P2-45 code `8fd3cf5` / docs `c1aa163` (Rust 573 / 5 ignored; server
   147; MCP 10; 42 Studio E2Es 622 checks; mock 332; CI run `52321421212` 5/5)

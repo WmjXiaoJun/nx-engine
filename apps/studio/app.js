@@ -275,6 +275,7 @@ const SCENE_TABS = ['entities', 'materials', 'settings', 'assets'];
     shotPlayToken: 0,
     shotRenameId: null,
     shotAutoSync: false,
+    shotCrossfade: 0.35,
     shotAutoSyncTimer: null,
     logLevel: 'all',
     logQuery: '',
@@ -2916,6 +2917,22 @@ const SCENE_TABS = ['entities', 'materials', 'settings', 'assets'];
     }
   }
 
+  function loadShotCrossfadePref() {
+    try {
+      const stored = window.localStorage?.getItem(SHOT_CROSSFADE_STORAGE_KEY);
+      const raw = stored === null || stored === undefined || stored.trim() === '' ? NaN : Number(stored);
+      state.shotCrossfade = Number.isFinite(raw) && raw >= 0 && raw <= 2 ? raw : 0.35;
+    } catch {
+      state.shotCrossfade = 0.35;
+    }
+  }
+
+  function saveShotCrossfadePref() {
+    try {
+      window.localStorage?.setItem(SHOT_CROSSFADE_STORAGE_KEY, String(state.shotCrossfade));
+    } catch {}
+  }
+
   function setShotAutoSync(enabled) {
     state.shotAutoSync = Boolean(enabled);
     try {
@@ -3192,10 +3209,72 @@ const SCENE_TABS = ['entities', 'materials', 'settings', 'assets'];
     scheduleShotAutoSync();
   }
 
+  function captureShotFadeSnapshot() {
+    const img = els.viewportImage;
+    if (!img || !img.complete || !img.naturalWidth || !img.naturalHeight) return null;
+    try {
+      const canvas = document.createElement('canvas');
+      canvas.width = img.naturalWidth;
+      canvas.height = img.naturalHeight;
+      const context = canvas.getContext('2d');
+      if (!context) return null;
+      context.drawImage(img, 0, 0);
+      return canvas.toDataURL('image/png');
+    } catch {
+      return null;
+    }
+  }
+
+  function showShotFadeOverlay(dataUrl) {
+    clearShotFadeOverlay();
+    const stage = document.querySelector('#viewport-stage');
+    if (!stage || !dataUrl) return null;
+    const overlay = el(
+      'div',
+      { class: 'shot-fade-overlay', id: 'shot-fade-overlay', 'aria-hidden': 'true' },
+      el('img', { src: dataUrl, alt: '上一镜头画面（跨淡）', draggable: 'false' }),
+    );
+    stage.append(overlay);
+    return overlay;
+  }
+
+  function clearShotFadeOverlay() {
+    for (const node of document.querySelectorAll('#shot-fade-overlay')) node.remove();
+  }
+
+  async function waitForShotImageSwap(oldSrc, token, timeoutMs = 20000) {
+    const started = Date.now();
+    while (Date.now() - started < timeoutMs) {
+      if (state.shotPlayToken !== token) return false;
+      const img = els.viewportImage;
+      const current = img?.currentSrc || img?.src || '';
+      if (img && current && current !== oldSrc && img.complete && img.naturalWidth > 0) return true;
+      await new Promise((resolve) => setTimeout(resolve, 40));
+    }
+    return false;
+  }
+
+  async function fadeShotOverlay(overlay, ms) {
+    if (!overlay) return;
+    try {
+      if (typeof overlay.animate === 'function') {
+        const animation = overlay.animate([{ opacity: 1 }, { opacity: 0 }], { duration: ms, easing: 'linear', fill: 'forwards' });
+        await Promise.race([
+          animation.finished.catch(() => {}),
+          new Promise((resolve) => setTimeout(resolve, ms + 200)),
+        ]);
+      } else {
+        await new Promise((resolve) => setTimeout(resolve, ms));
+      }
+    } catch {}
+    overlay.remove();
+  }
+
   function stopCameraShotPlayback() {
     if (!state.shotPlayback) return;
     state.shotPlayToken += 1;
     state.shotPlayback = null;
+    clearShotFadeOverlay();
     appendSystem('info', '已停止镜头序列播放');
     renderSequencer();
   }
@@ -3222,8 +3301,34 @@ const SCENE_TABS = ['entities', 'materials', 'settings', 'assets'];
         if (!shot) break;
         state.shotPlayback = { token, index, total: shots.length, currentId: shot.id };
         renderSequencer();
+        const fadeMs = Math.min(2000, Math.max(0, Number(state.shotCrossfade) || 0) * 1000);
+        let overlay = null;
+        let oldSrc = '';
+        if (index > 0 && fadeMs >= 30) {
+          const snapshot = captureShotFadeSnapshot();
+          if (snapshot) {
+            oldSrc = els.viewportImage?.currentSrc || els.viewportImage?.src || '';
+            overlay = showShotFadeOverlay(snapshot);
+          }
+        }
         const jumped = await jumpCameraShot(shot.id, { fromPlayback: true });
-        if (!jumped) { ok = false; break; }
+        if (!jumped) {
+          if (overlay) overlay.remove();
+          ok = false;
+          break;
+        }
+        if (token !== state.shotPlayToken) {
+          if (overlay) overlay.remove();
+          break;
+        }
+        if (overlay) {
+          await waitForShotImageSwap(oldSrc, token, 20000);
+          if (token !== state.shotPlayToken) {
+            overlay.remove();
+            break;
+          }
+          await fadeShotOverlay(overlay, fadeMs);
+        }
         if (token !== state.shotPlayToken) break;
         if (index < shots.length - 1) {
           await new Promise((resolve) => setTimeout(resolve, Math.round(shotDuration(shot) * 1000)));
@@ -3232,6 +3337,7 @@ const SCENE_TABS = ['entities', 'materials', 'settings', 'assets'];
     } finally {
       if (token === state.shotPlayToken) {
         state.shotPlayback = null;
+        clearShotFadeOverlay();
         appendSystem(ok ? 'success' : 'error', ok ? '镜头序列播放完成' : '镜头序列播放中止');
         renderSequencer();
       }
@@ -3388,11 +3494,28 @@ const SCENE_TABS = ['entities', 'materials', 'settings', 'assets'];
         recordCameraShot(nameInput.value);
       }
     });
+    const fadeSelect = el('select', {
+      id: 'shot-fade', 'aria-label': '镜头跨淡时长',
+      title: '镜头序列播放时旧画面→新镜头的跨淡时长（0=硬切；单步/跳转不受影响）',
+    });
+    for (const [value, label] of [['0', '跨淡: 关'], ['0.2', '跨淡 0.2s'], ['0.35', '跨淡 0.35s'], ['0.8', '跨淡 0.8s'], ['1.2', '跨淡 1.2s']]) {
+      fadeSelect.append(el('option', { value, text: label }));
+    }
+    fadeSelect.value = String(state.shotCrossfade ?? 0.35);
+    fadeSelect.disabled = playing;
+    fadeSelect.addEventListener('change', () => {
+      state.shotCrossfade = Math.max(0, Math.min(2, Number(fadeSelect.value) || 0));
+      saveShotCrossfadePref();
+      appendSystem('info', state.shotCrossfade > 0
+        ? `镜头序列跨淡：${state.shotCrossfade.toFixed(2)} s（仅播放序列；每镜头仍 1 次 apply/渲染）`
+        : '镜头序列跨淡：关（硬切）');
+    });
     section.append(el(
       'div',
       { class: 'shot-toolbar' },
       nameInput,
       recordButton,
+      fadeSelect,
       el('button', {
         type: 'button', class: 'btn btn-sm btn-ghost', id: 'shot-prev', title: '跳到上一个镜头',
         disabled: playing,
@@ -6061,6 +6184,7 @@ const SCENE_TABS = ['entities', 'materials', 'settings', 'assets'];
   const CAMERA_SHOT_MAX_DURATION = 20;
   const AUTOSAVE_STORAGE_KEY = 'nx.studio.autosave.v1';
   const SHOT_AUTOSYNC_STORAGE_KEY = 'nx.studio.shots.autosync.v1';
+  const SHOT_CROSSFADE_STORAGE_KEY = 'nx.studio.shots.crossfade.v1';
   const LAYOUT_DRAWER_STORAGE_KEY = 'nx.studio.layout.drawer-collapsed.v1';
   const LAYOUT_MAX_STORAGE_KEY = 'nx.studio.layout.viewport-max.v1';
   const JOBS_STORAGE_KEY = 'nx.studio.jobs.v1';
@@ -13000,6 +13124,7 @@ const SCENE_TABS = ['entities', 'materials', 'settings', 'assets'];
     loadLayoutPrefs();
     loadAutoSavePref();
     loadShotAutoSyncPref();
+    loadShotCrossfadePref();
     loadJobsJournal();
     if (!els.app) return;
     els.sendIcon.innerHTML = ICONS.send;
