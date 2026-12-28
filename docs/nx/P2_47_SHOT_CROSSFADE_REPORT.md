@@ -71,7 +71,7 @@
 | Node mock smoke | 332/332 |
 | Rust 12-package suite | **573 passed / 0 failed / 5 ignored** (unchanged; no server edit) |
 | `nx_studio_server --lib` / `nx_mcp` | 147 / 10 |
-| GitHub Actions `nx-ci` | P2-47 push (run `TBD`, commit `TBD`): pending |
+| GitHub Actions `nx-ci` | run `52331499723` (commit `2860504`): **5/5 jobs success** — core Ubuntu + Windows, Bevy integration crates, wasm32 check, Studio mock smoke 332 |
 
 Artifacts: `out/studio/verify/camera-shot-crossfade-e2e/` (result JSON,
 `shot-crossfade-toolbar.png`, `shot-crossfade-overlay.png`,
