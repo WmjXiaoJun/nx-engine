@@ -3,6 +3,12 @@
 > **Follow-up:** P2-37 adds the large viewport layout (default-collapsed drawer
 > + 铺满 mode); all 34 E2Es pass. See `P2_37_LARGE_VIEWPORT_LAYOUT_REPORT.md`
 > and RFC 0049.
+>
+> **P2-49 follow-up:** checkpoint rows in this tab can now be renamed and
+> two-step deleted (`POST /api/checkpoint-rename` / `POST /api/checkpoint-delete`,
+> inline form, 4 s arm, persisted + audited; scene/revision/generation/undo
+> untouched); all 46 E2Es / 683 checks pass. See
+> `P2_49_CHECKPOINT_MANAGEMENT_REPORT.md` and RFC 0061.
 
 - Date: 2026-12-21
 - Baseline: P2-35 code `9381314` / docs `fcd4761` (Rust 573 / 5 ignored; server

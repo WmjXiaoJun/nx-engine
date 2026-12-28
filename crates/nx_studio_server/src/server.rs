@@ -28,7 +28,8 @@ use nx_scene::Scene;
 use serde_json::{json, Value};
 
 use crate::body::{
-    parse_apply_body, parse_checkpoint_body, parse_model_body, parse_pick_body, parse_pick_box_body,
+    parse_apply_body, parse_checkpoint_body, parse_checkpoint_delete_body,
+    parse_checkpoint_rename_body, parse_model_body, parse_pick_body, parse_pick_box_body,
     parse_project_name_body, parse_project_rename_body,
     parse_open_scene_body, parse_prompt_body, parse_restore_body, parse_runtime_control_body,
     parse_runtime_preview_body,
@@ -340,7 +341,7 @@ fn require_method(method: &str, expected: &str) -> Result<(), StudioError> {
     }
 }
 
-const API_ENDPOINTS_HINT: &str = "可用端点：GET /api/state · GET /api/scene · GET /api/models · GET /api/usage · GET /api/persistence · GET /api/diagnostics · GET /api/runtime · POST /api/runtime/preview · POST /api/prompt · POST /api/apply · POST /api/undo · POST /api/redo · POST /api/checkpoint · POST /api/restore · POST /api/model";
+const API_ENDPOINTS_HINT: &str = "可用端点：GET /api/state · GET /api/scene · GET /api/models · GET /api/usage · GET /api/persistence · GET /api/diagnostics · GET /api/runtime · POST /api/runtime/preview · POST /api/prompt · POST /api/apply · POST /api/undo · POST /api/redo · POST /api/checkpoint · POST /api/checkpoint-rename · POST /api/checkpoint-delete · POST /api/restore · POST /api/model";
 
 fn route(req: &HttpRequest, shared: &Shared) -> Result<HttpResponse, StudioError> {
     let path = req.path.as_str();
@@ -448,6 +449,14 @@ fn route_api(req: &HttpRequest, shared: &Shared) -> Result<HttpResponse, StudioE
         "/api/checkpoint" => {
             require_method(method, "POST")?;
             handle_checkpoint(req, shared)
+        }
+        "/api/checkpoint-rename" => {
+            require_method(method, "POST")?;
+            handle_checkpoint_rename(req, shared)
+        }
+        "/api/checkpoint-delete" => {
+            require_method(method, "POST")?;
+            handle_checkpoint_delete(req, shared)
         }
         "/api/restore" => {
             require_method(method, "POST")?;
@@ -628,6 +637,29 @@ fn handle_checkpoint(req: &HttpRequest, shared: &Shared) -> Result<HttpResponse,
         guard.create_checkpoint(request)
     };
     Ok(HttpResponse::json(201, &payload))
+}
+
+fn handle_checkpoint_rename(req: &HttpRequest, shared: &Shared) -> Result<HttpResponse, StudioError> {
+    let value = parse_json_body(&req.body)?;
+    let (id, label) = parse_checkpoint_rename_body(value.as_ref())?;
+    let payload = {
+        let mut guard = lock_state(&shared.state);
+        guard.rename_checkpoint(&id, label)?
+    };
+    Ok(HttpResponse::json(200, &payload))
+}
+
+fn handle_checkpoint_delete(req: &HttpRequest, shared: &Shared) -> Result<HttpResponse, StudioError> {
+    let value = parse_json_body(&req.body)?.ok_or_else(|| {
+        StudioError::bad_request("缺少请求体；期望 {\"id\": \"cp-1\"}")
+            .hint(r#"{"id": "cp-1"}（id 来自 GET /api/scene 的 checkpoints）"#)
+    })?;
+    let id = parse_checkpoint_delete_body(&value)?;
+    let payload = {
+        let mut guard = lock_state(&shared.state);
+        guard.delete_checkpoint(&id)?
+    };
+    Ok(HttpResponse::json(200, &payload))
 }
 
 fn handle_restore(req: &HttpRequest, shared: &Shared) -> Result<HttpResponse, StudioError> {
@@ -1664,6 +1696,8 @@ fn print_banner(shared: &Shared) {
     println!("           POST /api/apply          CAS(rev+gen) → 渲染 + diff（分辨率变化自动按新尺寸重渲染 before）→ 提交");
     println!("           POST /api/undo|redo      SceneStore::undo/redo → 重渲染当前场景 → 返回 state + outcome");
     println!("           POST /api/checkpoint     内存快照（FIFO 64，不改 revision/generation/undo）");
+    println!("           POST /api/checkpoint-rename  重命名检查点（仅 label；不改快照/顺序/revision/generation/undo；持久化）");
+    println!("           POST /api/checkpoint-delete  删除检查点（移除快照，不可恢复；不改 scene/revision/generation/undo；持久化）");
     println!("           POST /api/restore        恢复检查点（SceneStore::restore：revision+1、可 undo）+ 重渲染/diff");
     println!("           GET  /api/models         模型目录/readiness；POST /api/model 切换（仅 ready；不改 scene/history）");
     println!("           GET  /api/usage          会话累计 requests/attempts/tokens");
@@ -2200,6 +2234,139 @@ mod tests {
     }
 
     #[test]
+    fn checkpoint_rename_and_delete_over_http() {
+        let shared = shared_with_persistence(EnvInputs::default(), "checkpoint_manage_http", &["--fresh"]);
+        for label in ["one", "two", "three"] {
+            let (status, _, _) = roundtrip(
+                shared.clone(),
+                &post("/api/checkpoint", &format!(r#"{{"label":"{label}"}}"#)),
+            );
+            assert_eq!(status, 201);
+        }
+        let (_, _, scene) = roundtrip(shared.clone(), &get("/api/scene"));
+        assert_eq!(scene["checkpoints"].as_array().map(Vec::len), Some(3));
+
+        // Rename cp-2 (label trimmed): response carries the updated summary,
+        // top-level state + nested state copy; scene/revision/generation/undo
+        // and checkpoint order are unchanged.
+        let (status, _, renamed) = roundtrip(
+            shared.clone(),
+            &post("/api/checkpoint-rename", r#"{"id":"cp-2","label":"  renamed two  "}"#),
+        );
+        assert_eq!(status, 200, "payload: {renamed}");
+        assert_eq!(
+            renamed["checkpoint"],
+            json!({"id": "cp-2", "label": "renamed two", "revision": 0, "generation": 0})
+        );
+        assert_eq!(renamed["revision"], 0);
+        assert_eq!(renamed["generation"], 0);
+        assert_eq!(renamed["state"]["checkpoints"].as_array().map(Vec::len), Some(3));
+        let (_, _, state) = roundtrip(shared.clone(), &get("/api/state"));
+        assert_eq!(state["revision"], 0);
+        assert_eq!(state["generation"], 0);
+        assert_eq!(state["can_undo"], false, "rename must not push undo");
+        assert_eq!(state["checkpoints"][1]["label"], "renamed two");
+        let log = state["log"].as_array().expect("log");
+        let last = log.last().expect("log entry");
+        assert_eq!(last["event"], "checkpoint.rename");
+        assert_eq!(last["checkpoint"], "cp-2");
+        assert_eq!(last["revision"], 0);
+        assert_eq!(last["generation"], 0);
+        assert!(
+            last["message"].as_str().unwrap_or("").contains("已重命名检查点 cp-2"),
+            "log: {last}"
+        );
+        let saved = crate::persistence::load_state(&shared.config.state_file)
+            .expect("saved state after rename");
+        assert_eq!(
+            saved.checkpoints.iter().find(|checkpoint| checkpoint.id == "cp-2").map(|checkpoint| checkpoint.label.as_str()),
+            Some("renamed two")
+        );
+        let (_, _, scene) = roundtrip(shared.clone(), &get("/api/scene"));
+        let ids: Vec<&str> = scene["checkpoints"].as_array().expect("checkpoints").iter().filter_map(|cp| cp["id"].as_str()).collect();
+        assert_eq!(ids, vec!["cp-1", "cp-2", "cp-3"], "rename keeps order");
+
+        // Unknown id + bad bodies for rename: no state change.
+        let (status, _, missing) = roundtrip(
+            shared.clone(),
+            &post("/api/checkpoint-rename", r#"{"id":"cp-999","label":"x"}"#),
+        );
+        assert_eq!(status, 404);
+        assert_eq!(missing["code"], "E_CHECKPOINT_NOT_FOUND");
+        assert_eq!(missing["checkpoint"], "cp-999");
+        for body in [
+            "",
+            "{}",
+            r#"{"id":"cp-2"}"#,
+            r#"{"id":"cp-2","label":""}"#,
+            r#"{"id":"cp-2","label":"   "}"#,
+            r#"{"id":"cp-2","label":3}"#,
+            r#"{"id":"cp-2","label":"x","extra":1}"#,
+            "[]",
+            "{bad json",
+        ] {
+            let (status, _, payload) = roundtrip(shared.clone(), &post("/api/checkpoint-rename", body));
+            assert_eq!(status, 400, "body: {body} payload: {payload}");
+            assert!(payload["error"].is_string(), "body: {body} payload: {payload}");
+        }
+        let (_, _, scene) = roundtrip(shared.clone(), &get("/api/scene"));
+        assert_eq!(scene["checkpoints"][1]["label"], "renamed two");
+
+        // Delete cp-2: removed from state/file, order of the rest preserved,
+        // scope untouched; the deleted id can no longer be restored.
+        let (status, _, deleted) = roundtrip(
+            shared.clone(),
+            &post("/api/checkpoint-delete", r#"{"id":"cp-2"}"#),
+        );
+        assert_eq!(status, 200, "payload: {deleted}");
+        assert_eq!(
+            deleted["deleted"],
+            json!({"id": "cp-2", "label": "renamed two", "revision": 0, "generation": 0})
+        );
+        assert_eq!(deleted["revision"], 0);
+        assert_eq!(deleted["generation"], 0);
+        assert_eq!(deleted["state"]["checkpoints"].as_array().map(Vec::len), Some(2));
+        let (_, _, scene) = roundtrip(shared.clone(), &get("/api/scene"));
+        let ids: Vec<&str> = scene["checkpoints"].as_array().expect("checkpoints").iter().filter_map(|cp| cp["id"].as_str()).collect();
+        assert_eq!(ids, vec!["cp-1", "cp-3"], "remaining order preserved");
+        let (_, _, state) = roundtrip(shared.clone(), &get("/api/state"));
+        assert_eq!(state["revision"], 0);
+        assert_eq!(state["can_undo"], false, "delete must not push undo");
+        let last = state["log"].as_array().expect("log").last().expect("log entry").clone();
+        assert_eq!(last["event"], "checkpoint.delete");
+        assert_eq!(last["checkpoint"], "cp-2");
+        assert!(last["message"].as_str().unwrap_or("").contains("已删除检查点 cp-2"));
+        let saved = crate::persistence::load_state(&shared.config.state_file)
+            .expect("saved state after delete");
+        assert_eq!(saved.checkpoints.len(), 2);
+        assert!(saved.checkpoints.iter().all(|checkpoint| checkpoint.id != "cp-2"));
+
+        let (status, _, restore) = roundtrip(shared.clone(), &post("/api/restore", r#"{"id":"cp-2"}"#));
+        assert_eq!(status, 404);
+        assert_eq!(restore["code"], "E_CHECKPOINT_NOT_FOUND");
+        let (_, _, scene) = roundtrip(shared.clone(), &get("/api/scene"));
+        assert_eq!(scene["revision"], 0, "rename/delete never advance the revision");
+        let ids: Vec<&str> = scene["checkpoints"].as_array().expect("checkpoints").iter().filter_map(|cp| cp["id"].as_str()).collect();
+        assert_eq!(ids, vec!["cp-1", "cp-3"], "remaining checkpoints stay available");
+
+        // Unknown id + bad bodies for delete: no state change.
+        let (status, _, missing) = roundtrip(
+            shared.clone(),
+            &post("/api/checkpoint-delete", r#"{"id":"cp-999"}"#),
+        );
+        assert_eq!(status, 404);
+        assert_eq!(missing["code"], "E_CHECKPOINT_NOT_FOUND");
+        for body in ["", "{}", r#"{"id":""}"#, r#"{"id":"cp-1","x":1}"#, "[]", "{bad json"] {
+            let (status, _, payload) = roundtrip(shared.clone(), &post("/api/checkpoint-delete", body));
+            assert_eq!(status, 400, "body: {body} payload: {payload}");
+            assert!(payload["error"].is_string(), "body: {body} payload: {payload}");
+        }
+        let (_, _, scene) = roundtrip(shared.clone(), &get("/api/scene"));
+        let ids: Vec<&str> = scene["checkpoints"].as_array().expect("checkpoints").iter().filter_map(|cp| cp["id"].as_str()).collect();
+        assert_eq!(ids, vec!["cp-1", "cp-3"], "bad delete bodies change nothing");
+    }
+
+    #[test]
     fn models_and_model_switch_over_http() {
         let shared = shared_for_tests();
 
@@ -2393,6 +2560,8 @@ mod tests {
         for (raw, allow) in [
             (get("/api/redo"), "post"),
             (get("/api/checkpoint"), "post"),
+            (get("/api/checkpoint-rename"), "post"),
+            (get("/api/checkpoint-delete"), "post"),
             (get("/api/restore"), "post"),
             (get("/api/model"), "post"),
             (post("/api/scene", "{}"), "get"),

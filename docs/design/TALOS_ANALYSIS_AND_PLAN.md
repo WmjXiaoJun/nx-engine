@@ -8,7 +8,7 @@
   NX 已有 SceneStore 事务/图像 diff/Studio/严格 schema 等很好的底座，接下来要补齐 **Agent 接口层、资产浏览器、
   交互式 viewport/sequencer、项目与工作区、质量/性能反馈**。
 
-> **实施状态（2026-12-29，P2-3 → P2-48）**：P0-A `nx-mcp` 已落地（**20 tools**，真实后端
+> **实施状态（2026-12-29，P2-3 → P2-49）**：P0-A `nx-mcp` 已落地（**20 tools**，真实后端
 > smoke 33/33）；P0-B 泵房旗舰已落地并追加 `settings.cinematic`（SSR/SSAO/程序化 IBL/
 > 体积雾/DOF/色散/暗角）、`scene.overlays` 动态 HUD 文字和 `Material.alpha_mode`；
 > P0-C 资产浏览器首版已落地（`/api/assets` + `/api/asset-file` + Studio `资产` 页签，
@@ -235,6 +235,15 @@
 > （0.2 s 覆盖淡出 80–450 ms、0 s 无遮罩、跟随全局 550–1200 ms、写入/载入 0 保留与缺省省略、422 校验）。
 > **只覆盖时长：仍非帧精确；仅序列播放入场（第 1 镜头/跳转/撤销不淡）；无逐镜头缓动/类型/重叠/转场关键帧、
 > 无淡出/循环；预设值不能手输（非预设只能从场景带入）；本地与场景仍两份拷贝；旧版二进制拒绝含 fade_s 的场景。**
+> **P2-49 检查点重命名 / 两步删除**：History / Undo History 行新增 恢复 / 重命名 / 删除；`POST /api/checkpoint-rename`
+> （id 1..128、label 必填 1..120，空白/过长/未知字段 400；未知 404 `E_CHECKPOINT_NOT_FOUND`；200 = state +
+> `checkpoint` summary + `state`）与 `POST /api/checkpoint-delete`（200 = state + `deleted` summary；移除快照并保持
+> 其余顺序；id 不复用；restore 已删 id 404）；不改场景/revision/generation/undo；审计 `checkpoint.rename` /
+> `checkpoint.delete`；立即持久化；内联重命名表单（预填/聚焦/aria/1–120/Esc/取消；空白/过长本地拒绝）+ 两步删除
+> （`确认删除`+btn-danger、4 s 自动解除、与重命名互斥）；busy checkpoint、state 刷新、404 过期行刷新；Status 仍只读+恢复
+> 并提示到 History；checkpoint-management E2E **17/17**。**仅 History 管理；删除不可逆（无检查点回收站/撤销/批量/清空/
+> 多选/排序/标签历史/时间戳/diff/导出/搜索）；改名/删除只进审计日志、非 Jobs 时间线；无版本/ETag（后写覆盖）；
+> 检查点仍为会话级 FIFO 64 快照（存 state 文件；打开其他场景/项目清空）。**
 > **仍未做**：真正的实时渲染循环/逐帧 60 fps 视口与帧流式传输
 > （当前 tick 只推进模拟/遥测，不逐帧出图；编辑器视口仍是 PNG）、套索/替换式框选、层级/父子、
 > 移动中心环、vertex/edge 吸附与法线对齐（当前 SURFACE 为 AABB 命中、枢轴贴点无 resting offset）、AABB 盒角/面吸附与轮廓、动画 bounds、
@@ -242,7 +251,7 @@
 > 实时相机预览/滚轮逐事件重渲染延迟、光标枢轴/碰撞/俯仰限制/正交相机/聚焦全部、
 > 圆环远半遮挡、分项吸附值菜单（当前 Shift+点击循环）、
 > 锁定持久化/删除保护、子网格拾取、多槽/跨设备草稿恢复与合并/项目资产、
-> 相机镜头双向同步/冲突合并/帧精确跨淡（当前为单张旧帧快照遮罩；逐镜头淡出时长已可覆盖）/逐镜头缓动与类型/剪辑/循环/暂停/seek、镜头管理 undo/多选/拖拽排序、Profiler 主线程/GPU/帧级与导出、服务端 Jobs 后台队列/调度/取消/进度/日志清理/流式、片段管理/可编辑 F 曲线/实时动画求值、
+> 相机镜头双向同步/冲突合并/帧精确跨淡（当前为单张旧帧快照遮罩；逐镜头淡出时长已可覆盖）/逐镜头缓动与类型/剪辑/循环/暂停/seek、镜头管理 undo/多选/拖拽排序、检查点批量/清空/导出/逐条 diff（重命名+两步删除已在 P2-49 完成）、Profiler 主线程/GPU/帧级与导出、服务端 Jobs 后台队列/调度/取消/进度/日志清理/流式、片段管理/可编辑 F 曲线/实时动画求值、
 > jobs/evidence、真实外部数据源、authored HDRI 等（P1/P2）；Talos 的 Preferences/
 > 快捷键（仅 6 个可映射，固定 Ctrl 键不可改）/Jobs 持久队列/实时视口仍是差距；项目系统已有另存为/列表/打开/重命名/两步删除/
 > Ctrl+S/脏标记/自动保存开关/草稿恢复/回收站/空白新项目（无项目内资产/缩略图/预设）。详见
@@ -290,7 +299,8 @@
 > `docs/nx/P2_45_ANIMATOR_FCURVE_VALUE_DRAG_REPORT.md`、
 > `docs/nx/P2_46_PROJECT_THUMBNAILS_REPORT.md`、
 > `docs/nx/P2_47_SHOT_CROSSFADE_REPORT.md`、
-> `docs/nx/P2_48_SHOT_FADE_OVERRIDE_REPORT.md`、RFC 0015–0060。
+> `docs/nx/P2_48_SHOT_FADE_OVERRIDE_REPORT.md`、
+> `docs/nx/P2_49_CHECKPOINT_MANAGEMENT_REPORT.md`、RFC 0015–0061。
 
 ## 1. 资料来源与阅读范围
 

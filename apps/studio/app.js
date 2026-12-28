@@ -226,6 +226,9 @@ const SCENE_TABS = ['entities', 'materials', 'settings', 'assets'];
     trashCache: null,
     trashPurgeArmed: null,
     trashEmptyArmed: false,
+    checkpointRenameId: null,
+    checkpointDeleteArmed: null,
+    checkpointDeleteTimer: null,
     projectSavedRevision: null,
     projectRenameTarget: null,
     projectDeleteArmed: null,
@@ -4749,6 +4752,8 @@ const SCENE_TABS = ['entities', 'materials', 'settings', 'assets'];
     const timeline = state.jobs.filter((job) => ['apply', 'undo', 'redo', 'restore', 'checkpoint'].includes(job.kind)).slice(0, 30);
     const revision = Number(state.sceneInfo?.revision ?? state.server?.revision ?? 0);
     const busy = Boolean(state.busy);
+    if (state.checkpointRenameId && !checkpoints.some((cp) => cp.id === state.checkpointRenameId)) state.checkpointRenameId = null;
+    if (state.checkpointDeleteArmed && !checkpoints.some((cp) => cp.id === state.checkpointDeleteArmed)) state.checkpointDeleteArmed = null;
     if (els.historyMeta) {
       els.historyMeta.textContent = `撤销深度 ${history.undo_depth ?? 0} · 可重做 ${history.can_redo ? '是' : '否'} · 检查点 ${checkpoints.length}`;
     }
@@ -4816,9 +4821,11 @@ const SCENE_TABS = ['entities', 'materials', 'settings', 'assets'];
     } else {
       const cpList = el('div', { class: 'history-checkpoint-list', id: 'history-checkpoint-list' });
       for (const cp of checkpoints) {
-        cpList.append(el(
+        const cpId = String(cp.id ?? '');
+        const armed = state.checkpointDeleteArmed === cpId;
+        const row = el(
           'div',
-          { class: 'history-checkpoint', 'data-checkpoint-id': String(cp.id ?? '') },
+          { class: `history-checkpoint${state.checkpointRenameId === cpId ? ' is-renaming' : ''}`, 'data-checkpoint-id': cpId },
           el(
             'div',
             { class: 'history-checkpoint-main' },
@@ -4828,16 +4835,69 @@ const SCENE_TABS = ['entities', 'materials', 'settings', 'assets'];
               text: `${cp.id ?? '?'} · revision ${cp.revision ?? '?'} · generation ${cp.generation ?? '?'}${cp.created_at ? ` · ${cp.created_at}` : ''}`,
             }),
           ),
-          el('button', {
-            type: 'button', class: 'btn btn-xs btn-ghost history-checkpoint-restore', 'data-checkpoint-id': String(cp.id ?? ''),
-            disabled: busy,
-            title: '恢复该检查点快照（revision 前进，可 undo）',
-            onclick: () => void restoreCheckpoint(cp.id),
-          }, '恢复'),
-        ));
+          el(
+            'div',
+            { class: 'history-checkpoint-actions' },
+            el('button', {
+              type: 'button', class: 'btn btn-xs btn-ghost history-checkpoint-restore', 'data-checkpoint-id': cpId,
+              disabled: busy,
+              title: '恢复该检查点快照（revision 前进，可 undo）',
+              onclick: () => void restoreCheckpoint(cp.id),
+            }, '恢复'),
+            el('button', {
+              type: 'button', class: 'btn btn-xs btn-ghost history-checkpoint-rename', 'data-checkpoint-id': cpId,
+              disabled: busy || state.checkpointRenameId === cpId,
+              title: '重命名该检查点标签（仅 label；不改快照/顺序/revision/generation/undo）',
+              onclick: () => beginCheckpointRename(cpId),
+            }, '重命名'),
+            el('button', {
+              type: 'button', class: `btn btn-xs ${armed ? 'btn-danger' : 'btn-ghost'} history-checkpoint-delete`, 'data-checkpoint-id': cpId,
+              disabled: busy,
+              title: armed
+                ? '再次点击确认删除该检查点（不可恢复；不改场景/revision/generation/undo）'
+                : '删除该检查点快照（两步确认；不可恢复；不改场景/revision/generation/undo）',
+              onclick: () => requestDeleteCheckpoint(cpId),
+            }, armed ? '确认删除' : '删除'),
+          ),
+        );
+        if (state.checkpointRenameId === cpId) {
+          const input = el('input', {
+            type: 'text', id: 'history-checkpoint-rename-input', class: 'history-checkpoint-rename-input',
+            maxlength: '120', autocomplete: 'off', spellcheck: 'false',
+            value: String(cp.label || ''), 'aria-label': `检查点 ${cpId} 新标签`,
+            placeholder: '新标签（1–120 字符）',
+            onkeydown: (event) => {
+              if (event.key === 'Escape') {
+                event.preventDefault();
+                cancelCheckpointRename();
+              }
+            },
+          });
+          const form = el(
+            'form',
+            { class: 'history-checkpoint-rename-form', id: 'history-checkpoint-rename-form' },
+            input,
+            el('button', { type: 'submit', class: 'btn btn-xs btn-primary', id: 'history-checkpoint-rename-save' }, '保存'),
+            el('button', { type: 'button', class: 'btn btn-xs btn-ghost', id: 'history-checkpoint-rename-cancel', onclick: () => cancelCheckpointRename() }, '取消'),
+          );
+          form.addEventListener('submit', (event) => {
+            event.preventDefault();
+            void renameCheckpoint(cpId, input.value);
+          });
+          row.append(form);
+        }
+        cpList.append(row);
       }
       body.append(cpList);
+      if (state.checkpointRenameId) {
+        setTimeout(() => {
+          const input = document.querySelector('#history-checkpoint-rename-input');
+          input?.focus?.();
+          input?.select?.();
+        }, 0);
+      }
     }
+    body.append(el('p', { class: 'scene-error', id: 'history-checkpoint-error', hidden: true }));
     body.append(el('h3', { class: 'history-subhead', text: '操作时间线（最近 30 条；来自 Jobs 日志）' }));
     if (timeline.length === 0) {
       body.append(el('p', { class: 'field-note', id: 'history-empty', text: '暂无历史操作记录。执行 apply / undo / redo / restore / checkpoint 后会出现（来自本机 Jobs 日志）。' }));
@@ -8450,6 +8510,11 @@ const SCENE_TABS = ['entities', 'materials', 'settings', 'assets'];
       buildLastChange(),
       el('div', { class: 'checkpoint-form' }, labelInput, createBtn),
       list,
+      el('p', {
+        class: 'field-note',
+        id: 'checkpoint-manage-note',
+        text: '重命名 / 删除检查点请到「历史 / Undo History」标签（删除需两步确认，不可恢复；不改场景/revision/generation/undo）。',
+      }),
     );
     return section;
   }
@@ -10287,6 +10352,128 @@ const SCENE_TABS = ['entities', 'materials', 'settings', 'assets'];
       state.busy = null;
       renderAll();
       focusComposer();
+    }
+  }
+
+  function setHistoryCheckpointError(message) {
+    const node = document.querySelector('#history-checkpoint-error');
+    if (!node) return;
+    node.hidden = !message;
+    node.textContent = message || '';
+  }
+
+  function beginCheckpointRename(id) {
+    if (state.busy) return;
+    const cp = (state.sceneInfo?.checkpoints ?? []).find((item) => item.id === id);
+    if (!cp) return;
+    state.checkpointRenameId = id;
+    state.checkpointDeleteArmed = null;
+    if (state.checkpointDeleteTimer !== null) {
+      clearTimeout(state.checkpointDeleteTimer);
+      state.checkpointDeleteTimer = null;
+    }
+    renderHistory();
+    setHistoryCheckpointError('');
+    const input = document.querySelector('#history-checkpoint-rename-input');
+    input?.focus?.();
+    input?.select?.();
+  }
+
+  function cancelCheckpointRename() {
+    if (state.checkpointRenameId === null) return;
+    state.checkpointRenameId = null;
+    renderHistory();
+    setHistoryCheckpointError('');
+  }
+
+  function requestDeleteCheckpoint(id) {
+    if (state.busy) return;
+    if (state.checkpointDeleteArmed !== id) {
+      state.checkpointDeleteArmed = id;
+      state.checkpointRenameId = null;
+      renderHistory();
+      setHistoryCheckpointError('');
+      if (state.checkpointDeleteTimer !== null) clearTimeout(state.checkpointDeleteTimer);
+      state.checkpointDeleteTimer = setTimeout(() => {
+        state.checkpointDeleteTimer = null;
+        if (state.checkpointDeleteArmed === id) {
+          state.checkpointDeleteArmed = null;
+          if (state.drawerTab === 'history') renderHistory();
+        }
+      }, 4000);
+      return;
+    }
+    state.checkpointDeleteArmed = null;
+    if (state.checkpointDeleteTimer !== null) {
+      clearTimeout(state.checkpointDeleteTimer);
+      state.checkpointDeleteTimer = null;
+    }
+    void deleteCheckpoint(id);
+  }
+
+  async function renameCheckpoint(id, rawLabel) {
+    if (state.busy) return;
+    if (!(state.connected && state.server)) return;
+    if (state.aux.scene !== 'ready' || !state.sceneInfo) return;
+    const label = String(rawLabel ?? '').trim();
+    if (!label) {
+      setHistoryCheckpointError('检查点标签不能为空（1–120 个字符）。');
+      return;
+    }
+    if (label.length > 120) {
+      setHistoryCheckpointError('检查点标签过长（最多 120 个字符）。');
+      return;
+    }
+    state.busy = 'checkpoint';
+    state.lastError = null;
+    state.sceneError = null;
+    renderAll();
+    try {
+      const payload = await api('POST', '/api/checkpoint-rename', { id, label });
+      if (isPlainObject(payload.state)) applyServerState(payload.state);
+      await refreshSceneQuiet();
+      state.checkpointRenameId = null;
+      state.checkpointDeleteArmed = null;
+      appendSystem('info', `已重命名检查点 ${id} →「${label}」（仅标签；不改快照/顺序/revision/generation/undo）`);
+    } catch (error) {
+      const info = handleError(error, 'checkpoint');
+      appendSystem('error', `重命名检查点失败：${info.message}`, { code: info.code });
+      if (info.status === 404) {
+        state.checkpointRenameId = null;
+        await refreshSceneQuiet();
+      }
+    } finally {
+      state.busy = null;
+      renderAll();
+    }
+  }
+
+  async function deleteCheckpoint(id) {
+    if (state.busy) return;
+    if (!(state.connected && state.server)) return;
+    if (state.aux.scene !== 'ready' || !state.sceneInfo) return;
+    const label = (state.sceneInfo.checkpoints ?? []).find((item) => item.id === id)?.label ?? id;
+    state.busy = 'checkpoint';
+    state.lastError = null;
+    state.sceneError = null;
+    renderAll();
+    try {
+      const payload = await api('POST', '/api/checkpoint-delete', { id });
+      if (isPlainObject(payload.state)) applyServerState(payload.state);
+      await refreshSceneQuiet();
+      if (state.checkpointRenameId === id) state.checkpointRenameId = null;
+      state.checkpointDeleteArmed = null;
+      appendSystem('info', `已删除检查点 ${id}（${label}）：快照移除，不可恢复；场景/revision/generation/undo 不变`);
+    } catch (error) {
+      const info = handleError(error, 'checkpoint');
+      appendSystem('error', `删除检查点失败：${info.message}`, { code: info.code });
+      if (info.status === 404) {
+        state.checkpointDeleteArmed = null;
+        await refreshSceneQuiet();
+      }
+    } finally {
+      state.busy = null;
+      renderAll();
     }
   }
 

@@ -7482,3 +7482,34 @@ body.modal-open {
   font: inherit;
   font-size: 10px;
 }
+
+/* P2-49 checkpoint rename/delete actions in the History tab */
+.history-checkpoint-actions {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  flex: 0 0 auto;
+}
+.history-checkpoint.is-renaming {
+  border-color: #3a5a7a;
+  background: #1f2833;
+}
+.history-checkpoint-rename-form {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex: 1 1 100%;
+  padding-top: 2px;
+}
+.history-checkpoint-rename-input {
+  flex: 1 1 220px;
+  min-width: 120px;
+  height: 24px;
+  padding: 0 6px;
+  border: 1px solid #3c3c3c;
+  border-radius: 3px;
+  background: #1e1e1e;
+  color: #dcdcdc;
+  font: inherit;
+  font-size: 10.5px;
+}

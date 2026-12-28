@@ -279,7 +279,7 @@ HTTP API (v2 + P2-1 runtime preview, loopback only):
   GET  /api/persistence  GET /api/diagnostics
   GET  /api/runtime  POST /api/runtime/preview   runtime preview descriptor / bake frame sequence
   POST /api/prompt  POST /api/apply  POST /api/undo  POST /api/redo
-  POST /api/checkpoint  POST /api/restore  POST /api/model
+  POST /api/checkpoint  POST /api/checkpoint-rename  POST /api/checkpoint-delete  POST /api/restore  POST /api/model
   GET  /files/{before,after,diff}.png   GET /files/preview/frame-NNN.png   GET / (studio static files)
 
 runtime preview (P2-1 runtime; in-memory, NOT persisted):
@@ -542,7 +542,7 @@ mod tests {
         let error = parse_cli(&argv(&["--scene", "does/not/exist.json"]), &EnvInputs::default()).unwrap_err();
         assert!(error.contains("scene file not found"));
         // The v2 endpoints are documented in the usage text.
-        for endpoint in ["/api/scene", "/api/redo", "/api/checkpoint", "/api/restore", "/api/models", "/api/model", "/api/usage"] {
+        for endpoint in ["/api/scene", "/api/redo", "/api/checkpoint", "/api/checkpoint-rename", "/api/checkpoint-delete", "/api/restore", "/api/models", "/api/model", "/api/usage"] {
             assert!(USAGE.contains(endpoint), "usage is missing {endpoint}");
         }
         // P2-1 runtime preview endpoints + hidden sequence child mode.

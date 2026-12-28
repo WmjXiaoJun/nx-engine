@@ -8,6 +8,11 @@
   P2_36 report.
 - Studio-only (`apps/studio/**`); no server/schema change (reuses
   `/api/undo`, `/api/redo`, `/api/checkpoint`, `/api/restore`).
+- **Follow-up (P2-49, RFC 0061):** checkpoint rows in this tab now support
+  rename and two-step delete (`POST /api/checkpoint-rename` /
+  `/api/checkpoint-delete`; inline form, 4 s arm; persisted + audited;
+  scene/revision/generation/undo untouched). The Status tab remains
+  restore-only.
 
 ## 1. Tab / panel
 

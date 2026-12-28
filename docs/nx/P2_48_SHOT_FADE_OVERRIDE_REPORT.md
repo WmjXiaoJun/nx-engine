@@ -1,5 +1,10 @@
 # P2-48 Report — Per-shot crossfade override: optional `shots[].fade_s`
 
+> **Follow-up:** P2-49 adds checkpoint rename + two-step delete in the History
+> tab (server API + inline form/arm, persistence/audit, stale-row 404 refresh);
+> all 46 E2Es / 683 checks pass. See
+> `P2_49_CHECKPOINT_MANAGEMENT_REPORT.md` and RFC 0061.
+
 - Date: 2026-12-29
 - Baseline: P2-47 code `2860504` / docs `885ed90` (Rust 573 / 5 ignored; server
   147; MCP 10; 44 Studio E2Es 651 checks; mock 332; CI run `52331499723` 5/5)

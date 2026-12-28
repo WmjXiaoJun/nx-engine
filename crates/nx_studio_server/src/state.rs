@@ -2659,6 +2659,79 @@ impl StudioState {
         response
     }
 
+    /// Handles `POST /api/checkpoint-rename` (P2-49): rename one checkpoint in
+    /// place. The snapshot bytes, order, revision, generation and undo/redo
+    /// stacks are untouched; only the label changes (persisted immediately).
+    pub fn rename_checkpoint(&mut self, id: &str, label: String) -> Result<Value, StudioError> {
+        let revision = self.store.revision();
+        let generation = self.store.generation();
+        let previous;
+        let summary;
+        {
+            let Some(checkpoint) = self.checkpoints.iter_mut().find(|checkpoint| checkpoint.id == id) else {
+                return Err(StudioError::checkpoint_not_found(id));
+            };
+            previous = std::mem::replace(&mut checkpoint.label, label.clone());
+            summary = checkpoint.summary_json();
+        }
+        self.add_log(
+            LogEntry::new(
+                "info",
+                "checkpoint.rename",
+                format!(
+                    "已重命名检查点 {id}：「{previous}」→「{label}」（快照内容/顺序/revision/generation/undo/redo 不变；已持久化）"
+                ),
+            )
+            .with_revision(revision)
+            .with_generation(generation)
+            .with_checkpoint(id),
+        );
+        self.persist_now("checkpoint.rename");
+        let state_only = self.state_json();
+        let mut response = state_only.clone();
+        if let Value::Object(map) = &mut response {
+            map.insert("checkpoint".to_string(), summary);
+            map.insert("state".to_string(), state_only);
+        }
+        Ok(response)
+    }
+
+    /// Handles `POST /api/checkpoint-delete` (P2-49): remove one checkpoint.
+    /// The removed snapshot cannot be restored; the scene, revision,
+    /// generation, undo/redo stacks and remaining checkpoint order are
+    /// untouched. Persisted immediately.
+    pub fn delete_checkpoint(&mut self, id: &str) -> Result<Value, StudioError> {
+        let revision = self.store.revision();
+        let generation = self.store.generation();
+        let Some(index) = self.checkpoints.iter().position(|checkpoint| checkpoint.id == id) else {
+            return Err(StudioError::checkpoint_not_found(id));
+        };
+        let removed = self.checkpoints.remove(index);
+        let label = removed.label.clone();
+        let summary = removed.summary_json();
+        self.add_log(
+            LogEntry::new(
+                "info",
+                "checkpoint.delete",
+                format!(
+                    "已删除检查点 {id}（{label}）：移除内存快照（不可恢复；不改场景/revision/generation/undo/redo；剩余 {} 个，容量 {CHECKPOINT_LIMIT}）",
+                    self.checkpoints.len()
+                ),
+            )
+            .with_revision(revision)
+            .with_generation(generation)
+            .with_checkpoint(id),
+        );
+        self.persist_now("checkpoint.delete");
+        let state_only = self.state_json();
+        let mut response = state_only.clone();
+        if let Value::Object(map) = &mut response {
+            map.insert("deleted".to_string(), summary);
+            map.insert("state".to_string(), state_only);
+        }
+        Ok(response)
+    }
+
     /// Handles `POST /api/restore`: commit a checkpoint snapshot through
     /// `SceneStore::restore` (revision = current + 1, generation + 1, redo
     /// cleared, previous state undoable) and refresh the render artifacts.

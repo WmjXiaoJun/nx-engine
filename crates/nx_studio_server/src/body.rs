@@ -319,6 +319,72 @@ fn parse_id_body(value: &Value, what: &str, example: &str) -> Result<String, Stu
     Ok(trimmed.to_string())
 }
 
+/// Validates `POST /api/checkpoint-rename` (P2-49):
+/// `{"id": "cp-1", "label": "new label"}`. The id follows the same trimmed /
+/// 1..=MAX_MODEL_ID_CHARS rule as `/api/restore`; the label is required, is
+/// trimmed and must be 1..=MAX_CHECKPOINT_LABEL_CHARS characters (an empty or
+/// whitespace-only label is rejected, unlike the optional create label).
+pub fn parse_checkpoint_rename_body(value: Option<&Value>) -> Result<(String, String), StudioError> {
+    let example = r#"{"id": "cp-1", "label": "新标签"}（id 来自 GET /api/scene 的 checkpoints）"#;
+    let Some(value) = value else {
+        return Err(StudioError::bad_request("缺少请求体；期望 {\"id\": \"cp-1\", \"label\": \"新标签\"}")
+            .hint(example));
+    };
+    let object = value
+        .as_object()
+        .ok_or_else(|| StudioError::bad_request("checkpoint-rename 请求体必须是 JSON 对象").hint(example))?;
+    for key in object.keys() {
+        if key != "id" && key != "label" {
+            return Err(StudioError::bad_request(format!("未知字段 '{key}'"))
+                .hint(r#"只接受 {"id": "...", "label": "..."}"#));
+        }
+    }
+    let raw_id = object
+        .get("id")
+        .ok_or_else(|| StudioError::bad_request("缺少必填字段 'id'").hint(example))?;
+    let id = raw_id
+        .as_str()
+        .ok_or_else(|| StudioError::bad_request("id 必须是字符串").hint(example))?;
+    let id = id.trim();
+    if id.is_empty() {
+        return Err(StudioError::bad_request("id 不能为空").hint(example));
+    }
+    let id_length = id.chars().count();
+    if id_length > MAX_MODEL_ID_CHARS {
+        return Err(StudioError::bad_request(format!(
+            "id 过长：{id_length} > {MAX_MODEL_ID_CHARS} 字符"
+        ))
+        .hint(example));
+    }
+    let raw_label = object
+        .get("label")
+        .ok_or_else(|| StudioError::bad_request("缺少必填字段 'label'").hint(example))?;
+    let label = raw_label
+        .as_str()
+        .ok_or_else(|| StudioError::bad_request("label 必须是字符串").hint(example))?;
+    let length = label.chars().count();
+    if length > MAX_CHECKPOINT_LABEL_CHARS {
+        return Err(StudioError::bad_request(format!(
+            "label 过长：{length} > {MAX_CHECKPOINT_LABEL_CHARS} 字符"
+        )));
+    }
+    let trimmed = label.trim();
+    if trimmed.is_empty() {
+        return Err(StudioError::bad_request("label 不能为空（重命名需要 1..=120 个字符）")
+            .hint(r#"{"id": "cp-1", "label": "新标签"}"#));
+    }
+    Ok((id.to_string(), trimmed.to_string()))
+}
+
+/// Validates `POST /api/checkpoint-delete`: `{"id": "cp-1"}`.
+pub fn parse_checkpoint_delete_body(value: &Value) -> Result<String, StudioError> {
+    parse_id_body(
+        value,
+        "checkpoint-delete",
+        r#"{"id": "cp-1"}（id 来自 GET /api/scene 的 checkpoints）"#,
+    )
+}
+
 /// Validates `POST /api/restore`: `{"id": "cp-..."}`.
 pub fn parse_restore_body(value: &Value) -> Result<String, StudioError> {
     parse_id_body(value, "restore", r#"{"id": "cp-1"}（id 来自 GET /api/scene 的 checkpoints）"#)
@@ -958,6 +1024,59 @@ mod tests {
             assert_eq!(error.code, expected, "value: {value}");
             let error = parse_model_body(&value).unwrap_err();
             assert_eq!(error.code, expected, "value: {value}");
+        }
+    }
+
+    #[test]
+    fn checkpoint_rename_requires_id_and_non_empty_label() {
+        assert_eq!(
+            parse_checkpoint_rename_body(Some(&json!({"id": " cp-2 ", "label": "  before edit  "}))).unwrap(),
+            ("cp-2".to_string(), "before edit".to_string())
+        );
+        let max_label = "a".repeat(MAX_CHECKPOINT_LABEL_CHARS);
+        assert_eq!(
+            parse_checkpoint_rename_body(Some(&json!({"id": "cp-1", "label": max_label}))).unwrap().1.len(),
+            MAX_CHECKPOINT_LABEL_CHARS
+        );
+        for value in [
+            json!({}),
+            json!({"id": "cp-1"}),
+            json!({"label": "x"}),
+            json!({"id": "", "label": "x"}),
+            json!({"id": "   ", "label": "x"}),
+            json!({"id": 3, "label": "x"}),
+            json!({"id": "cp-1", "label": ""}),
+            json!({"id": "cp-1", "label": "   "}),
+            json!({"id": "cp-1", "label": null}),
+            json!({"id": "cp-1", "label": 3}),
+            json!({"id": "cp-1", "label": "x", "extra": 1}),
+            json!({"id": "a".repeat(MAX_MODEL_ID_CHARS + 1), "label": "x"}),
+            json!({"id": "cp-1", "label": "a".repeat(MAX_CHECKPOINT_LABEL_CHARS + 1)}),
+            json!([]),
+        ] {
+            let error = parse_checkpoint_rename_body(Some(&value)).unwrap_err();
+            assert_eq!(error.code, "E_BAD_REQUEST", "value: {value}");
+        }
+        let error = parse_checkpoint_rename_body(None).unwrap_err();
+        assert_eq!(error.code, "E_BAD_REQUEST");
+        assert!(error.message.contains("缺少请求体"));
+    }
+
+    #[test]
+    fn checkpoint_delete_requires_a_single_id() {
+        assert_eq!(parse_checkpoint_delete_body(&json!({"id": "cp-1"})).unwrap(), "cp-1");
+        assert_eq!(parse_checkpoint_delete_body(&json!({"id": "  cp-2  "})).unwrap(), "cp-2");
+        for value in [
+            json!({}),
+            json!({"id": ""}),
+            json!({"id": "   "}),
+            json!({"id": 3}),
+            json!({"id": "cp-1", "label": "x"}),
+            json!({"id": "a".repeat(MAX_MODEL_ID_CHARS + 1)}),
+            json!([]),
+        ] {
+            let error = parse_checkpoint_delete_body(&value).unwrap_err();
+            assert_eq!(error.code, "E_BAD_REQUEST", "value: {value}");
         }
     }
 
