@@ -267,6 +267,7 @@ const SCENE_TABS = ['entities', 'materials', 'settings', 'assets'];
     libraryQuery: '',
     libraryPage: 0,
     librarySelected: null,
+    animatorView: 'timeline',
     keymap: { move: 'w', rotate: 'e', scale: 'r', select: 'q', space: 'x', frame: 'f' },
     sequencer: { clipId: null, trackIndex: 0, keyIndex: null },
     shotPlayback: null,
@@ -5242,6 +5243,169 @@ const SCENE_TABS = ['entities', 'materials', 'settings', 'assets'];
     }
   }
 
+  function animatorCurveValue(keys, component, time) {
+    if (!Array.isArray(keys) || keys.length === 0) return 0;
+    const first = Number(keys[0]?.at ?? 0);
+    if (time <= first) return Number(keys[0]?.value?.[component] ?? 0);
+    for (let index = 0; index < keys.length - 1; index += 1) {
+      const a = keys[index];
+      const b = keys[index + 1];
+      const aAt = Number(a?.at ?? 0);
+      const bAt = Number(b?.at ?? aAt);
+      if (time <= bAt) {
+        const raw = Math.min(1, Math.max(0, (time - aAt) / Math.max(1e-6, bAt - aAt)));
+        let u = raw;
+        if (a?.easing === 'step') u = 0;
+        else if (a?.easing === 'smooth') u = raw * raw * (3 - 2 * raw);
+        const av = Number(a?.value?.[component] ?? 0);
+        const bv = Number(b?.value?.[component] ?? av);
+        return av + (bv - av) * u;
+      }
+    }
+    const last = keys[keys.length - 1];
+    return Number(last?.value?.[component] ?? 0);
+  }
+
+  function buildAnimatorCurves(ctx, duration) {
+    const root = el('div', { class: 'animator-curves', id: 'animator-curves' });
+    const names = ['x', 'y', 'z'];
+    const colors = [GIZMO_COLORS.x, GIZMO_COLORS.y, GIZMO_COLORS.z];
+    const W = 1000;
+    const H = 140;
+    const PAD = 8;
+    const plotW = W - PAD * 2;
+    const plotH = H - PAD * 2;
+    if (ctx.tracks.length === 0) {
+      root.append(el('p', { class: 'field-note', id: 'animator-curve-empty', text: '该片段没有轨道，无法绘制 F 曲线。' }));
+      return root;
+    }
+    ctx.tracks.forEach((track, tIdx) => {
+      const keys = Array.isArray(track?.keys) ? track.keys : [];
+      const selected = ctx.trackIndex === tIdx ? ctx.keyIndex : null;
+      const header = el('div', { class: 'animator-curve-head' });
+      const legend = el('div', { class: 'animator-curve-legend' });
+      const stats = [];
+      for (let component = 0; component < 3; component += 1) {
+        const values = keys.map((key) => Number(key?.value?.[component] ?? 0)).filter(Number.isFinite);
+        const min = values.length ? Math.min(...values) : 0;
+        const max = values.length ? Math.max(...values) : 0;
+        const span = max - min;
+        const pad = span > 1e-9 ? span * 0.12 : 1;
+        stats.push({ min, max, lo: min - pad, hi: max + pad });
+        legend.append(el(
+          'span',
+          { class: 'animator-curve-legend-item' },
+          el('i', { class: 'animator-curve-swatch', style: { background: colors[component] } }),
+          `${names[component].toUpperCase()} ${min.toFixed(2)}..${max.toFixed(2)}`,
+        ));
+      }
+      header.append(
+        el('strong', { class: 'animator-curve-title', text: `${track?.target ?? '?'} · ${String(track?.property ?? '').replace('transform.', '')}` }),
+        legend,
+      );
+      const svg = svgNode('svg', {
+        class: 'animator-curve-svg', viewBox: `0 0 ${W} ${H}`, preserveAspectRatio: 'none',
+        role: 'img', 'aria-label': `${track?.target ?? '?'} ${String(track?.property ?? '').replace('transform.', '')} F 曲线`,
+      });
+      for (const ratio of [0, 0.25, 0.5, 0.75, 1]) {
+        const x = PAD + ratio * plotW;
+        svg.append(svgNode('line', {
+          class: 'animator-curve-grid', x1: x, x2: x, y1: PAD, y2: H - PAD,
+          stroke: '#2a3542', 'stroke-width': 1, 'vector-effect': 'non-scaling-stroke',
+        }));
+      }
+      for (const ratio of [0, 0.5, 1]) {
+        const y = PAD + ratio * plotH;
+        svg.append(svgNode('line', {
+          class: 'animator-curve-grid', x1: PAD, x2: W - PAD, y1: y, y2: y,
+          stroke: '#2a3542', 'stroke-width': 1, 'vector-effect': 'non-scaling-stroke',
+        }));
+      }
+      const samples = 64;
+      for (let component = 0; component < 3; component += 1) {
+        const { min, max, lo, hi } = stats[component];
+        const range = Math.max(1e-9, hi - lo);
+        const points = [];
+        for (let index = 0; index <= samples; index += 1) {
+          const time = (index / samples) * duration;
+          const value = animatorCurveValue(keys, component, time);
+          const x = PAD + (time / duration) * plotW;
+          const y = PAD + (1 - (value - lo) / range) * plotH;
+          points.push(`${index === 0 ? 'M' : 'L'} ${x.toFixed(2)} ${y.toFixed(2)}`);
+        }
+        svg.append(svgNode('path', {
+          class: 'animator-curve-line', 'data-track-index': String(tIdx), 'data-component': names[component],
+          'data-min': min, 'data-max': max, 'data-samples': String(samples + 1),
+          d: points.join(' '), fill: 'none', stroke: colors[component], 'stroke-width': 1.8,
+          'stroke-linejoin': 'round', 'stroke-linecap': 'round', 'vector-effect': 'non-scaling-stroke',
+        }));
+      }
+      keys.forEach((key, kIdx) => {
+        const at = Number(key?.at ?? 0);
+        const keyX = PAD + (Math.min(1, Math.max(0, at / duration))) * plotW;
+        const isSelected = selected === kIdx;
+        for (let component = 0; component < 3; component += 1) {
+          const { lo, hi } = stats[component];
+          const range = Math.max(1e-9, hi - lo);
+          const value = Number(key?.value?.[component] ?? 0);
+          const y = PAD + (1 - (value - lo) / range) * plotH;
+          svg.append(svgNode('circle', {
+            class: `animator-curve-point${isSelected ? ' is-selected' : ''}`,
+            'data-track-index': String(tIdx), 'data-key-index': String(kIdx), 'data-component': names[component],
+            cx: keyX.toFixed(2), cy: y.toFixed(2), r: isSelected ? 4.5 : 2.8,
+            fill: colors[component], stroke: '#0f151c', 'stroke-width': 1,
+          }));
+        }
+      });
+      if (selected !== null) {
+        const key = keys[selected];
+        const at = Number(key?.at ?? 0);
+        const keyX = PAD + (Math.min(1, Math.max(0, at / duration))) * plotW;
+        svg.append(svgNode('line', {
+          class: 'animator-curve-keyline', x1: keyX.toFixed(2), x2: keyX.toFixed(2), y1: PAD, y2: H - PAD,
+          stroke: '#ffcc66', 'stroke-width': 1, 'stroke-dasharray': '4 3', 'vector-effect': 'non-scaling-stroke',
+        }));
+      }
+      keys.forEach((key, kIdx) => {
+        const at = Number(key?.at ?? 0);
+        const keyX = PAD + (Math.min(1, Math.max(0, at / duration))) * plotW;
+        const isSelected = selected === kIdx;
+        const band = svgNode('rect', {
+          class: `animator-curve-keyband${isSelected ? ' is-selected' : ''}`,
+          'data-track-index': String(tIdx), 'data-key-index': String(kIdx),
+          x: (keyX - 16).toFixed(2), y: 0, width: 32, height: H,
+          fill: 'transparent', style: 'cursor:pointer;pointer-events:all;',
+        });
+        band.addEventListener('click', () => {
+          state.sequencer.trackIndex = tIdx;
+          state.sequencer.keyIndex = kIdx;
+          renderAnimator();
+          void seekAnimatorTo(at);
+        });
+        svg.append(band);
+      });
+      const wrap = el(
+        'div',
+        { class: 'animator-curve-wrap' },
+        svg,
+        el('span', { class: 'animator-curve-playhead', 'data-animator-playhead': true }),
+      );
+      const axis = el(
+        'div',
+        { class: 'animator-curve-axis mono' },
+        el('span', { text: '0.00s' }),
+        el('span', { text: `${(duration / 2).toFixed(2)}s` }),
+        el('span', { text: `${duration.toFixed(2)}s` }),
+      );
+      root.append(el(
+        'div',
+        { class: 'animator-curve-chart', 'data-track-index': String(tIdx), 'data-curve-target': String(track?.target ?? '') },
+        header, wrap, axis,
+      ));
+    });
+    return root;
+  }
+
   function renderAnimator() {
     const body = els.animatorBody;
     if (!body) return;
@@ -5297,7 +5461,7 @@ const SCENE_TABS = ['entities', 'materials', 'settings', 'assets'];
       ),
       el('p', {
         class: 'field-note',
-        text: '动画总览：片段卡片 + 轨道/关键帧时间线 + 播放头。点击关键帧查看值并把播放头定位到该时间；「在 Sequencer 编辑」打开完整关键帧编辑器（添加/删除/修改 at/值/easing）。播放/拖动会按需烘焙 runtime 预览帧（不是实时 60 fps）；此页不直接修改关键帧。',
+        text: '动画总览：片段卡片 + 轨道/关键帧时间线或曲线（F-Curve）视图 + 播放头。点击关键帧查看值并把播放头定位到该时间；「在 Sequencer 编辑」打开完整关键帧编辑器（添加/删除/修改 at/值/easing）。播放/拖动会按需烘焙 runtime 预览帧（不是实时 60 fps）；此页不直接修改关键帧。',
       }),
     ));
     const clipRow = el('div', { class: 'animator-clips', id: 'animator-clips', role: 'tablist', 'aria-label': '动画片段' });
@@ -5322,6 +5486,21 @@ const SCENE_TABS = ['entities', 'materials', 'settings', 'assets'];
       clipRow.append(button);
     }
     body.append(clipRow);
+    const viewDefs = [['timeline', '时间线'], ['curves', '曲线 F-Curve']];
+    const viewRow = el('div', { class: 'animator-view-row' }, el('span', { class: 'field-note', text: '视图：' }));
+    for (const [value, label] of viewDefs) {
+      const activeView = state.animatorView === value;
+      const button = el('button', {
+        type: 'button', role: 'tab', class: `content-tab animator-view-btn${activeView ? ' is-on' : ''}`,
+        'data-animator-view': value, 'aria-selected': String(activeView), id: `animator-view-${value}`,
+      }, label);
+      button.addEventListener('click', () => {
+        state.animatorView = value;
+        renderAnimator();
+      });
+      viewRow.append(button);
+    }
+    body.append(viewRow);
     body.append(el(
       'div',
       { class: 'animator-toolbar' },
@@ -5346,6 +5525,9 @@ const SCENE_TABS = ['entities', 'materials', 'settings', 'assets'];
     if (!runtimeAvailable()) {
       body.append(el('p', { class: 'field-note', id: 'animator-runtime-note', text: '当前场景没有 runtime 预览：时间线仍可查看与定位选择；播放/拖动不可用。' }));
     }
+    if (state.animatorView === 'curves') {
+      body.append(buildAnimatorCurves(ctx, duration));
+    } else {
     const ruler = el('div', { class: 'animator-ruler', id: 'animator-ruler' });
     for (const ratio of [0, 0.25, 0.5, 0.75, 1]) {
       ruler.append(el('span', { class: 'animator-tick mono', style: { left: `${ratio * 100}%` }, text: `${(duration * ratio).toFixed(2)}s` }));
@@ -5402,6 +5584,7 @@ const SCENE_TABS = ['entities', 'materials', 'settings', 'assets'];
         lane,
       ));
     });
+    }
     const key = ctx.keyIndex !== null && ctx.track ? ctx.track.keys?.[ctx.keyIndex] : null;
     const detail = el('div', { class: 'animator-key-detail', id: 'animator-key-detail' });
     if (key) {
@@ -5419,7 +5602,12 @@ const SCENE_TABS = ['entities', 'materials', 'settings', 'assets'];
         }, '在 Sequencer 编辑 →'),
       );
     } else {
-      detail.append(el('span', { id: 'animator-key-detail-text', text: '点击时间线上的关键帧查看值并定位播放头；在 Sequencer 中可添加/删除/修改关键帧。' }));
+      detail.append(el('span', {
+        id: 'animator-key-detail-text',
+        text: state.animatorView === 'curves'
+          ? '点击曲线上的关键帧标记查看值并定位选择；在 Sequencer 中可添加/删除/修改关键帧。'
+          : '点击时间线上的关键帧查看值并定位播放头；在 Sequencer 中可添加/删除/修改关键帧。',
+      }));
     }
     body.append(detail);
     syncAnimatorPlayhead();

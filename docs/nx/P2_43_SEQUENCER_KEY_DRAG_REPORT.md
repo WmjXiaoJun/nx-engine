@@ -1,5 +1,9 @@
 # P2-43 Report — Sequencer drag-to-retime keyframes (`at`) with clamping + CAS undo
 
+> **Follow-up:** P2-44 adds the Animator F-curve view (read-only X/Y/Z
+> curves); all 41 E2Es pass. See `P2_44_ANIMATOR_FCURVE_VIEW_REPORT.md` and RFC
+> 0056.
+
 - Date: 2026-12-28
 - Baseline: P2-42 code `51261a7` / docs `f6bd1b4` (Rust 573 / 5 ignored; server
   147; MCP 10; 39 Studio E2Es 584 checks; mock 332; CI run `50791703022` 5/5)

@@ -7297,3 +7297,88 @@ body.modal-open {
   pointer-events: none;
   z-index: 8;
 }
+
+/* P2-44 Animator F-curve view */
+.animator-view-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+.animator-view-row .field-note { margin: 0; }
+.animator-curves {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.animator-curve-chart {
+  border: 1px solid #2a3542;
+  border-radius: 4px;
+  background: #141b23;
+  padding: 4px 6px 2px;
+}
+.animator-curve-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+.animator-curve-title { font-size: 11px; color: #dce8f5; }
+.animator-curve-legend {
+  display: flex;
+  gap: 8px;
+  flex-wrap: wrap;
+  font-size: 9.5px;
+  color: #9eb3c7;
+  font-family: ui-monospace, SFMono-Regular, Consolas, monospace;
+}
+.animator-curve-legend-item {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+}
+.animator-curve-swatch {
+  display: inline-block;
+  width: 9px;
+  height: 3px;
+  border-radius: 1px;
+}
+.animator-curve-wrap {
+  position: relative;
+}
+.animator-curve-svg {
+  display: block;
+  width: 100%;
+  height: 140px;
+  overflow: visible;
+}
+.animator-curve-point {
+  pointer-events: none;
+}
+.animator-curve-point.is-selected {
+  stroke: #fff1c9;
+}
+.animator-curve-keyband:hover {
+  fill: rgba(44, 127, 232, 0.12);
+}
+.animator-curve-keyband.is-selected {
+  fill: rgba(255, 204, 102, 0.08);
+}
+.animator-curve-playhead {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  left: 0;
+  width: 2px;
+  background: #ff7a59;
+  pointer-events: none;
+  z-index: 4;
+}
+.animator-curve-axis {
+  display: flex;
+  justify-content: space-between;
+  font-size: 9px;
+  color: #7f95ad;
+  padding: 0 4px 2px;
+}

@@ -8,7 +8,7 @@
   NX 已有 SceneStore 事务/图像 diff/Studio/严格 schema 等很好的底座，接下来要补齐 **Agent 接口层、资产浏览器、
   交互式 viewport/sequencer、项目与工作区、质量/性能反馈**。
 
-> **实施状态（2026-12-28，P2-3 → P2-43）**：P0-A `nx-mcp` 已落地（**20 tools**，真实后端
+> **实施状态（2026-12-28，P2-3 → P2-44）**：P0-A `nx-mcp` 已落地（**20 tools**，真实后端
 > smoke 33/33）；P0-B 泵房旗舰已落地并追加 `settings.cinematic`（SSR/SSAO/程序化 IBL/
 > 体积雾/DOF/色散/暗角）、`scene.overlays` 动态 HUD 文字和 `Material.alpha_mode`；
 > P0-C 资产浏览器首版已落地（`/api/assets` + `/api/asset-file` + Studio `资产` 页签，
@@ -190,6 +190,14 @@
 > `#sequencer-drag-note` 提示；key-drag E2E **12/12**。**拖拽只改 at（值/easing 仍在表单）；无纵向拖值、F 曲线/贝塞尔手柄、
 > 多键/跨轨拖拽、吸附（仅 0.01 取整+邻键夹取）、ripple；Animator 不可拖；需 Sequencer 标签且菱形可见（26px 轨道）；
 > 无夹取警告 toast；pointercancel 视觉左值需重渲染才复位；0.01 s 间隔的键无法移动。**
+> **P2-44 Animator 曲线 F-Curve 视图**：`state.animatorView` timeline（默认）/curves；`#animator-view-timeline` /
+> `#animator-view-curves` 切换；`buildAnimatorCurves` 为每轨绘制 `.animator-curve-chart[data-track-index]`：X/Y/Z 图例 min..max、
+> SVG 1000×140 网格、3 条 `.animator-curve-line[data-component][data-min/max/samples="65"]`（64 区间采样）、每键 3 点、
+> 选中键竖线、32 单位 `.animator-curve-keyband`、HTML 播放头、时间轴；`animatorCurveValue` 与服务端 easing 一致
+> （step→0，smooth→3u²−2u³，否则线性）；点键带共享 `state.sequencer` 选择 + `seekAnimatorTo(at)`；详情/「在 Sequencer 编辑」
+> 可用；时间线↔曲线保持选择；切换片段清空选择；曲线视图不改 revision；curves E2E **14/14**。
+> **只读曲线：无点拖拽/贝塞尔切线/切线模式/图上增删键/独立 F 曲线编辑面板；每分量独立自动范围（仅图例，无数值 y 刻度）；
+> 无分量显隐/缩放平移/归一化/幽灵曲线/图上播放头拖拽/轨道过滤；所有轨道堆叠；SVG 拉伸（非缩放描边）。**
 > **仍未做**：真正的实时渲染循环/逐帧 60 fps 视口与帧流式传输
 > （当前 tick 只推进模拟/遥测，不逐帧出图；编辑器视口仍是 PNG）、套索/替换式框选、层级/父子、
 > 移动中心环、vertex/edge 吸附与法线对齐（当前 SURFACE 为 AABB 命中、枢轴贴点无 resting offset）、AABB 盒角/面吸附与轮廓、动画 bounds、
@@ -197,7 +205,7 @@
 > 实时相机预览/滚轮逐事件重渲染延迟、光标枢轴/碰撞/俯仰限制/正交相机/聚焦全部、
 > 圆环远半遮挡、分项吸附值菜单（当前 Shift+点击循环）、
 > 锁定持久化/删除保护、子网格拾取、多槽/跨设备草稿恢复与合并/项目资产、
-> 相机镜头双向同步/冲突合并/跨淡/缓动/剪辑/循环/暂停/seek、镜头管理 undo/多选/拖拽排序、Profiler 主线程/GPU/帧级与导出、服务端 Jobs 后台队列/调度/取消/进度/日志清理/流式、片段管理/F 曲线/拖拽关键帧/实时动画求值、
+> 相机镜头双向同步/冲突合并/跨淡/缓动/剪辑/循环/暂停/seek、镜头管理 undo/多选/拖拽排序、Profiler 主线程/GPU/帧级与导出、服务端 Jobs 后台队列/调度/取消/进度/日志清理/流式、片段管理/可编辑 F 曲线/实时动画求值、
 > jobs/evidence、真实外部数据源、authored HDRI 等（P1/P2）；Talos 的 Preferences/
 > 快捷键（仅 6 个可映射，固定 Ctrl 键不可改）/Jobs 持久队列/实时视口仍是差距；项目系统已有另存为/列表/打开/重命名/两步删除/
 > Ctrl+S/脏标记/自动保存开关/草稿恢复/回收站/空白新项目（无项目内资产/缩略图/预设）。详见
@@ -240,7 +248,8 @@
 > `docs/nx/P2_40_LIBRARY_TAB_REPORT.md`、
 > `docs/nx/P2_41_ANIMATOR_TAB_REPORT.md`、
 > `docs/nx/P2_42_SHORTCUT_EXPANSION_REPORT.md`、
-> `docs/nx/P2_43_SEQUENCER_KEY_DRAG_REPORT.md`、RFC 0015–0055。
+> `docs/nx/P2_43_SEQUENCER_KEY_DRAG_REPORT.md`、
+> `docs/nx/P2_44_ANIMATOR_FCURVE_VIEW_REPORT.md`、RFC 0015–0056。
 
 ## 1. 资料来源与阅读范围
 
