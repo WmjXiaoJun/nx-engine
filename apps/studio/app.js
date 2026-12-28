@@ -2373,6 +2373,7 @@ const SCENE_TABS = ['entities', 'materials', 'settings', 'assets'];
       if (payload?.current) {
         await refreshStateQuiet();
         migrateSceneShots(oldShotKey, sceneShotKey());
+        migrateSceneLocks(oldShotKey, sceneShotKey());
         renderAll();
       }
       projectSaveStatus(`已重命名 ${name} → ${payload?.newName ?? newName} · ${payload?.path ?? `projects/${newName}.json`}${payload?.current ? ' · 当前项目标题/路径已更新（revision/历史不变）' : ''}`);
@@ -6318,6 +6319,8 @@ const SCENE_TABS = ['entities', 'materials', 'settings', 'assets'];
   const AUTOSAVE_STORAGE_KEY = 'nx.studio.autosave.v1';
   const SHOT_AUTOSYNC_STORAGE_KEY = 'nx.studio.shots.autosync.v1';
   const SHOT_CROSSFADE_STORAGE_KEY = 'nx.studio.shots.crossfade.v1';
+  // P2-50 entity locks: per-scene, browser-profile localStorage only.
+  const LOCKS_STORAGE_KEY = 'nx.studio.locks.v1';
   const LAYOUT_DRAWER_STORAGE_KEY = 'nx.studio.layout.drawer-collapsed.v1';
   const LAYOUT_MAX_STORAGE_KEY = 'nx.studio.layout.viewport-max.v1';
   const JOBS_STORAGE_KEY = 'nx.studio.jobs.v1';
@@ -6957,7 +6960,7 @@ const SCENE_TABS = ['entities', 'materials', 'settings', 'assets'];
       }
     } else if (entity) {
       if (isEntityLocked(id)) {
-        hint.textContent = `🔒 已锁定 ${id} · 点击 Outliner 锁图标解锁 · 不可变换`;
+        hint.textContent = `🔒 已锁定 ${id} · 点击 Outliner 锁图标解锁 · 不可变换/删除`;
       } else if (tool === 'select') {
         hint.textContent = `选择工具（${keyHint('select')}）· ${keyHint('move')}/${keyHint('rotate')}/${keyHint('scale')} 变换 · MMB 环绕 / Shift+MMB 平移 / 滚轮推拉 · ${keyHint('frame')} 聚焦`;
       } else if (tool === 'move') {
@@ -9415,6 +9418,7 @@ const SCENE_TABS = ['entities', 'materials', 'settings', 'assets'];
       const payload = await api('GET', '/api/scene');
       state.sceneInfo = normalizeScenePayload(payload);
       state.aux.scene = 'ready';
+      syncSceneLocksFromStore();
       ensureSceneSelection();
       // Runtime preview state is tied to the scene: refresh it after every
       // scene load/mutation (dirty/frames/availability may have changed).
@@ -11324,7 +11328,9 @@ const SCENE_TABS = ['entities', 'materials', 'settings', 'assets'];
               id: `entity-lock-${id}`,
               'data-lock-entity': id,
               'aria-pressed': String(locked),
-              title: locked ? `解锁实体 ${id}（本会话内允许变换）` : `锁定实体 ${id}（本会话内阻止变换；不写入场景/undo）`,
+              title: locked
+                ? `解锁实体 ${id}（本机持久化；允许变换与删除）`
+                : `锁定实体 ${id}（本机持久化，按场景/项目；阻止变换与删除；不写入场景/undo）`,
               onclick: (event) => {
                 event.stopPropagation();
                 toggleEntityLock(id);
@@ -12680,6 +12686,61 @@ const SCENE_TABS = ['entities', 'materials', 'settings', 'assets'];
     appendSystem('info', `已全选 ${ids.length} 个实体 · 枢轴 = 最后选中 ${state.sceneSelection.entityId} · Shift/Ctrl 点击可增减`);
   }
 
+  function loadLocksStore() {
+    try {
+      const raw = JSON.parse(window.localStorage?.getItem(LOCKS_STORAGE_KEY) || 'null');
+      if (isPlainObject(raw) && isPlainObject(raw.scenes)) {
+        return { version: 1, scenes: raw.scenes };
+      }
+    } catch {}
+    return { version: 1, scenes: {} };
+  }
+
+  function saveLocksStore(store) {
+    try {
+      window.localStorage?.setItem(LOCKS_STORAGE_KEY, JSON.stringify(store));
+      return true;
+    } catch {
+      return false;
+    }
+  }
+
+  function persistSceneLocks() {
+    const store = loadLocksStore();
+    const key = sceneShotKey();
+    const ids = Array.from(state.lockedEntities instanceof Set ? state.lockedEntities : [])
+      .filter((id) => typeof id === 'string' && id.length > 0);
+    if (ids.length > 0) store.scenes[key] = ids;
+    else delete store.scenes[key];
+    return saveLocksStore(store);
+  }
+
+  // P2-50: locks are persisted per scene/project key in localStorage. Restore
+  // them whenever the scene is (re)loaded, intersecting with the entities that
+  // still exist; prune stale ids (e.g. a locked entity was deleted + refreshed).
+  function syncSceneLocksFromStore() {
+    const valid = new Set(Object.keys(sceneData()?.entities ?? {}));
+    const store = loadLocksStore();
+    const key = sceneShotKey();
+    const raw = Array.isArray(store.scenes[key]) ? store.scenes[key] : [];
+    const next = new Set(raw.filter((id) => typeof id === 'string' && valid.has(id)));
+    const before = state.lockedEntities instanceof Set ? state.lockedEntities : new Set();
+    const same = before.size === next.size && Array.from(next).every((id) => before.has(id));
+    state.lockedEntities = next;
+    if (!same) persistSceneLocks();
+  }
+
+  function migrateSceneLocks(oldKey, newKey) {
+    if (!oldKey || !newKey || oldKey === newKey) return;
+    const store = loadLocksStore();
+    const oldList = Array.isArray(store.scenes[oldKey]) ? store.scenes[oldKey] : [];
+    if (oldList.length === 0) return;
+    const newList = Array.isArray(store.scenes[newKey]) ? store.scenes[newKey] : [];
+    store.scenes[newKey] = Array.from(new Set([...newList, ...oldList]));
+    delete store.scenes[oldKey];
+    saveLocksStore(store);
+  }
+
   function isEntityLocked(id) {
     return state.lockedEntities instanceof Set && state.lockedEntities.has(id);
   }
@@ -12695,11 +12756,12 @@ const SCENE_TABS = ['entities', 'materials', 'settings', 'assets'];
     renderScenePanel(true);
     updateViewportInteraction();
     renderEditorChrome();
+    const persisted = persistSceneLocks();
     appendSystem(
       'info',
       locked
-        ? `已锁定 ${id}：本会话内阻止变换（不写入场景/undo；点击 Outliner 锁图标解锁）`
-        : `已解锁 ${id}：恢复变换`,
+        ? `已锁定 ${id}：本机持久化（按场景/项目；阻止变换与删除；不写入场景/undo；点 Outliner 锁图标解锁）${persisted ? '' : '（localStorage 写入失败：仅本会话有效）'}`
+        : `已解锁 ${id}：恢复变换与删除${persisted ? '' : '（localStorage 写入失败：仅本会话有效）'}`,
     );
   }
 
@@ -12968,6 +13030,10 @@ const SCENE_TABS = ['entities', 'materials', 'settings', 'assets'];
 
   function requestDeleteEntity(id, btn) {
     if (state.busy || state.pending || !sceneReady()) return;
+    if (isEntityLocked(id)) {
+      appendSystem('info', `删除：${id} 已锁定，请先解锁（Outliner 锁图标）`);
+      return;
+    }
     if (state.sceneConfirmDelete === id) {
       state.sceneConfirmDelete = null;
       deleteEntity(id);
@@ -12993,6 +13059,10 @@ const SCENE_TABS = ['entities', 'materials', 'settings', 'assets'];
 
   function deleteEntity(id) {
     if (state.busy || state.pending || !sceneReady()) return;
+    if (isEntityLocked(id)) {
+      appendSystem('info', `删除：${id} 已锁定，请先解锁（Outliner 锁图标）`);
+      return;
+    }
     const scene = sceneData();
     const entity = scene?.entities?.[id];
     if (!entity) return;
@@ -13111,6 +13181,12 @@ const SCENE_TABS = ['entities', 'materials', 'settings', 'assets'];
       return;
     }
     showFormError('#entity-form-error', '');
+    if (isEntityLocked(id) && result.ops.some((op) => op.op === 'set_transform')) {
+      const message = `变换：${id} 已锁定，请先解锁（Outliner 锁图标）；非变换字段仍可编辑。`;
+      appendSystem('info', `变换：${id} 已锁定，请先解锁（Outliner 锁图标）`);
+      showFormError('#entity-form-error', message);
+      return;
+    }
     if (result.ops.length === 0) return;
     state.sceneError = null;
     applySceneOps(result.ops, {

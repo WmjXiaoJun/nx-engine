@@ -1,5 +1,11 @@
 # P2-49 Report — Checkpoint rename + two-step delete in the History tab
 
+> **Follow-up:** P2-50 adds entity lock persistence + single-entity
+> delete/transform protection (`nx.studio.locks.v1`, reload restore,
+> project-rename migration, Delete button/key and numeric transform guards);
+> all 47 E2Es / 699 checks pass. See
+> `P2_50_ENTITY_LOCK_PERSISTENCE_REPORT.md` and RFC 0062.
+
 - Date: 2026-12-29
 - Baseline: P2-48 code `e990352` / docs `8068e8b` (Rust 580 / 5 ignored; server
   147; MCP 10; 45 Studio E2Es 666 checks; mock 332; CI run `52337368743` 5/5)

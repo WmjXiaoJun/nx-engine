@@ -4,6 +4,14 @@
 > Shift+middle pan, drag/wheel dolly) and F Frame Selected; commit-on-release
 > PNG re-render. Regressions still pass. See
 > `P2_13_VIEWPORT_CAMERA_NAVIGATION_REPORT.md` and RFC 0025.
+>
+> **P2-50 follow-up:** the outliner locks introduced here are no longer
+> session-only: they persist per scene/project in localStorage
+> `nx.studio.locks.v1`, restore on reload/project open, migrate on current
+> project rename, and now also block single-entity delete (DETAILS 删除 / Delete
+> key) and DETAILS numeric transform (`set_transform`). Multi-delete/group/Alt
+> guards already skipped locks. See `P2_50_ENTITY_LOCK_PERSISTENCE_REPORT.md`
+> and RFC 0062.
 
 - Date: 2026-12-20
 - Baseline: P2-11 code `b62561a` / docs `ca97816` (Rust 570 / 5 ignored; server

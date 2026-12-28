@@ -8,6 +8,11 @@
   `out/talos-ref/editor.md`). Related: RFC 0020 (snap constants), RFC 0022/0023
   (multi-select/handles), P2_12 report.
 - Studio-only (`apps/studio/**`); no server/schema change.
+- **Follow-up (P2-50, RFC 0062):** these session locks now persist per
+  scene/project in localStorage `nx.studio.locks.v1` (restore on reload/project
+  open, prune stale ids, migrate on current-project rename) and also block
+  single-entity delete (DETAILS 删除 / Delete key) and DETAILS numeric transform
+  (`set_transform`); multi-delete/group/Alt guards already skipped locks.
 
 ## 1. Per-type snapping (GRID / ANGLE / SCALE)
 
