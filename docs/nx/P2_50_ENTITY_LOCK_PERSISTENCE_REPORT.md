@@ -79,7 +79,7 @@
 | Node mock smoke | 332/332 |
 | Rust 12-package suite | **583 passed / 0 failed / 5 ignored** (unchanged; Studio-only) |
 | `nx_studio_server --lib` / `nx_mcp` | 150 / 10 |
-| GitHub Actions `nx-ci` | P2-50 push (run `TBD`, commit `TBD`): pending |
+| GitHub Actions `nx-ci` | run `52347774468` (commit `90f691a`): **5/5 jobs success** — core Ubuntu + Windows, Bevy integration crates, wasm32 check, Studio mock smoke 332 |
 
 Artifacts: `out/studio/verify/entity-lock-persistence-e2e/` (result JSON,
 `lock-locked.png`, `lock-restored-after-reload.png`,
