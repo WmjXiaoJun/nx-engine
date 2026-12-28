@@ -8,6 +8,11 @@
   (durations/playback), P2_27 report.
 - Studio-only (`apps/studio/**`); no server/schema change. Management operations
   edit the localStorage shot library only — **no scene revision / undo**.
+- **Follow-up (P2-51, RFC 0063):** management operations (plus record/delete/
+  duration/fade/load-from-scene) now have a **local** undo/redo
+  (`#shot-undo`/`#shot-redo`, per-scene in-memory stack, max 50, redo cleared by
+  a new local mutation); they still never change the scene revision or the
+  server undo stack — the two histories are independent.
 
 ## 1. Actions (`.shot-actions` per `.shot-item`)
 

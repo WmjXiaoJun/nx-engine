@@ -1,5 +1,10 @@
 # P2-50 Report — Entity lock persistence + single-entity delete/transform protection
 
+> **Follow-up:** P2-51 adds local shot-library undo/redo (`#shot-undo` /
+> `#shot-redo`, 9 recorded operations, per-scene in-memory stacks, redo cleared
+> by a new local mutation); all 48 E2Es / 716 checks pass. See
+> `P2_51_SHOT_LIBRARY_UNDO_REDO_REPORT.md` and RFC 0063.
+
 - Date: 2026-12-29
 - Baseline: P2-49 code `4a44e5a` / docs `64c7f88` (Rust 583 / 5 ignored; server
   150; MCP 10; 46 Studio E2Es 683 checks; mock 332; CI run `52342533991` 5/5)

@@ -279,6 +279,9 @@ const SCENE_TABS = ['entities', 'materials', 'settings', 'assets'];
     shotRenameId: null,
     shotAutoSync: false,
     shotCrossfade: 0.35,
+    shotUndo: [],
+    shotRedo: [],
+    shotHistoryKey: '',
     shotAutoSyncTimer: null,
     logLevel: 'all',
     logQuery: '',
@@ -2883,6 +2886,73 @@ const SCENE_TABS = ['entities', 'materials', 'settings', 'assets'];
     return saveShotsStore(store);
   }
 
+  // P2-51: local shot-library undo/redo (in-memory, per scene key, max 50).
+  // Only local library edits go on this stack; scene applies (写入场景 /
+  // auto-sync / 跳转镜头) use the server SceneStore undo stack instead.
+  function ensureShotHistoryKey() {
+    const key = sceneShotKey();
+    if (state.shotHistoryKey === key) return;
+    state.shotHistoryKey = key;
+    state.shotUndo = [];
+    state.shotRedo = [];
+  }
+
+  function recordShotHistory(previous, label) {
+    ensureShotHistoryKey();
+    if (!Array.isArray(previous)) return;
+    state.shotUndo.push({ shots: previous, label });
+    while (state.shotUndo.length > SHOT_HISTORY_LIMIT) state.shotUndo.shift();
+    state.shotRedo = [];
+  }
+
+  function undoShotLibrary() {
+    if (state.shotPlayback) {
+      shotError('镜头序列播放中；请先停止再撤销镜头库。');
+      return;
+    }
+    ensureShotHistoryKey();
+    if (state.shotUndo.length === 0) return;
+    const entry = state.shotUndo.pop();
+    const current = deepClone(loadSceneShots());
+    state.shotRedo.push({ shots: current, label: entry.label });
+    while (state.shotRedo.length > SHOT_HISTORY_LIMIT) state.shotRedo.shift();
+    if (!saveSceneShots(entry.shots)) {
+      state.shotUndo.push(entry);
+      state.shotRedo.pop();
+      shotError('无法写入 localStorage（撤销镜头库失败）。');
+      return;
+    }
+    state.shotRenameId = null;
+    shotError('');
+    appendSystem('info', `已撤销镜头库操作「${entry.label}」：恢复 ${entry.shots.length} 个镜头（仅本机；可重做）`);
+    renderSequencer();
+    scheduleShotAutoSync();
+  }
+
+  function redoShotLibrary() {
+    if (state.shotPlayback) {
+      shotError('镜头序列播放中；请先停止再重做镜头库。');
+      return;
+    }
+    ensureShotHistoryKey();
+    if (state.shotRedo.length === 0) return;
+    const entry = state.shotRedo.pop();
+    const current = deepClone(loadSceneShots());
+    state.shotUndo.push({ shots: current, label: entry.label });
+    while (state.shotUndo.length > SHOT_HISTORY_LIMIT) state.shotUndo.shift();
+    if (!saveSceneShots(entry.shots)) {
+      state.shotRedo.push(entry);
+      state.shotUndo.pop();
+      shotError('无法写入 localStorage（重做镜头库失败）。');
+      return;
+    }
+    state.shotRenameId = null;
+    shotError('');
+    appendSystem('info', `已重做镜头库操作「${entry.label}」：${entry.shots.length} 个镜头`);
+    renderSequencer();
+    scheduleShotAutoSync();
+  }
+
   function sceneStoredShots() {
     const raw = sceneData()?.shots;
     if (!Array.isArray(raw)) return [];
@@ -3036,10 +3106,12 @@ const SCENE_TABS = ['entities', 'materials', 'settings', 'assets'];
       shotError('场景里没有 shots（先写入场景并保存/打开项目）。');
       return;
     }
+    const previous = deepClone(loadSceneShots());
     if (!saveSceneShots(sceneShots)) {
       shotError('无法写入 localStorage（未载入场景镜头）。');
       return;
     }
+    if (JSON.stringify(previous) !== JSON.stringify(sceneShots)) recordShotHistory(previous, '从场景载入');
     state.shotRenameId = null;
     shotError('');
     appendSystem('success', `已从场景 shots 载入 ${sceneShots.length} 个镜头到本机镜头库（覆盖当前场景的本地镜头；不改场景 revision）`);
@@ -3114,6 +3186,7 @@ const SCENE_TABS = ['entities', 'materials', 'settings', 'assets'];
       while (shots.some((shot) => shot.name === `镜头 ${index}`)) index += 1;
       name = `镜头 ${index}`;
     }
+    const previous = deepClone(shots);
     const shot = {
       id: `shot-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`,
       name,
@@ -3128,6 +3201,7 @@ const SCENE_TABS = ['entities', 'materials', 'settings', 'assets'];
       shotError('无法写入 localStorage（镜头库未变更）。');
       return;
     }
+    recordShotHistory(previous, '记录镜头');
     appendSystem('success', `已记录镜头「${name}」：${active[0]} · pos [${tf.translation.map((value) => Number(value).toFixed(2)).join(', ')}] · 本机镜头库（不写场景、不增加 revision）`);
     renderSequencer();
     scheduleShotAutoSync();
@@ -3141,11 +3215,13 @@ const SCENE_TABS = ['entities', 'materials', 'settings', 'assets'];
     const shots = loadSceneShots();
     const shot = shots.find((item) => item.id === id);
     if (!shot) return;
+    const previous = deepClone(shots);
     const remaining = shots.filter((item) => item.id !== id);
     if (!saveSceneShots(remaining)) {
       shotError('无法写入 localStorage（镜头未删除）。');
       return;
     }
+    recordShotHistory(previous, '删除镜头');
     appendSystem('info', `已删除镜头「${shot.name}」（本机镜头库；不影响场景）`);
     renderSequencer();
     scheduleShotAutoSync();
@@ -3219,6 +3295,7 @@ const SCENE_TABS = ['entities', 'materials', 'settings', 'assets'];
     const shots = loadSceneShots();
     const shot = shots.find((item) => item.id === id);
     if (!shot) return;
+    const previous = deepClone(shots);
     let duration = Number(value);
     if (!Number.isFinite(duration)) duration = CAMERA_SHOT_DEFAULT_DURATION;
     duration = Math.min(CAMERA_SHOT_MAX_DURATION, Math.max(CAMERA_SHOT_MIN_DURATION, Math.round(duration * 10) / 10));
@@ -3227,6 +3304,7 @@ const SCENE_TABS = ['entities', 'materials', 'settings', 'assets'];
       shotError('无法写入 localStorage（镜头时长未更新）。');
       return;
     }
+    recordShotHistory(previous, '修改时长');
     appendSystem('info', `镜头「${shot.name}」时长 → ${duration.toFixed(1)} s（仅本机镜头库）`);
     renderSequencer();
     scheduleShotAutoSync();
@@ -3237,6 +3315,7 @@ const SCENE_TABS = ['entities', 'materials', 'settings', 'assets'];
     const shots = loadSceneShots();
     const shot = shots.find((item) => item.id === id);
     if (!shot) return;
+    const previous = deepClone(shots);
     const raw = String(rawValue ?? '').trim();
     if (raw === '') {
       delete shot.fade_s;
@@ -3252,6 +3331,7 @@ const SCENE_TABS = ['entities', 'materials', 'settings', 'assets'];
       shotError('无法写入 localStorage（镜头跨淡未更新）。');
       return;
     }
+    recordShotHistory(previous, '修改跨淡覆盖');
     shotError('');
     const override = shotFadeOverride(shot);
     const globalFade = Math.max(0, Math.min(2, Number(state.shotCrossfade) || 0));
@@ -3428,12 +3508,14 @@ const SCENE_TABS = ['entities', 'materials', 'settings', 'assets'];
       shotError('镜头名不能为空（1–32 字符）。');
       return;
     }
+    const previousLibrary = deepClone(shots);
     const previous = shot.name;
     shot.name = name;
     if (!saveSceneShots(shots)) {
       shotError('无法写入 localStorage（镜头名未更新）。');
       return;
     }
+    recordShotHistory(previousLibrary, '重命名镜头');
     state.shotRenameId = null;
     appendSystem('info', `已重命名镜头「${previous}」→「${name}」（仅本机镜头库）`);
     renderSequencer();
@@ -3454,6 +3536,7 @@ const SCENE_TABS = ['entities', 'materials', 'settings', 'assets'];
     const shots = loadSceneShots();
     const shot = shots.find((item) => item.id === id);
     if (!shot) return;
+    const previous = deepClone(shots);
     shot.cameraId = active[0];
     shot.translation = tf.translation;
     shot.rotation = tf.rotation;
@@ -3461,6 +3544,7 @@ const SCENE_TABS = ['entities', 'materials', 'settings', 'assets'];
       shotError('无法写入 localStorage（镜头视角未更新）。');
       return;
     }
+    recordShotHistory(previous, '更新视角');
     appendSystem('info', `已用当前视角更新镜头「${shot.name}」：${active[0]} · pos [${tf.translation.map((value) => Number(value).toFixed(2)).join(', ')}]（仅本机镜头库）`);
     renderSequencer();
     scheduleShotAutoSync();
@@ -3478,6 +3562,7 @@ const SCENE_TABS = ['entities', 'materials', 'settings', 'assets'];
       shotError(`镜头数量已达上限 ${CAMERA_SHOT_LIMIT}；先删除不再需要的镜头。`);
       return;
     }
+    const previous = deepClone(shots);
     const source = shots[index];
     let copyId = `shot-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`;
     while (shots.some((shot) => shot.id === copyId)) {
@@ -3494,6 +3579,7 @@ const SCENE_TABS = ['entities', 'materials', 'settings', 'assets'];
       shotError('无法写入 localStorage（镜头未复制）。');
       return;
     }
+    recordShotHistory(previous, '复制镜头');
     appendSystem('info', `已复制镜头「${source.name}」→「${copy.name}」（紧跟其后；仅本机镜头库）`);
     renderSequencer();
     scheduleShotAutoSync();
@@ -3508,17 +3594,20 @@ const SCENE_TABS = ['entities', 'materials', 'settings', 'assets'];
     const index = shots.findIndex((item) => item.id === id);
     const next = index + Number(delta);
     if (index < 0 || next < 0 || next >= shots.length) return;
+    const previous = deepClone(shots);
     [shots[index], shots[next]] = [shots[next], shots[index]];
     if (!saveSceneShots(shots)) {
       shotError('无法写入 localStorage（镜头顺序未更新）。');
       return;
     }
+    recordShotHistory(previous, '移动镜头');
     appendSystem('info', `镜头「${shots[next].name}」已${delta < 0 ? '上移' : '下移'}：第 ${index + 1} → ${next + 1} 位（仅本机镜头库；播放序列顺序随之改变）`);
     renderSequencer();
     scheduleShotAutoSync();
   }
 
   function renderCameraShotsSection() {
+    ensureShotHistoryKey();
     const section = el('section', { class: 'shot-section', 'aria-label': '相机镜头' });
     const shots = loadSceneShots();
     const active = activeCameraEntity();
@@ -3628,6 +3717,18 @@ const SCENE_TABS = ['entities', 'materials', 'settings', 'assets'];
         class: 'shot-autosync-label',
         title: '开启后：镜头增删改 / 改名 / 更新 / 复制 / 排序 / 时长变更约 150 ms 防抖自动写入场景 shots（一次 apply/渲染，可 undo）；开关按浏览器本地保存',
       }, autoSyncInput, el('span', { text: '自动同步' })),
+      el('button', {
+        type: 'button', class: 'btn btn-xs btn-ghost', id: 'shot-undo',
+        disabled: playing || (state.shotUndo?.length ?? 0) === 0,
+        title: `撤销上一次镜头库操作（仅本机镜头库，最多 ${SHOT_HISTORY_LIMIT} 步；不撤销场景 apply / 自动同步结果${state.shotUndo?.length ? `；当前可撤销 ${state.shotUndo.length} 步` : ''}）`,
+        onclick: () => undoShotLibrary(),
+      }, '↶ 撤销'),
+      el('button', {
+        type: 'button', class: 'btn btn-xs btn-ghost', id: 'shot-redo',
+        disabled: playing || (state.shotRedo?.length ?? 0) === 0,
+        title: `重做上一次撤销的镜头库操作（仅本机镜头库${state.shotRedo?.length ? `；当前可重做 ${state.shotRedo.length} 步` : ''}）`,
+        onclick: () => redoShotLibrary(),
+      }, '↷ 重做'),
       el('button', {
         type: 'button', class: 'btn btn-xs btn-ghost', id: 'shot-write-scene',
         disabled: playing || shots.length === 0,
@@ -6316,6 +6417,7 @@ const SCENE_TABS = ['entities', 'materials', 'settings', 'assets'];
   const CAMERA_SHOT_DEFAULT_DURATION = 1.5;
   const CAMERA_SHOT_MIN_DURATION = 0.2;
   const CAMERA_SHOT_MAX_DURATION = 20;
+  const SHOT_HISTORY_LIMIT = 50;
   const AUTOSAVE_STORAGE_KEY = 'nx.studio.autosave.v1';
   const SHOT_AUTOSYNC_STORAGE_KEY = 'nx.studio.shots.autosync.v1';
   const SHOT_CROSSFADE_STORAGE_KEY = 'nx.studio.shots.crossfade.v1';

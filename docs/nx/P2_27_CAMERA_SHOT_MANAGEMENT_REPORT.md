@@ -3,6 +3,13 @@
 > **Follow-up:** P2-28 adds camera shots to the scene schema (`shots`) with
 > explicit 写入场景 / 从场景载入 sync and project-JSON persistence; all 25 E2Es
 > pass. See `P2_28_CAMERA_SHOTS_IN_SCENE_SCHEMA_REPORT.md` and RFC 0040.
+>
+> **P2-51 follow-up:** the local shot-library management operations introduced
+> here (rename, update view, duplicate, reorder — plus record/delete/duration/
+> fade/load-from-scene) now have local undo/redo: `#shot-undo` / `#shot-redo`
+> with a per-scene in-memory stack (max 50, labels, redo cleared by a new local
+> mutation; scene revision/undo untouched). See
+> `P2_51_SHOT_LIBRARY_UNDO_REDO_REPORT.md` and RFC 0063.
 
 - Date: 2026-12-20
 - Baseline: P2-26 code `a61bd03` / docs `c3bd203` (Rust 573 / 5 ignored; server
