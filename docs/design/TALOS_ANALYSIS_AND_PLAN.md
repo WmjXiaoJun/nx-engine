@@ -8,7 +8,7 @@
   NX 已有 SceneStore 事务/图像 diff/Studio/严格 schema 等很好的底座，接下来要补齐 **Agent 接口层、资产浏览器、
   交互式 viewport/sequencer、项目与工作区、质量/性能反馈**。
 
-> **实施状态（2026-12-28，P2-3 → P2-44）**：P0-A `nx-mcp` 已落地（**20 tools**，真实后端
+> **实施状态（2026-12-28，P2-3 → P2-45）**：P0-A `nx-mcp` 已落地（**20 tools**，真实后端
 > smoke 33/33）；P0-B 泵房旗舰已落地并追加 `settings.cinematic`（SSR/SSAO/程序化 IBL/
 > 体积雾/DOF/色散/暗角）、`scene.overlays` 动态 HUD 文字和 `Material.alpha_mode`；
 > P0-C 资产浏览器首版已落地（`/api/assets` + `/api/asset-file` + Studio `资产` 页签，
@@ -198,6 +198,14 @@
 > 可用；时间线↔曲线保持选择；切换片段清空选择；曲线视图不改 revision；curves E2E **14/14**。
 > **只读曲线：无点拖拽/贝塞尔切线/切线模式/图上增删键/独立 F 曲线编辑面板；每分量独立自动范围（仅图例，无数值 y 刻度）；
 > 无分量显隐/缩放平移/归一化/幽灵曲线/图上播放头拖拽/轨道过滤；所有轨道堆叠；SVG 拉伸（非缩放描边）。**
+> **P2-45 F 曲线值拖拽编辑**：每键 3 个透明 `.animator-curve-handle`（X/Y/Z，ns-resize）+ `编辑分量：全部/X/Y/Z`
+> 选择器（`#animator-curve-component-*`，state `animatorCurveComponent`；具体分量只渲染该分量 10 个手柄，解决常量 X/Z 重叠）；
+> `attachAnimatorCurveHandleDrag`（3px 阈值、实时 `.animator-curve-drag-tip`、旧自动范围映射 `dyPx×140/wrapH×(hi−lo)/124`、
+> 2 位小数）→ `sequencerCurveValue` 只替换该分量，深拷贝关键帧，一次 `sequencerCommitKeys` CAS apply + undo
+> （transcript `已拖动曲线 … <X|Y|Z>: old → new（apply 可 undo）`）；图表自动范围/圆点/详情跟随；纯点击选择键；注释/提示更新；
+> curve-drag E2E **12/12**。**仅纵向拖单个分量（曲线上无时间拖拽/多键/贝塞尔切线/图上增删/吸附约束/数值输入）；
+> 拖拽用旧自动范围（apply 后图表重新缩放，像素差≠最终视觉差）；常量 ±1 范围敏感度任意；2 位取整；无巨大值夹取/警告；
+> 手柄重叠仍需选分量（默认全部仍重叠）；选择器仅影响手柄；无分量显隐/缩放平移/y 刻度/幽灵曲线/轨道过滤；所有轨道堆叠。**
 > **仍未做**：真正的实时渲染循环/逐帧 60 fps 视口与帧流式传输
 > （当前 tick 只推进模拟/遥测，不逐帧出图；编辑器视口仍是 PNG）、套索/替换式框选、层级/父子、
 > 移动中心环、vertex/edge 吸附与法线对齐（当前 SURFACE 为 AABB 命中、枢轴贴点无 resting offset）、AABB 盒角/面吸附与轮廓、动画 bounds、
@@ -249,7 +257,8 @@
 > `docs/nx/P2_41_ANIMATOR_TAB_REPORT.md`、
 > `docs/nx/P2_42_SHORTCUT_EXPANSION_REPORT.md`、
 > `docs/nx/P2_43_SEQUENCER_KEY_DRAG_REPORT.md`、
-> `docs/nx/P2_44_ANIMATOR_FCURVE_VIEW_REPORT.md`、RFC 0015–0056。
+> `docs/nx/P2_44_ANIMATOR_FCURVE_VIEW_REPORT.md`、
+> `docs/nx/P2_45_ANIMATOR_FCURVE_VALUE_DRAG_REPORT.md`、RFC 0015–0057。
 
 ## 1. 资料来源与阅读范围
 

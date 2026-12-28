@@ -7382,3 +7382,37 @@ body.modal-open {
   color: #7f95ad;
   padding: 0 4px 2px;
 }
+
+/* P2-45 editable F-curve component handles */
+.animator-curve-handle {
+  cursor: ns-resize;
+  pointer-events: all;
+}
+.animator-curve-handle:hover {
+  fill: rgba(255, 255, 255, 0.1);
+}
+.animator-curve-handle.is-dragging {
+  fill: rgba(255, 204, 102, 0.22);
+}
+.animator-curve-drag-tip {
+  position: absolute;
+  transform: translate(-50%, -150%);
+  padding: 1px 6px;
+  border-radius: 3px;
+  border: 1px solid #6b5a2c;
+  background: #2b2617;
+  color: #ffcc66;
+  font-size: 9.5px;
+  white-space: nowrap;
+  pointer-events: none;
+  z-index: 9;
+}
+
+.animator-curve-component-row {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  flex-wrap: wrap;
+  margin-bottom: 4px;
+}
+.animator-curve-component-row .field-note { margin: 0; }

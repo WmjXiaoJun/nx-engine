@@ -268,6 +268,7 @@ const SCENE_TABS = ['entities', 'materials', 'settings', 'assets'];
     libraryPage: 0,
     librarySelected: null,
     animatorView: 'timeline',
+    animatorCurveComponent: 'all',
     keymap: { move: 'w', rotate: 'e', scale: 'r', select: 'q', space: 'x', frame: 'f' },
     sequencer: { clipId: null, trackIndex: 0, keyIndex: null },
     shotPlayback: null,
@@ -5279,6 +5280,29 @@ const SCENE_TABS = ['entities', 'materials', 'settings', 'assets'];
       root.append(el('p', { class: 'field-note', id: 'animator-curve-empty', text: '该片段没有轨道，无法绘制 F 曲线。' }));
       return root;
     }
+    const componentDefs = [['all', '全部'], ['x', 'X'], ['y', 'Y'], ['z', 'Z']];
+    if (!componentDefs.some(([value]) => value === state.animatorCurveComponent)) state.animatorCurveComponent = 'all';
+    const componentRow = el(
+      'div',
+      { class: 'animator-curve-component-row' },
+      el('span', { class: 'field-note', text: '编辑分量：' }),
+      el('span', { class: 'field-note', text: '曲线重叠时先选具体分量再拖圆点' }),
+    );
+    for (const [value, label] of componentDefs) {
+      const activeComponent = state.animatorCurveComponent === value;
+      const button = el('button', {
+        type: 'button', role: 'tab',
+        class: `content-tab animator-curve-component-btn${activeComponent ? ' is-on' : ''}`,
+        'data-animator-curve-component': value, 'aria-selected': String(activeComponent),
+        id: `animator-curve-component-${value}`,
+      }, label);
+      button.addEventListener('click', () => {
+        state.animatorCurveComponent = value;
+        renderAnimator();
+      });
+      componentRow.insertBefore(button, componentRow.lastChild);
+    }
+    root.append(componentRow);
     ctx.tracks.forEach((track, tIdx) => {
       const keys = Array.isArray(track?.keys) ? track.keys : [];
       const selected = ctx.trackIndex === tIdx ? ctx.keyIndex : null;
@@ -5384,6 +5408,28 @@ const SCENE_TABS = ['entities', 'materials', 'settings', 'assets'];
         });
         svg.append(band);
       });
+      keys.forEach((key, kIdx) => {
+        const at = Number(key?.at ?? 0);
+        const keyX = PAD + (Math.min(1, Math.max(0, at / duration))) * plotW;
+        for (let component = 0; component < 3; component += 1) {
+          if (state.animatorCurveComponent !== 'all' && names[component] !== state.animatorCurveComponent) continue;
+          const { min, max, lo, hi } = stats[component];
+          const range = Math.max(1e-9, hi - lo);
+          const value = Number(key?.value?.[component] ?? 0);
+          const y = PAD + (1 - (value - lo) / range) * plotH;
+          const handle = svgNode('circle', {
+            class: 'animator-curve-handle',
+            'data-track-index': String(tIdx), 'data-key-index': String(kIdx), 'data-component': names[component],
+            cx: keyX.toFixed(2), cy: y.toFixed(2), r: 9,
+            fill: 'rgba(0,0,0,0)', stroke: 'none',
+            style: 'cursor:ns-resize;pointer-events:all;',
+          });
+          attachAnimatorCurveHandleDrag(handle, {
+            svg, wrapEl: null, trackIndex: tIdx, keyIndex: kIdx, component, at, value, min, max, lo, hi, duration,
+          });
+          svg.append(handle);
+        }
+      });
       const wrap = el(
         'div',
         { class: 'animator-curve-wrap' },
@@ -5404,6 +5450,102 @@ const SCENE_TABS = ['entities', 'materials', 'settings', 'assets'];
       ));
     });
     return root;
+  }
+
+  function attachAnimatorCurveHandleDrag(handle, opts) {
+    handle.addEventListener('pointerdown', (event) => {
+      if (event.button !== 0 || state.busy) return;
+      const { svg, trackIndex, keyIndex, component, at, value, lo, hi, duration } = opts;
+      const wrap = svg.parentElement;
+      if (!wrap) return;
+      const rect = wrap.getBoundingClientRect();
+      const startY = event.clientY;
+      const startValue = Number(value);
+      const range = Math.max(1e-9, hi - lo);
+      const names = ['x', 'y', 'z'];
+      const dot = svg.querySelector(`.animator-curve-point[data-track-index="${trackIndex}"][data-key-index="${keyIndex}"][data-component="${names[component]}"]`);
+      let active = false;
+      let lastValue = startValue;
+      let tip = null;
+      const setVisual = (nextValue) => {
+        const y = 8 + (1 - (nextValue - lo) / range) * 124;
+        handle.setAttribute('cy', y.toFixed(2));
+        if (dot) dot.setAttribute('cy', y.toFixed(2));
+      };
+      const onMove = (moveEvent) => {
+        const dy = moveEvent.clientY - startY;
+        if (!active && Math.abs(dy) < 3) return;
+        if (!active) {
+          active = true;
+          handle.classList.add('is-dragging');
+          tip = el('span', { class: 'animator-curve-drag-tip mono' });
+          wrap.append(tip);
+        }
+        if (moveEvent.cancelable) moveEvent.preventDefault();
+        const dyUnits = dy * (140 / Math.max(1, rect.height));
+        let nextValue = startValue - dyUnits * (range / 124);
+        nextValue = Math.round(nextValue * 100) / 100;
+        lastValue = nextValue;
+        setVisual(nextValue);
+        if (tip) {
+          const keyX = 8 + Math.min(1, Math.max(0, at / duration)) * 984;
+          tip.style.left = `${(keyX / 1000) * 100}%`;
+          tip.style.top = `${((8 + (1 - (nextValue - lo) / range) * 124) / 140) * 100}%`;
+          tip.textContent = `${['X', 'Y', 'Z'][component]} ${startValue.toFixed(2)} → ${nextValue.toFixed(2)}`;
+        }
+      };
+      const cleanup = () => {
+        window.removeEventListener('pointermove', onMove);
+        window.removeEventListener('pointerup', onUp);
+        window.removeEventListener('pointercancel', onUp);
+        handle.classList.remove('is-dragging');
+        if (tip) tip.remove();
+      };
+      const onUp = () => {
+        cleanup();
+        if (!active) {
+          state.sequencer.trackIndex = trackIndex;
+          state.sequencer.keyIndex = keyIndex;
+          renderAnimator();
+          void seekAnimatorTo(at);
+          return;
+        }
+        if (Math.abs(lastValue - startValue) < 0.005) {
+          state.sequencer.trackIndex = trackIndex;
+          state.sequencer.keyIndex = keyIndex;
+          renderAnimator();
+          return;
+        }
+        void sequencerCurveValue(trackIndex, keyIndex, component, lastValue);
+      };
+      window.addEventListener('pointermove', onMove);
+      window.addEventListener('pointerup', onUp);
+      window.addEventListener('pointercancel', onUp);
+    });
+  }
+
+  async function sequencerCurveValue(trackIndex, keyIndex, component, newValue) {
+    const ctx = sequencerContext();
+    if (!ctx?.clip) return;
+    const track = ctx.tracks[trackIndex];
+    const keys = Array.isArray(track?.keys) ? track.keys : [];
+    if (!track || !keys[keyIndex] || ![0, 1, 2].includes(component)) return;
+    const oldValues = Array.isArray(keys[keyIndex].value) ? keys[keyIndex].value.slice(0, 3).map(Number) : [0, 0, 0];
+    const nextValues = oldValues.map((item, index) => (index === component ? Math.round(Number(newValue) * 100) / 100 : item));
+    if (!nextValues.every(Number.isFinite) || Math.abs(nextValues[component] - oldValues[component]) < 0.005) {
+      renderAnimator();
+      return;
+    }
+    const newKeys = deepClone(keys);
+    newKeys[keyIndex] = { ...newKeys[keyIndex], value: nextValues };
+    state.sequencer.trackIndex = trackIndex;
+    state.sequencer.keyIndex = keyIndex;
+    const prop = String(track.property ?? '').replace('transform.', '');
+    await sequencerCommitKeys(
+      newKeys,
+      keyIndex,
+      `已拖动曲线 ${track.target} · ${prop} 关键帧 #${keyIndex + 1} ${['X', 'Y', 'Z'][component]}: ${oldValues[component].toFixed(2)} → ${nextValues[component].toFixed(2)}（apply 可 undo）`,
+    );
   }
 
   function renderAnimator() {
@@ -5461,7 +5603,7 @@ const SCENE_TABS = ['entities', 'materials', 'settings', 'assets'];
       ),
       el('p', {
         class: 'field-note',
-        text: '动画总览：片段卡片 + 轨道/关键帧时间线或曲线（F-Curve）视图 + 播放头。点击关键帧查看值并把播放头定位到该时间；「在 Sequencer 编辑」打开完整关键帧编辑器（添加/删除/修改 at/值/easing）。播放/拖动会按需烘焙 runtime 预览帧（不是实时 60 fps）；此页不直接修改关键帧。',
+        text: '动画总览：片段卡片 + 轨道/关键帧时间线或曲线（F-Curve）视图 + 播放头。点击关键帧查看值并把播放头定位到该时间；「在 Sequencer 编辑」打开完整关键帧编辑器（添加/删除/修改 at/值/easing）。播放/拖动会按需烘焙 runtime 预览帧（不是实时 60 fps）；此页不直接修改关键帧的规则仅适用于时间线视图；曲线视图可上下拖分量圆点改值（一次 CAS apply，可 undo），at/easing/增删键仍在 Sequencer。',
       }),
     ));
     const clipRow = el('div', { class: 'animator-clips', id: 'animator-clips', role: 'tablist', 'aria-label': '动画片段' });
@@ -5605,7 +5747,7 @@ const SCENE_TABS = ['entities', 'materials', 'settings', 'assets'];
       detail.append(el('span', {
         id: 'animator-key-detail-text',
         text: state.animatorView === 'curves'
-          ? '点击曲线上的关键帧标记查看值并定位选择；在 Sequencer 中可添加/删除/修改关键帧。'
+          ? '点击曲线上的关键帧标记查看值并定位选择；上下拖动分量圆点可改该分量值（曲线重叠时先选编辑分量；apply 可 undo）；在 Sequencer 中可改 at/easing/增删关键帧。'
           : '点击时间线上的关键帧查看值并定位播放头；在 Sequencer 中可添加/删除/修改关键帧。',
       }));
     }

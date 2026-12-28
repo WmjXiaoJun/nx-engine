@@ -1,5 +1,9 @@
 # P2-44 Report — Animator F-curve view: SVG X/Y/Z curves with easing-faithful sampling
 
+> **Follow-up:** P2-45 makes the curve view value-editable via per-component
+> drag handles + 编辑分量 selector; all 42 E2Es pass. See
+> `P2_45_ANIMATOR_FCURVE_VALUE_DRAG_REPORT.md` and RFC 0057.
+
 - Date: 2026-12-28
 - Baseline: P2-43 code `9df330d` / docs `4ecf234` (Rust 573 / 5 ignored; server
   147; MCP 10; 40 Studio E2Es 596 checks; mock 332; CI run `52312280160` 5/5)
