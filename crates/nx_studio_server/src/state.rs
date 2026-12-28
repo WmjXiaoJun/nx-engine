@@ -1747,6 +1747,18 @@ impl StudioState {
             let _ = std::fs::remove_file(&tmp);
             StudioError::bad_request(format!("写入项目文件失败：{error}"))
         })?;
+        // P2-46: project thumbnail = current after.png render snapshot. Store
+        // alongside the JSON as `projects/<name>.thumb.png`; missing/empty
+        // renders simply clear any stale thumbnail (save still succeeds).
+        let thumb_src = self.config.out_path("after.png");
+        let thumb_path = dir.join(format!("{name}.thumb.png"));
+        let has_thumbnail = match std::fs::metadata(&thumb_src) {
+            Ok(meta) if meta.len() > 0 => std::fs::copy(&thumb_src, &thumb_path).map(|_| true).unwrap_or(false),
+            _ => {
+                let _ = std::fs::remove_file(&thumb_path);
+                false
+            }
+        };
         let bytes = text.len();
         self.add_log(
             LogEntry::new(
@@ -1768,6 +1780,7 @@ impl StudioState {
             "entities": entities,
             "materials": materials,
             "bytes": bytes,
+            "has_thumbnail": has_thumbnail,
         }))
     }
 
@@ -1790,6 +1803,12 @@ impl StudioState {
         std::fs::rename(&from, &to).map_err(|error| {
             StudioError::bad_request(format!("重命名项目失败：{error}"))
         })?;
+        let old_thumb = dir.join(format!("{name}.thumb.png"));
+        let new_thumb = dir.join(format!("{new_name}.thumb.png"));
+        if old_thumb.is_file() {
+            let _ = std::fs::remove_file(&new_thumb);
+            let _ = std::fs::rename(&old_thumb, &new_thumb);
+        }
         let old_relative = format!("projects/{name}.json");
         let new_relative = format!("projects/{new_name}.json");
         let current = self.config.scene_label == old_relative;
@@ -1849,6 +1868,12 @@ impl StudioState {
         std::fs::rename(&path, &trash_path).map_err(|error| {
             StudioError::bad_request(format!("移入回收站失败：{error}"))
         })?;
+        let live_thumb = self.config.engine_root.join("projects").join(format!("{name}.thumb.png"));
+        let trash_thumb = trash_dir.join(format!("{name}.thumb.png"));
+        if live_thumb.is_file() {
+            let _ = std::fs::remove_file(&trash_thumb);
+            let _ = std::fs::rename(&live_thumb, &trash_thumb);
+        }
         self.add_log(
             LogEntry::new(
                 "info",
@@ -1885,6 +1910,12 @@ impl StudioState {
         std::fs::rename(&trash_path, &target).map_err(|error| {
             StudioError::bad_request(format!("恢复项目失败：{error}"))
         })?;
+        let trash_thumb = self.config.engine_root.join("projects").join(".trash").join(format!("{name}.thumb.png"));
+        let live_thumb = self.config.engine_root.join("projects").join(format!("{name}.thumb.png"));
+        if trash_thumb.is_file() {
+            let _ = std::fs::remove_file(&live_thumb);
+            let _ = std::fs::rename(&trash_thumb, &live_thumb);
+        }
         let trash_relative = format!("projects/.trash/{name}.json");
         self.add_log(
             LogEntry::new(
@@ -1916,6 +1947,10 @@ impl StudioState {
         std::fs::remove_file(&trash_path).map_err(|error| {
             StudioError::bad_request(format!("彻底删除项目失败：{error}"))
         })?;
+        let trash_thumb = self.config.engine_root.join("projects").join(".trash").join(format!("{name}.thumb.png"));
+        if trash_thumb.is_file() {
+            let _ = std::fs::remove_file(&trash_thumb);
+        }
         self.add_log(
             LogEntry::new(
                 "info",
@@ -1954,6 +1989,19 @@ impl StudioState {
                     StudioError::bad_request(format!("清空回收站失败（{stem}）：{error}"))
                 })?;
                 removed.push(stem.to_string());
+            }
+            if let Ok(entries) = std::fs::read_dir(&trash_dir) {
+                for entry in entries.flatten() {
+                    let path = entry.path();
+                    if path
+                        .file_name()
+                        .and_then(|name| name.to_str())
+                        .map(|name| name.ends_with(".thumb.png"))
+                        .unwrap_or(false)
+                    {
+                        let _ = std::fs::remove_file(&path);
+                    }
+                }
             }
             let _ = std::fs::remove_dir(&trash_dir);
         }

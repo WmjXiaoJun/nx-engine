@@ -48,3 +48,7 @@ assets/textures/GroundSand005/**
 
 # nx engine tool outputs
 /out/
+
+# project thumbnail snapshots are local workspace artifacts
+/projects/*.thumb.png
+/projects/.trash/*.thumb.png

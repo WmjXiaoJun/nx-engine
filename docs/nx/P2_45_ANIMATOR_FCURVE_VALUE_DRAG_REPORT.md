@@ -1,5 +1,10 @@
 # P2-45 Report — Editable F-curve component handles: vertical drag changes key values
 
+> **Follow-up:** P2-46 adds project thumbnails (server after.png snapshot,
+> `/api/project-thumb`, modal/Content Library cards, rename/trash/restore/purge
+> lifecycle); all 43 E2Es pass. See `P2_46_PROJECT_THUMBNAILS_REPORT.md` and RFC
+> 0058.
+
 - Date: 2026-12-28
 - Baseline: P2-44 code `b3bc0e6` / docs `258c600` (Rust 573 / 5 ignored; server
   147; MCP 10; 41 Studio E2Es 610 checks; mock 332; CI run `52316799677` 5/5)

@@ -24,6 +24,7 @@ const OUT_DIR = path.resolve(process.env.E2E_OUT_DIR ?? 'out/studio/verify/conte
 const PROFILE_DIR = path.join(OUT_DIR, 'chrome-profile');
 const PROJECT_NAME = 'content-lib-e2e';
 const PROJECT_FILE = path.resolve('projects', `${PROJECT_NAME}.json`);
+const PROJECT_THUMB_FILE = path.resolve('projects', `${PROJECT_NAME}.thumb.png`);
 fs.mkdirSync(OUT_DIR, { recursive: true });
 fs.rmSync(PROFILE_DIR, { recursive: true, force: true });
 
@@ -274,6 +275,7 @@ try {
   try { chrome.kill(); } catch {}
   await sleep(300);
   try { fs.rmSync(PROJECT_FILE, { force: true }); } catch {}
+  try { fs.rmSync(PROJECT_THUMB_FILE, { force: true }); } catch {}
   for (let attempt = 0; attempt < 5; attempt += 1) {
     try { fs.rmSync(PROFILE_DIR, { recursive: true, force: true }); break; } catch { await sleep(300); }
   }

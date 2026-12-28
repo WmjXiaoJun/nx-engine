@@ -1834,6 +1834,12 @@ const SCENE_TABS = ['entities', 'materials', 'settings', 'assets'];
           title: `打开项目 ${item.name}（新会话，revision 0）`,
           onclick: (event) => void openSavedProject(item.name, event.currentTarget),
         },
+        item.thumbnail
+          ? el('img', {
+            class: 'project-thumb', alt: `${item.name} 缩略图`, loading: 'lazy', decoding: 'async',
+            src: `${item.thumbnail}&v=${Number(item.modified_unix ?? 0)}`,
+          })
+          : el('span', { class: 'project-thumb project-thumb-empty mono', text: '无缩略图' }),
         el(
           'div',
           { class: 'scene-card-top' },
@@ -4972,6 +4978,12 @@ const SCENE_TABS = ['entities', 'materials', 'settings', 'assets'];
             class: `content-item${isCurrent ? ' is-current' : ''}`,
             'data-content-kind': 'project', 'data-content-path': item.path, 'data-content-title': item.name,
           },
+          item.thumbnail
+            ? el('img', {
+              class: 'content-project-thumb', alt: `${item.name} 缩略图`, loading: 'lazy', decoding: 'async',
+              src: `${item.thumbnail}&v=${Number(item.modified_unix ?? 0)}`,
+            })
+            : el('span', { class: 'content-project-thumb content-project-thumb-empty mono', text: 'NO THUMB' }),
           el(
             'div',
             { class: 'content-item-main' },

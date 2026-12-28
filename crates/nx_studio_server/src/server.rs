@@ -513,6 +513,10 @@ fn route_api(req: &HttpRequest, shared: &Shared) -> Result<HttpResponse, StudioE
             require_method(method, "GET")?;
             handle_trash_projects(shared)
         }
+        "/api/project-thumb" => {
+            require_method(method, "GET")?;
+            handle_project_thumb(req, shared)
+        }
         "/api/restore-project" => {
             require_method(method, "POST")?;
             handle_restore_project(req, shared)
@@ -953,6 +957,8 @@ fn handle_projects(shared: &Shared) -> Result<HttpResponse, StudioError> {
                 .and_then(|time| time.duration_since(std::time::UNIX_EPOCH).ok())
                 .map(|duration| duration.as_secs())
                 .unwrap_or(0);
+            let thumb_path = root.join(format!("{stem}.thumb.png"));
+            let has_thumbnail = std::fs::metadata(&thumb_path).map(|meta| meta.len() > 0).unwrap_or(false);
             items.push(json!({
                 "name": stem,
                 "file": format!("{stem}.json"),
@@ -962,6 +968,12 @@ fn handle_projects(shared: &Shared) -> Result<HttpResponse, StudioError> {
                 "materials": scene.materials.len(),
                 "bytes": bytes,
                 "modified_unix": modified_unix,
+                "thumbnail": if has_thumbnail {
+                    Value::String(format!("/api/project-thumb?name={}", encode_query_component(stem)))
+                } else {
+                    Value::Null
+                },
+                "has_thumbnail": has_thumbnail,
             }));
         }
     }
@@ -970,6 +982,27 @@ fn handle_projects(shared: &Shared) -> Result<HttpResponse, StudioError> {
             .then_with(|| a["name"].as_str().cmp(&b["name"].as_str()))
     });
     Ok(HttpResponse::json(200, &json!({ "directory": "projects", "projects": items })))
+}
+
+/// `GET /api/project-thumb?name=<project>` (P2-46): PNG snapshot saved with a
+/// project (`projects/<name>.thumb.png`, copied from `after.png` at Save As).
+fn handle_project_thumb(req: &HttpRequest, shared: &Shared) -> Result<HttpResponse, StudioError> {
+    let raw = query_param(&req.query, "name")
+        .ok_or_else(|| StudioError::bad_request("缺少查询参数 name").hint("/api/project-thumb?name=<project>"))?;
+    let decoded = percent_decode(&raw)
+        .ok_or_else(|| StudioError::bad_request("name 含非法的百分号编码"))?;
+    let name = crate::body::parse_project_name_body(Some(&json!({ "name": decoded })))?;
+    let path = shared.config.engine_root.join("projects").join(format!("{name}.thumb.png"));
+    match std::fs::read(&path) {
+        Ok(bytes) if !bytes.is_empty() => Ok(HttpResponse::bytes(
+            200,
+            "image/png",
+            bytes,
+            vec![("Cache-Control".to_string(), "no-store".to_string())],
+        )),
+        _ => Err(StudioError::not_found(format!("项目缩略图不存在：projects/{name}.thumb.png"))
+            .hint("缩略图在另存为项目时由当前 after.png 生成；先保存项目并确认已有渲染")),
+    }
 }
 
 /// `POST /api/save-project`: write the current scene to `projects/<name>.json`
@@ -1210,6 +1243,18 @@ fn model_counts(path: &Path, extension: &str) -> Option<(usize, usize, usize)> {
         json.get("meshes").and_then(Value::as_array).map_or(0, Vec::len),
         json.get("materials").and_then(Value::as_array).map_or(0, Vec::len),
     ))
+}
+
+fn encode_query_component(value: &str) -> String {
+    let mut out = String::new();
+    for byte in value.as_bytes() {
+        if byte.is_ascii_alphanumeric() || matches!(*byte, b'-' | b'_' | b'.' | b'~') {
+            out.push(*byte as char);
+        } else {
+            out.push_str(&format!("%{:02X}", byte));
+        }
+    }
+    out
 }
 
 fn query_param(query: &str, name: &str) -> Option<String> {
