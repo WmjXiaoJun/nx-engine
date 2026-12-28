@@ -81,7 +81,7 @@
 | Prior 45 Studio E2Es | 666 checks green (unchanged) |
 | **46 Studio real-Chrome E2Es total** | **683 checks green** |
 | Node mock smoke | 332/332 |
-| GitHub Actions `nx-ci` | P2-49 push (run `TBD`, commit `TBD`): pending |
+| GitHub Actions `nx-ci` | run `52342533991` (commit `4a44e5a`): **5/5 jobs success** — core Ubuntu + Windows, Bevy integration crates, wasm32 check, Studio mock smoke 332 |
 
 Artifacts: `out/studio/verify/checkpoint-management-e2e/` (result JSON,
 `checkpoint-management-rows.png`, `checkpoint-rename-inline.png`,
