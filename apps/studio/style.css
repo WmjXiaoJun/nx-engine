@@ -7273,3 +7273,27 @@ body.modal-open {
   white-space: nowrap;
 }
 .drawer-bar .drawer-spacer { flex: 0 0 0; }
+
+/* P2-43 keyframe drag-retime in Sequencer */
+.sequencer-key {
+  cursor: ew-resize;
+  touch-action: none;
+}
+.sequencer-key.is-dragging {
+  z-index: 6;
+  box-shadow: 0 0 0 3px rgba(255, 204, 102, 0.35);
+}
+.sequencer-drag-tip {
+  position: absolute;
+  top: -19px;
+  transform: translateX(-50%);
+  padding: 1px 5px;
+  border-radius: 3px;
+  border: 1px solid #6b5a2c;
+  background: #2b2617;
+  color: #ffcc66;
+  font-size: 9px;
+  white-space: nowrap;
+  pointer-events: none;
+  z-index: 8;
+}

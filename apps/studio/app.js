@@ -3649,6 +3649,10 @@ const SCENE_TABS = ['entities', 'materials', 'settings', 'assets'];
       root.append(el('p', { class: 'field-note', text: '运行时预览尚未烘焙：点击播放或时间线会请求 /api/runtime/preview（数秒）；编辑关键帧后需要重新烘焙。' }));
     }
     root.append(el('p', { class: 'scene-error', id: 'sequencer-error', hidden: true }));
+    root.append(el('p', {
+      class: 'field-note', id: 'sequencer-drag-note',
+      text: '提示：左右拖动菱形可改关键帧时间 at（自动夹在相邻关键帧与时长内，严格递增；apply 可 undo）；点击菱形选择并编辑值/easing；点击轨道空白定位播放头。',
+    }));
 
     const tick = (ratio) => el('span', { class: 'sequencer-tick mono', style: { left: `${ratio * 100}%` }, text: `${(duration * ratio).toFixed(2)}s` });
     const ruler = el(
@@ -3688,9 +3692,66 @@ const SCENE_TABS = ['entities', 'materials', 'settings', 'assets'];
         });
         keyButton.addEventListener('click', (event) => {
           event.stopPropagation();
+          if (keyDragMoved) {
+            keyDragMoved = false;
+            event.preventDefault();
+            return;
+          }
           state.sequencer.trackIndex = tIdx;
           state.sequencer.keyIndex = kIdx;
           renderSequencer();
+        });
+        let keyDragMoved = false;
+        keyButton.addEventListener('pointerdown', (event) => {
+          if (event.button !== 0 || state.busy) return;
+          const startX = event.clientX;
+          const rect = laneTrack.getBoundingClientRect();
+          let active = false;
+          let lastAt = at;
+          let tip = null;
+          const onMove = (moveEvent) => {
+            const dx = moveEvent.clientX - startX;
+            if (!active && Math.abs(dx) < 4) return;
+            if (!active) {
+              active = true;
+              keyButton.classList.add('is-dragging');
+              tip = el('span', { class: 'sequencer-drag-tip mono' });
+              laneTrack.append(tip);
+            }
+            if (moveEvent.cancelable) moveEvent.preventDefault();
+            const ratio = Math.min(1, Math.max(0, (moveEvent.clientX - rect.left) / Math.max(1, rect.width)));
+            const rawAt = Math.round(ratio * duration * 100) / 100;
+            const minAt = kIdx > 0 ? Math.round((Number(keys[kIdx - 1]?.at ?? 0) + 0.01) * 100) / 100 : 0;
+            const maxAt = kIdx < keys.length - 1 ? Math.round((Number(keys[kIdx + 1]?.at ?? duration) - 0.01) * 100) / 100 : duration;
+            lastAt = Math.min(maxAt, Math.max(minAt, rawAt));
+            const pctDrag = `${(lastAt / duration) * 100}%`;
+            keyButton.style.left = pctDrag;
+            if (tip) {
+              tip.style.left = pctDrag;
+              tip.textContent = `拖动 at ${lastAt.toFixed(2)} s`;
+            }
+          };
+          const cleanup = () => {
+            window.removeEventListener('pointermove', onMove);
+            window.removeEventListener('pointerup', onUp);
+            window.removeEventListener('pointercancel', onUp);
+            keyButton.classList.remove('is-dragging');
+            if (tip) tip.remove();
+          };
+          const onUp = () => {
+            cleanup();
+            if (!active) return;
+            keyDragMoved = true;
+            setTimeout(() => { keyDragMoved = false; }, 0);
+            if (Math.abs(lastAt - at) < 0.005) {
+              renderSequencer();
+              return;
+            }
+            void sequencerDragKey(tIdx, kIdx, lastAt);
+          };
+          window.addEventListener('pointermove', onMove);
+          window.addEventListener('pointerup', onUp);
+          window.addEventListener('pointercancel', onUp);
         });
         laneTrack.append(keyButton);
       });
@@ -3780,6 +3841,33 @@ const SCENE_TABS = ['entities', 'materials', 'settings', 'assets'];
     root.append(renderCameraShotsSection());
     body.append(root);
     syncSequencerPlayhead();
+  }
+
+  async function sequencerDragKey(trackIndex, keyIndex, newAt) {
+    const ctx = sequencerContext();
+    if (!ctx?.clip) return;
+    const duration = Math.max(Number(ctx.clip.duration_s ?? 0), 0.001);
+    const track = ctx.tracks[trackIndex];
+    const keys = Array.isArray(track?.keys) ? track.keys : [];
+    if (!track || !keys[keyIndex]) return;
+    const oldAt = Number(keys[keyIndex]?.at ?? 0);
+    const prevAt = keyIndex > 0 ? Number(keys[keyIndex - 1]?.at ?? 0) : -Infinity;
+    const nextAt = keyIndex < keys.length - 1 ? Number(keys[keyIndex + 1]?.at ?? duration) : Infinity;
+    const at = Math.round(Number(newAt) * 100) / 100;
+    if (!Number.isFinite(at) || Math.abs(at - oldAt) < 0.005 || at < 0 || at > duration || at <= prevAt + 1e-6 || at >= nextAt - 1e-6) {
+      renderSequencer();
+      return;
+    }
+    const newKeys = deepClone(keys);
+    newKeys[keyIndex] = { ...newKeys[keyIndex], at };
+    state.sequencer.trackIndex = trackIndex;
+    state.sequencer.keyIndex = keyIndex;
+    const prop = String(track.property ?? '').replace('transform.', '');
+    await sequencerCommitKeys(
+      newKeys,
+      keyIndex,
+      `已拖动 ${track.target} · ${prop} 关键帧 #${keyIndex + 1}：at ${oldAt.toFixed(2)} → ${at.toFixed(2)} s（保持递增；apply 可 undo）`,
+    );
   }
 
   async function sequencerApplyEdit(at, value, easing) {

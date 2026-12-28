@@ -8,7 +8,7 @@
   NX 已有 SceneStore 事务/图像 diff/Studio/严格 schema 等很好的底座，接下来要补齐 **Agent 接口层、资产浏览器、
   交互式 viewport/sequencer、项目与工作区、质量/性能反馈**。
 
-> **实施状态（2026-12-21，P2-3 → P2-42）**：P0-A `nx-mcp` 已落地（**20 tools**，真实后端
+> **实施状态（2026-12-28，P2-3 → P2-43）**：P0-A `nx-mcp` 已落地（**20 tools**，真实后端
 > smoke 33/33）；P0-B 泵房旗舰已落地并追加 `settings.cinematic`（SSR/SSAO/程序化 IBL/
 > 体积雾/DOF/色散/暗角）、`scene.overlays` 动态 HUD 文字和 `Material.alpha_mode`；
 > P0-C 资产浏览器首版已落地（`/api/assets` + `/api/asset-file` + Studio `资产` 页签，
@@ -183,6 +183,13 @@
 > shortcut-expansion E2E **24/24**。**仅单字母 a–z（无组合键/修饰键重映射）；固定 Ctrl/Delete/Escape 不可改；
 > 无单动作重置/按工作区 keymap；单键撤销/重做/复制/保存可能意外（输入/修饰键时已忽略）；prefs version 仍为 1；
 > 标签条无滚轮横滚/溢出菜单/箭头/拖拽滚动；1440×900 下部分标签需滚动（当前项会自动滚入）。**
+> **P2-43 Sequencer 拖拽关键帧改时间**：指针左右拖动 `.sequencer-key` 菱形（4px 阈值、实时 `.sequencer-drag-tip`
+> `拖动 at X.XX s`、`.is-dragging`）；`at` = 轨道比例×时长取 2 位小数，夹在 `[prev+0.01, next−0.01]`/`[0,时长]`；
+> 释放时 `sequencerDragKey` 深拷贝并只改 at，选中所选键，调用既有 `sequencerCommitKeys` → 一次 CAS `animations` apply + undo
+> （transcript `已拖动 … apply 可 undo`）；拖动后吞掉 click，纯点击仍选择/打开表单；夹回原值（如首键拖到 0 以下）不 apply；
+> `#sequencer-drag-note` 提示；key-drag E2E **12/12**。**拖拽只改 at（值/easing 仍在表单）；无纵向拖值、F 曲线/贝塞尔手柄、
+> 多键/跨轨拖拽、吸附（仅 0.01 取整+邻键夹取）、ripple；Animator 不可拖；需 Sequencer 标签且菱形可见（26px 轨道）；
+> 无夹取警告 toast；pointercancel 视觉左值需重渲染才复位；0.01 s 间隔的键无法移动。**
 > **仍未做**：真正的实时渲染循环/逐帧 60 fps 视口与帧流式传输
 > （当前 tick 只推进模拟/遥测，不逐帧出图；编辑器视口仍是 PNG）、套索/替换式框选、层级/父子、
 > 移动中心环、vertex/edge 吸附与法线对齐（当前 SURFACE 为 AABB 命中、枢轴贴点无 resting offset）、AABB 盒角/面吸附与轮廓、动画 bounds、
@@ -232,7 +239,8 @@
 > `docs/nx/P2_39_CONTENT_LIBRARY_REPORT.md`、
 > `docs/nx/P2_40_LIBRARY_TAB_REPORT.md`、
 > `docs/nx/P2_41_ANIMATOR_TAB_REPORT.md`、
-> `docs/nx/P2_42_SHORTCUT_EXPANSION_REPORT.md`、RFC 0015–0054。
+> `docs/nx/P2_42_SHORTCUT_EXPANSION_REPORT.md`、
+> `docs/nx/P2_43_SEQUENCER_KEY_DRAG_REPORT.md`、RFC 0015–0055。
 
 ## 1. 资料来源与阅读范围
 

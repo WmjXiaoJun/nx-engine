@@ -1,5 +1,8 @@
 # P2-42 Report — Shortcut expansion (11 remappable actions) + single-row drawer tabs
 
+> **Follow-up:** P2-43 adds Sequencer drag-to-retime keyframes; all 40 E2Es
+> pass. See `P2_43_SEQUENCER_KEY_DRAG_REPORT.md` and RFC 0055.
+
 - Date: 2026-12-21
 - Baseline: P2-41 code `3141fdd` / docs `9bdfb69` (Rust 573 / 5 ignored; server
   147; MCP 10; 38 Studio E2Es 560 checks; mock 332; CI run `50787433189` 5/5)
