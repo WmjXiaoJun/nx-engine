@@ -60,6 +60,7 @@
 | Node mock smoke | 332/332 |
 | Rust 12-package suite | **573 passed / 0 failed / 5 ignored** |
 | `nx_studio_server --lib` / `nx_mcp` | 147 / 10 |
+| GitHub Actions `nx-ci` | run `52326330333` (commit `e616f65`): **5/5 jobs success** — core Ubuntu + Windows, Bevy integration crates, wasm32 check, Studio mock smoke 332 |
 
 Artifacts: `out/studio/verify/project-thumbnails-e2e/` (result JSON,
 `project-thumbnail-modal.png`, `project-thumbnail-content.png`).
