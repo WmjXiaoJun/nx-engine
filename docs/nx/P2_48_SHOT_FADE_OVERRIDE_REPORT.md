@@ -71,7 +71,7 @@
 | Prior 44 Studio E2Es | 651 checks green (unchanged) |
 | **45 Studio real-Chrome E2Es total** | **666 checks green** |
 | Node mock smoke | 332/332 |
-| GitHub Actions `nx-ci` | P2-48 push (run `TBD`, commit `TBD`): pending |
+| GitHub Actions `nx-ci` | run `52337368743` (commit `e990352`): **5/5 jobs success** — core Ubuntu + Windows, Bevy integration crates, wasm32 check, Studio mock smoke 332 |
 
 Artifacts: `out/studio/verify/camera-shot-fade-override-e2e/` (result JSON,
 `shot-fade-override-ui.png`, `shot-fade-override-done.png`, retained samples).
